@@ -1,0 +1,21 @@
+[package]
+name = "dcosmos-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dcosmos-cli"
+path = "src/main.rs"
+
+[dependencies]
+dcosmos-core.workspace = true
+dcosmos-cache.workspace = true
+dcosmos-extract.workspace = true
+dcosmos-layout.workspace = true
+dcosmos-mermaid.workspace = true
+dcosmos-docs.workspace = true
+dcosmos-git.workspace = true
+dcosmos-mcp.workspace = true
+clap.workspace = true
+serde_json.workspace = true

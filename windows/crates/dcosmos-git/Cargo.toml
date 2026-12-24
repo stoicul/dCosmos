@@ -1,0 +1,10 @@
+[package]
+name = "dcosmos-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dcosmos-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

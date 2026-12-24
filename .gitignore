@@ -1,0 +1,19 @@
+# Build artifacts & dependencies
+windows/target/
+windows/apps/desktop/node_modules/
+windows/apps/desktop/dist/
+macos/.build/
+macos/*.app
+macos/*.dmg
+
+# Local dCosmos caches & runtime state
+.dcosmos/cache/
+.git/dcosmos/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

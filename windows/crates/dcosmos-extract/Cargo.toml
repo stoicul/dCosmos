@@ -1,0 +1,11 @@
+[package]
+name = "dcosmos-extract"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dcosmos-core.workspace = true
+dcosmos-cache.workspace = true
+ignore.workspace = true
+chrono.workspace = true

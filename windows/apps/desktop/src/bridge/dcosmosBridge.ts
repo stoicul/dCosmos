@@ -1,0 +1,373 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AppSettings,
+  DiagramLens,
+  ManagedBlockPatch,
+  OpenWorkspacePayload,
+  WorkspaceEntry,
+} from "./types";
+
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  themeId: "dcosmos-observatory",
+  accentColor: null,
+  backdropEffect: "mica",
+  surfaceOpacity: 0.94,
+  ambientEffect: "none",
+  recentRepos: [],
+  workspaceRoots: [],
+  autoSyncManagedDocs: false,
+  anchorStorage: "inline",
+};
+
+function makeMockPayload(repoPath: string, lens: DiagramLens): OpenWorkspacePayload {
+  return {
+    repoRoot: repoPath,
+    graph: {
+      repoRoot: repoPath,
+      lens,
+      scope: null,
+      baseRef: "HEAD",
+      generatedAtMs: Date.now(),
+      computeDurationMs: 4.2,
+      nodes: [
+        {
+          id: "ui",
+          parentId: null,
+          kind: "container",
+          label: "Desktop UI (React 18)",
+          subtitle: "typescript · 18 sym",
+          boundPaths: ["windows/apps/desktop/src"],
+          symbolName: null,
+          lineRange: null,
+          x: 64,
+          y: 120,
+          width: 210,
+          height: 64,
+          pinned: false,
+          diffState: "unchanged",
+          contractDeltaSummary: null,
+          activeAgentIds: [],
+          driftWarningCount: 0,
+          activeRuntimePort: 1422,
+        },
+        {
+          id: "extract",
+          parentId: null,
+          kind: "crateOrPackage",
+          label: "dcosmos-extract",
+          subtitle: "rust · 14 sym",
+          boundPaths: ["windows/crates/dcosmos-extract"],
+          symbolName: null,
+          lineRange: null,
+          x: 370,
+          y: 64,
+          width: 196,
+          height: 64,
+          pinned: false,
+          diffState: "modified",
+          contractDeltaSummary: "+2 sym, ~imports",
+          activeAgentIds: ["wt:main"],
+          driftWarningCount: 1,
+          activeRuntimePort: null,
+        },
+        {
+          id: "cache",
+          parentId: null,
+          kind: "dbTable",
+          label: "Symbol Cache (blake3)",
+          subtitle: "cache · 6 sym",
+          boundPaths: ["windows/crates/dcosmos-cache"],
+          symbolName: null,
+          lineRange: null,
+          x: 670,
+          y: 120,
+          width: 210,
+          height: 64,
+          pinned: false,
+          diffState: "added",
+          contractDeltaSummary: "+new cache store",
+          activeAgentIds: ["mcp:agent"],
+          driftWarningCount: 0,
+          activeRuntimePort: null,
+        },
+        {
+          id: "docs",
+          parentId: null,
+          kind: "module",
+          label: "Astro / Markdown Docs",
+          subtitle: "mdx · 3 managed",
+          boundPaths: ["docs"],
+          symbolName: null,
+          lineRange: null,
+          x: 370,
+          y: 184,
+          width: 204,
+          height: 64,
+          pinned: false,
+          diffState: "unchanged",
+          contractDeltaSummary: null,
+          activeAgentIds: [],
+          driftWarningCount: 0,
+          activeRuntimePort: null,
+        },
+      ],
+      edges: [
+        {
+          id: "ui->extract:ipc",
+          sourceId: "ui",
+          targetId: "extract",
+          kind: "ipc",
+          label: "open_workspace",
+          points: [
+            [274, 152],
+            [322, 152],
+            [322, 96],
+            [370, 96],
+          ],
+          diffState: "unchanged",
+          violatesRuleId: null,
+        },
+        {
+          id: "extract->cache:readsWrites",
+          sourceId: "extract",
+          targetId: "cache",
+          kind: "readsWrites",
+          label: "blake3",
+          points: [
+            [566, 96],
+            [618, 96],
+            [618, 152],
+            [670, 152],
+          ],
+          diffState: "added",
+          violatesRuleId: null,
+        },
+        {
+          id: "ui->docs:calls",
+          sourceId: "ui",
+          targetId: "docs",
+          kind: "calls",
+          label: "sync",
+          points: [
+            [274, 152],
+            [322, 152],
+            [322, 216],
+            [370, 216],
+          ],
+          diffState: "unchanged",
+          violatesRuleId: null,
+        },
+      ],
+      sequenceSteps: [
+        {
+          index: 1,
+          fromNodeId: "ui",
+          toNodeId: "extract",
+          message: 'invoke("open_workspace")',
+          protocol: "IPC",
+          sourcePath: "windows/apps/desktop/src/bridge/dcosmosBridge.ts",
+          diffState: "unchanged",
+        },
+        {
+          index: 2,
+          fromNodeId: "extract",
+          toNodeId: "cache",
+          message: "lookup blake3 hash",
+          protocol: "CACHE",
+          sourcePath: "windows/crates/dcosmos-cache/src/lib.rs",
+          diffState: "added",
+        },
+      ],
+      erColumns: {
+        cache: [
+          {
+            name: "rel_path",
+            colType: "TEXT",
+            isPrimary: true,
+            isForeignKey: false,
+            nullable: false,
+            diffState: "unchanged",
+          },
+          {
+            name: "blake3_hex",
+            colType: "TEXT",
+            isPrimary: false,
+            isForeignKey: false,
+            nullable: false,
+            diffState: "added",
+          },
+        ],
+      },
+    },
+    docs: [
+      {
+        relPath: "docs/dcosmos-product-and-architecture-plan.md",
+        framework: "markdown",
+        title: "dCosmos Product & Architecture Plan",
+        managedBlockCount: 1,
+        driftedBlockCount: 0,
+        managedBlocks: [
+          {
+            id: "observatory-live",
+            lens: "c4Container",
+            scope: null,
+            startByte: 0,
+            endByte: 10,
+            startLine: 10,
+            endLine: 22,
+            synced: true,
+          },
+        ],
+        brokenRefs: [],
+      },
+    ],
+    agents: [
+      {
+        agentId: "wt:main",
+        label: "Branch main",
+        source: "worktree",
+        worktreePath: repoPath,
+        branchName: "main",
+        declaredIntent: "2 modified file(s)",
+        touchedNodeIds: ["extract"],
+        dirtyFileCount: 2,
+        lastActivityAtMs: Date.now(),
+      },
+      {
+        agentId: "mcp:agent",
+        label: "Coding Agent (MCP)",
+        source: "mcp",
+        worktreePath: repoPath,
+        branchName: null,
+        declaredIntent: "Adding blake3 symbol cache",
+        touchedNodeIds: ["cache"],
+        dirtyFileCount: 0,
+        lastActivityAtMs: Date.now(),
+      },
+    ],
+    doctor: {
+      repoRoot: repoPath,
+      healthScore: 96,
+      totalFilesIndexed: 42,
+      cacheHitCount: 38,
+      cacheMissCount: 4,
+      indexDurationMs: 11.4,
+      totalDocFiles: 6,
+      managedBlocks: 1,
+      driftedBlocks: 0,
+      brokenRefCount: 0,
+      ruleViolationCount: 0,
+      checks: [
+        {
+          id: "cache",
+          label: "SIMD blake3 Symbol Cache",
+          status: "ok",
+          detail: "42 files (38 hits / 4 misses) in 11.4 ms",
+        },
+      ],
+      undocumentedHotDirs: [],
+    },
+    mermaidPreview:
+      'flowchart LR\n    %% @dcosmos-sync id="observatory-live" lens="c4-container"\n    ui("Desktop UI") --> extract["dcosmos-extract"]',
+  };
+}
+
+export const dcosmosBridge = {
+  isTauri: isTauriRuntime,
+
+  async openWorkspace(
+    repoPath: string,
+    lens: DiagramLens = "c4Container",
+    scope?: string | null,
+    baseRef = "HEAD"
+  ): Promise<OpenWorkspacePayload> {
+    if (!isTauriRuntime()) {
+      return makeMockPayload(repoPath, lens);
+    }
+    return invoke<OpenWorkspacePayload>("open_workspace", {
+      repoPath,
+      lens,
+      scope: scope ?? null,
+      baseRef,
+    });
+  },
+
+  async scanWorkspaces(roots: string[]): Promise<WorkspaceEntry[]> {
+    if (!isTauriRuntime()) {
+      return [
+        {
+          path: "D:\\development\\dCosmos",
+          name: "dCosmos",
+          docFramework: "markdown",
+          branch: "main",
+          dirtyCount: 2,
+          worktreeCount: 1,
+          driftCount: 0,
+          activeAgentCount: 1,
+        },
+      ];
+    }
+    return invoke<WorkspaceEntry[]>("scan_workspaces", { roots });
+  },
+
+  async pinNode(repoPath: string, nodeId: string, x: number, y: number, pinned: boolean): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke("pin_node", { repoPath, nodeId, x, y, pinned });
+  },
+
+  async previewDocSync(repoPath: string, docRelPath: string): Promise<ManagedBlockPatch[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<ManagedBlockPatch[]>("preview_doc_sync", { repoPath, docRelPath });
+  },
+
+  async applyDocSync(repoPath: string, docRelPath: string): Promise<number> {
+    if (!isTauriRuntime()) return 0;
+    return invoke<number>("apply_doc_sync", { repoPath, docRelPath });
+  },
+
+  async installRepoHook(repoPath: string, mode: "pre-push" | "post-commit"): Promise<string> {
+    if (!isTauriRuntime()) return `${repoPath}/.git/hooks/${mode}`;
+    return invoke<string>("install_repo_hook", { repoPath, mode });
+  },
+
+  async generateCiWorkflow(repoPath: string): Promise<string> {
+    if (!isTauriRuntime()) return `${repoPath}/.github/workflows/dcosmos-docs.yml`;
+    return invoke<string>("generate_ci_workflow", { repoPath });
+  },
+
+  async openExternalApp(targetPath: string, appKind: "explorer" | "tcosmos" | "gcosmos"): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke("open_external_app", { targetPath, appKind });
+  },
+
+  async loadSettings(): Promise<AppSettings> {
+    if (!isTauriRuntime()) return DEFAULT_SETTINGS;
+    return invoke<AppSettings>("load_settings");
+  },
+
+  async saveSettings(settings: AppSettings): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke("save_settings", { settings });
+  },
+
+  async applyBackdropEffect(effect: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke("apply_backdrop_effect", { effect });
+  },
+
+  async onWorkspaceDelta(
+    cb: (payload: { repoRoot: string; changedPaths: string[]; timestampMs: number }) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen("dcosmos://workspace-delta", (ev) => {
+      cb(ev.payload as { repoRoot: string; changedPaths: string[]; timestampMs: number });
+    });
+  },
+};

@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dcosmos-core",
+    "crates/dcosmos-cache",
+    "crates/dcosmos-extract",
+    "crates/dcosmos-layout",
+    "crates/dcosmos-mermaid",
+    "crates/dcosmos-docs",
+    "crates/dcosmos-git",
+    "crates/dcosmos-watcher",
+    "crates/dcosmos-mcp",
+    "crates/dcosmos-cli",
+    "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["dCosmos Contributors"]
+rust-version = "1.82"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+blake3 = "1.5"
+ignore = "0.4"
+globset = "0.4"
+toml = "0.8"
+notify = "7.0"
+
+dcosmos-core = { path = "crates/dcosmos-core" }
+dcosmos-cache = { path = "crates/dcosmos-cache" }
+dcosmos-extract = { path = "crates/dcosmos-extract" }
+dcosmos-layout = { path = "crates/dcosmos-layout" }
+dcosmos-mermaid = { path = "crates/dcosmos-mermaid" }
+dcosmos-docs = { path = "crates/dcosmos-docs" }
+dcosmos-git = { path = "crates/dcosmos-git" }
+dcosmos-watcher = { path = "crates/dcosmos-watcher" }
+dcosmos-mcp = { path = "crates/dcosmos-mcp" }

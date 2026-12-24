@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Minimal capability scope for the dCosmos main desktop window","local":true,"windows":["main"],"permissions":["core:default","core:window:allow-destroy"]}}

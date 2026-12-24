@@ -1,0 +1,217 @@
+export type DiagramLens =
+  | "c4Context"
+  | "c4Container"
+  | "c4Component"
+  | "c4Code"
+  | "sequence"
+  | "entityRelation"
+  | "stateMachine"
+  | "dataflow"
+  | "blastRadius"
+  | "runtime";
+
+export type NodeKind =
+  | "actor"
+  | "externalSystem"
+  | "container"
+  | "crateOrPackage"
+  | "module"
+  | "routeOrEndpoint"
+  | "ipcCommand"
+  | "dbTable"
+  | "stateNode"
+  | "queueOrTopic";
+
+export type DiffState = "unchanged" | "added" | "modified" | "removed";
+
+export type EdgeKind =
+  | "imports"
+  | "calls"
+  | "ipc"
+  | "http"
+  | "readsWrites"
+  | "foreignKey"
+  | "transitionsTo"
+  | "publishes";
+
+export type DocFramework =
+  | "markdown"
+  | "astroStarlight"
+  | "mdx"
+  | "vitepress"
+  | "docusaurus"
+  | "mkdocs"
+  | "adr";
+
+export type BackdropEffect = "none" | "mica" | "acrylic" | "tabbed";
+export type AmbientEffect = "none" | "snowfall";
+
+export interface BlueprintNode {
+  id: string;
+  parentId: string | null;
+  kind: NodeKind;
+  label: string;
+  subtitle: string | null;
+  boundPaths: string[];
+  symbolName: string | null;
+  lineRange: [number, number] | null;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  pinned: boolean;
+  diffState: DiffState;
+  contractDeltaSummary: string | null;
+  activeAgentIds: string[];
+  driftWarningCount: number;
+  activeRuntimePort: number | null;
+}
+
+export interface BlueprintEdge {
+  id: string;
+  sourceId: string;
+  targetId: string;
+  kind: EdgeKind;
+  label: string | null;
+  points: Array<[number, number]>;
+  diffState: DiffState;
+  violatesRuleId: string | null;
+}
+
+export interface SequenceStep {
+  index: number;
+  fromNodeId: string;
+  toNodeId: string;
+  message: string;
+  protocol: string;
+  sourcePath: string | null;
+  diffState: DiffState;
+}
+
+export interface ErColumnSpec {
+  name: string;
+  colType: string;
+  isPrimary: boolean;
+  isForeignKey: boolean;
+  nullable: boolean;
+  diffState: DiffState;
+}
+
+export interface BlueprintGraph {
+  repoRoot: string;
+  lens: DiagramLens;
+  scope: string | null;
+  baseRef: string;
+  generatedAtMs: number;
+  computeDurationMs: number;
+  nodes: BlueprintNode[];
+  edges: BlueprintEdge[];
+  sequenceSteps: SequenceStep[];
+  erColumns: Record<string, ErColumnSpec[]>;
+}
+
+export interface AgentStreamOverlay {
+  agentId: string;
+  label: string;
+  source: string;
+  worktreePath: string;
+  branchName: string | null;
+  declaredIntent: string | null;
+  touchedNodeIds: string[];
+  dirtyFileCount: number;
+  lastActivityAtMs: number;
+}
+
+export interface BrokenDocRef {
+  line: number;
+  rawRef: string;
+  reason: "missingFile" | "renamedSymbol" | "staleRoute" | "staleSchema";
+  suggestedReplacement: string | null;
+}
+
+export interface ManagedBlockInfo {
+  id: string;
+  lens: DiagramLens;
+  scope: string | null;
+  startByte: number;
+  endByte: number;
+  startLine: number;
+  endLine: number;
+  synced: boolean;
+}
+
+export interface DocTargetSummary {
+  relPath: string;
+  framework: DocFramework;
+  title: string;
+  managedBlockCount: number;
+  driftedBlockCount: number;
+  managedBlocks: ManagedBlockInfo[];
+  brokenRefs: BrokenDocRef[];
+}
+
+export interface ManagedBlockPatch {
+  relPath: string;
+  blockId: string;
+  lens: DiagramLens;
+  oldContent: string;
+  newContent: string;
+  startByte: number;
+  endByte: number;
+  changed: boolean;
+}
+
+export interface DoctorCheckItem {
+  id: string;
+  label: string;
+  status: "ok" | "warn" | "error";
+  detail: string;
+}
+
+export interface DoctorReport {
+  repoRoot: string;
+  healthScore: number;
+  totalFilesIndexed: number;
+  cacheHitCount: number;
+  cacheMissCount: number;
+  indexDurationMs: number;
+  totalDocFiles: number;
+  managedBlocks: number;
+  driftedBlocks: number;
+  brokenRefCount: number;
+  ruleViolationCount: number;
+  checks: DoctorCheckItem[];
+  undocumentedHotDirs: string[];
+}
+
+export interface WorkspaceEntry {
+  path: string;
+  name: string;
+  docFramework: DocFramework | null;
+  branch: string | null;
+  dirtyCount: number;
+  worktreeCount: number;
+  driftCount: number;
+  activeAgentCount: number;
+}
+
+export interface AppSettings {
+  themeId: string;
+  accentColor: string | null;
+  backdropEffect: BackdropEffect;
+  surfaceOpacity: number;
+  ambientEffect: AmbientEffect;
+  recentRepos: string[];
+  workspaceRoots: string[];
+  autoSyncManagedDocs: boolean;
+  anchorStorage: "inline" | "sidecar";
+}
+
+export interface OpenWorkspacePayload {
+  repoRoot: string;
+  graph: BlueprintGraph;
+  docs: DocTargetSummary[];
+  agents: AgentStreamOverlay[];
+  doctor: DoctorReport;
+  mermaidPreview: string;
+}

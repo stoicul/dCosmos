@@ -1,0 +1,10 @@
+[package]
+name = "dcosmos-docs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dcosmos-core.workspace = true
+dcosmos-mermaid.workspace = true
+ignore.workspace = true

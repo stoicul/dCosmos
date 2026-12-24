@@ -1,0 +1,26 @@
+name: Release Windows
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run Rust workspace tests
+        working-directory: windows
+        run: cargo test --workspace --exclude dcosmos-desktop
+      - name: Frontend checks & Tauri build
+        working-directory: windows/apps/desktop
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+          npm run tauri build

@@ -1,0 +1,17 @@
+name: Release macOS
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test & build standalone Swift package
+        working-directory: macos
+        run: |
+          swift test
+          swift build -c release
+          sh ./scripts/build_app.sh
