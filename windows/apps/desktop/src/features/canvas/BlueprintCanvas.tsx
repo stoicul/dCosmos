@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Maximize2, Minimize2 } from "lucide-react";
 import type { BlueprintNode, DiffState } from "../../bridge/types";
 import { orbitLensForZoom, useAppStore } from "../../stores/appStore";
 
@@ -26,10 +27,13 @@ export const BlueprintCanvas: React.FC = () => {
   const accentOverride = useAppStore((s) => s.settings.accentColor);
   const lens = useAppStore((s) => s.lens);
   const setLens = useAppStore((s) => s.setLens);
+  const zenZoom = useAppStore((s) => s.zenZoom);
+  const toggleZenZoom = useAppStore((s) => s.toggleZenZoom);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [camera, setCamera] = useState({ x: 32, y: 24, zoom: 1 });
+  const [viewport, setViewport] = useState({ width: 0, height: 0, dpr: 1 });
   const dragRef = useRef<{
     mode: "pan" | "node";
     nodeId?: string;
@@ -53,6 +57,33 @@ export const BlueprintCanvas: React.FC = () => {
     [graph]
   );
 
+  // Keep HiDPI backing buffer synchronized with container size so canvas/text never stretches.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const sync = () => {
+      const rect = container.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const width = Math.max(1, Math.round(rect.width));
+      const height = Math.max(1, Math.round(rect.height));
+      setViewport((prev) =>
+        prev.width === width && prev.height === height && prev.dpr === dpr
+          ? prev
+          : { width, height, dpr }
+      );
+    };
+
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(container);
+    window.addEventListener("resize", sync);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", sync);
+    };
+  }, [zenZoom]);
+
   // Dirty-flag HiDPI 2D Canvas render: 0% CPU when stationary!
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -61,16 +92,24 @@ export const BlueprintCanvas: React.FC = () => {
 
     const raf = window.requestAnimationFrame(() => {
       const rect = container.getBoundingClientRect();
+      const cssW = Math.max(1, rect.width);
+      const cssH = Math.max(1, rect.height);
       const dpr = window.devicePixelRatio || 1;
-      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+      const targetW = Math.max(1, Math.round(cssW * dpr));
+      const targetH = Math.max(1, Math.round(cssH * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
 
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const scaleX = targetW / cssW;
+      const scaleY = targetH / cssH;
+      ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
       const isLight = themeId === "starlight-daylight" || themeId === "classic-paper";
       const accent = accentOverride || (isLight ? "#4f46e5" : "#818cf8");
-      ctx.clearRect(0, 0, rect.width, rect.height);
+      ctx.clearRect(0, 0, cssW, cssH);
 
       // Subtle dot grid
       ctx.save();
@@ -79,8 +118,8 @@ export const BlueprintCanvas: React.FC = () => {
         ctx.fillStyle = isLight ? "rgba(15,23,42,0.09)" : "rgba(148,163,184,0.12)";
         const ox = ((camera.x % gridStep) + gridStep) % gridStep;
         const oy = ((camera.y % gridStep) + gridStep) % gridStep;
-        for (let gx = ox; gx < rect.width; gx += gridStep) {
-          for (let gy = oy; gy < rect.height; gy += gridStep) {
+        for (let gx = ox; gx < cssW; gx += gridStep) {
+          for (let gy = oy; gy < cssH; gy += gridStep) {
             ctx.fillRect(gx, gy, 1.5, 1.5);
           }
         }
@@ -256,7 +295,7 @@ export const BlueprintCanvas: React.FC = () => {
     });
 
     return () => window.cancelAnimationFrame(raf);
-  }, [graph, camera, selectedNodeId, themeId, accentOverride]);
+  }, [graph, camera, selectedNodeId, themeId, accentOverride, viewport]);
 
   const onMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -322,7 +361,10 @@ export const BlueprintCanvas: React.FC = () => {
   const selectedNode = graph?.nodes.find((n) => n.id === selectedNodeId) ?? null;
 
   return (
-    <div ref={containerRef} className="canvas-wrapper">
+    <div
+      ref={containerRef}
+      className={`canvas-wrapper${zenZoom ? " is-fullscreen" : ""}`}
+    >
       <canvas
         ref={canvasRef}
         className="blueprint-canvas"
@@ -337,6 +379,14 @@ export const BlueprintCanvas: React.FC = () => {
         <span>{Math.round(camera.zoom * 100)}%</span>
         <button className="hud-btn" onClick={() => setCamera({ x: 32, y: 24, zoom: 1 })}>
           Reset View
+        </button>
+        <button
+          className="hud-btn hud-btn-icon"
+          onClick={toggleZenZoom}
+          title={zenZoom ? "Exit Full Screen (Esc / Ctrl+Shift+Z)" : "Full Screen Canvas (Ctrl+Shift+Z)"}
+        >
+          {zenZoom ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+          <span>{zenZoom ? "Exit Full Screen" : "Full Screen"}</span>
         </button>
         {graph && (
           <span className="hud-meta">

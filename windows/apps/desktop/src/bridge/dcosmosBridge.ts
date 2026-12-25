@@ -17,7 +17,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   accentColor: null,
   backdropEffect: "mica",
   surfaceOpacity: 0.94,
+  translucentChrome: true,
   ambientEffect: "none",
+  ambientEffectIntensity: 0.55,
+  monoFontSize: 12,
+  projectAppearances: {},
   recentRepos: [],
   workspaceRoots: [],
   autoSyncManagedDocs: false,
@@ -297,9 +301,9 @@ export const dcosmosBridge = {
     });
   },
 
-  async scanWorkspaces(roots: string[]): Promise<WorkspaceEntry[]> {
+  async scanWorkspaces(roots: string[], pinnedRepos?: string[]): Promise<WorkspaceEntry[]> {
     if (!isTauriRuntime()) {
-      return [
+      const mock: WorkspaceEntry[] = [
         {
           path: "D:\\development\\dCosmos",
           name: "dCosmos",
@@ -311,8 +315,51 @@ export const dcosmosBridge = {
           activeAgentCount: 1,
         },
       ];
+      for (const p of pinnedRepos ?? []) {
+        if (!mock.some((e) => e.path.toLowerCase() === p.toLowerCase())) {
+          mock.push({
+            path: p,
+            name: p.split(/[\\/]/).filter(Boolean).pop() || p,
+            docFramework: "markdown",
+            branch: "main",
+            dirtyCount: 0,
+            worktreeCount: 1,
+            driftCount: 0,
+            activeAgentCount: 0,
+          });
+        }
+      }
+      return mock;
     }
-    return invoke<WorkspaceEntry[]>("scan_workspaces", { roots });
+    return invoke<WorkspaceEntry[]>("scan_workspaces", {
+      roots,
+      pinnedRepos: pinnedRepos ?? null,
+    });
+  },
+
+  async pickFolderDialog(initialPath?: string, description?: string): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>("pick_folder_dialog", {
+      initialPath: initialPath ?? null,
+      description: description ?? null,
+    });
+  },
+
+  async createProject(
+    parentDir: string,
+    name: string,
+    template: "markdown-docs" | "astro-starlight" | "init-existing",
+    initGit: boolean
+  ): Promise<string> {
+    if (!isTauriRuntime()) {
+      return template === "init-existing" ? parentDir : `${parentDir}\\${name}`;
+    }
+    return invoke<string>("create_project", {
+      parentDir,
+      name,
+      template,
+      initGit,
+    });
   },
 
   async pinNode(repoPath: string, nodeId: string, x: number, y: number, pinned: boolean): Promise<void> {

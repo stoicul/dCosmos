@@ -34,7 +34,7 @@ pub fn scan_docs(
                 if let Some(name) = entry.file_name().to_str() {
                     return !matches!(
                         name,
-                        ".git" | "node_modules" | "target" | "dist" | "build" | ".astro" | ".next"
+                        ".git" | ".dcosmos" | "node_modules" | "target" | "dist" | "build" | ".astro" | ".next"
                     );
                 }
             }
@@ -52,7 +52,14 @@ pub fn scan_docs(
         };
         let rel_str = normalize_rel_path(&rel.to_string_lossy());
         let lower = rel_str.to_ascii_lowercase();
-        if !(lower.ends_with(".md") || lower.ends_with(".mdx")) {
+        let is_doc = lower.ends_with(".md")
+            || lower.ends_with(".mdx")
+            || lower.ends_with(".markdown")
+            || lower.ends_with(".rst")
+            || lower.ends_with(".adoc")
+            || lower.ends_with(".asciidoc")
+            || lower.ends_with(".qmd");
+        if !is_doc {
             continue;
         }
         let Ok(raw) = fs::read_to_string(abs) else {

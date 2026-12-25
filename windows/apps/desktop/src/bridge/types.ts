@@ -195,12 +195,24 @@ export interface WorkspaceEntry {
   activeAgentCount: number;
 }
 
+export interface ProjectAppearanceOverride {
+  themeId?: string | null;
+  accentColor?: string | null;
+  surfaceOpacity?: number | null;
+  ambientEffect?: AmbientEffect | null;
+  ambientEffectIntensity?: number | null;
+}
+
 export interface AppSettings {
   themeId: string;
   accentColor: string | null;
   backdropEffect: BackdropEffect;
   surfaceOpacity: number;
+  translucentChrome: boolean;
   ambientEffect: AmbientEffect;
+  ambientEffectIntensity: number;
+  monoFontSize: number;
+  projectAppearances: Record<string, ProjectAppearanceOverride>;
   recentRepos: string[];
   workspaceRoots: string[];
   autoSyncManagedDocs: boolean;

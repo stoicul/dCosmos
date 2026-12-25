@@ -12,6 +12,7 @@ export const CommandPalette: React.FC = () => {
   const setDoctorOpen = useAppStore((s) => s.setDoctorOpen);
   const setCiHooksOpen = useAppStore((s) => s.setCiHooksOpen);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
+  const openAddProjectModal = useAppStore((s) => s.openAddProjectModal);
   const refreshActiveRepo = useAppStore((s) => s.refreshActiveRepo);
 
   const [query, setQuery] = useState("");
@@ -33,6 +34,9 @@ export const CommandPalette: React.FC = () => {
       lensAction("dataflow", "Async Dataflow"),
       lensAction("blastRadius", "Blast Radius"),
       lensAction("runtime", "Runtime Listening Ports"),
+      { id: "open-proj", label: "Open Existing Project Folder… (Ctrl+O)", run: () => openAddProjectModal("open") },
+      { id: "create-proj", label: "Create New Docs Project… (Ctrl+N)", run: () => openAddProjectModal("create") },
+      { id: "ws-folders", label: "Manage Workspace Scan Folders…", run: () => openAddProjectModal("workspace") },
       { id: "zen", label: "Toggle Zen Blueprint Zoom (Ctrl+Shift+Z)", run: toggleZenZoom },
       { id: "sb", label: "Toggle Workspaces Sidebar (Ctrl+B)", run: toggleSidebar },
       { id: "doc", label: "Open Docs Doctor", run: () => setDoctorOpen(true) },
@@ -40,7 +44,7 @@ export const CommandPalette: React.FC = () => {
       { id: "settings", label: "Open Settings & Themes (Ctrl+,)", run: () => setSettingsOpen(true) },
       { id: "refresh", label: "Refresh Active Workspace", run: () => void refreshActiveRepo() },
     ];
-  }, [setLens, toggleZenZoom, toggleSidebar, setDoctorOpen, setCiHooksOpen, setSettingsOpen, refreshActiveRepo]);
+  }, [setLens, toggleZenZoom, toggleSidebar, setDoctorOpen, setCiHooksOpen, setSettingsOpen, openAddProjectModal, refreshActiveRepo]);
 
   if (!open) return null;
 

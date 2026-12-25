@@ -29,6 +29,9 @@ struct ObservatoryView: View {
         .sheet(isPresented: $store.settingsOpen) {
             settingsSheet
         }
+        .sheet(isPresented: $store.newProjectOpen) {
+            NewProjectSheet(store: store)
+        }
         .onAppear {
             if store.activeRepoURL == nil {
                 store.openRepo(URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
@@ -42,6 +45,10 @@ struct ObservatoryView: View {
             Text("dCosmos")
                 .font(.headline)
             Spacer()
+            Button("New Project…") {
+                store.newProjectOpen = true
+            }
+            .keyboardShortcut("n", modifiers: .command)
             Button("Open Repo…") {
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = true
@@ -50,6 +57,7 @@ struct ObservatoryView: View {
                     store.openRepo(url)
                 }
             }
+            .keyboardShortcut("o", modifiers: .command)
             Button(action: { store.zenZoom.toggle() }) {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
             }
@@ -204,6 +212,58 @@ struct ObservatoryView: View {
         }
         .padding(20)
         .frame(width: 420)
+    }
+}
+
+struct NewProjectSheet: View {
+    @ObservedObject var store: ObservatoryStore
+    @State private var name: String = "my-system-docs"
+    @State private var template: String = "markdown-docs"
+    @State private var initGit: Bool = true
+    @State private var parentURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Developer")
+    @State private var errorText: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Create New dCosmos Project").font(.headline)
+            TextField("Project Name", text: $name)
+            HStack {
+                Text(parentURL.path).font(.caption).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                Button("Choose Folder…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseDirectories = true
+                    panel.canChooseFiles = false
+                    panel.canCreateDirectories = true
+                    if panel.runModal() == .OK, let url = panel.url {
+                        parentURL = url
+                    }
+                }
+            }
+            Picker("Template", selection: $template) {
+                Text("Markdown + ADRs").tag("markdown-docs")
+                Text("Astro Starlight (.mdx)").tag("astro-starlight")
+            }
+            Toggle("Initialize Git repository (git init -b main)", isOn: $initGit)
+            if let errorText = errorText {
+                Text(errorText).font(.caption).foregroundColor(.red)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { store.newProjectOpen = false }
+                Button("Create & Open") {
+                    do {
+                        try store.createProject(parentURL: parentURL, name: name, template: template, initGit: initGit)
+                        store.newProjectOpen = false
+                    } catch {
+                        errorText = error.localizedDescription
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
     }
 }
 

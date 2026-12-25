@@ -19,21 +19,35 @@ pub struct AgentIntentEvent {
     pub timestamp_ms: i64,
 }
 
-/// Drops high-churn generated/dependency directories immediately at the kernel boundary.
+/// Drops high-churn generated/dependency/cache directories immediately at the kernel boundary.
 pub fn should_ignore_path(path: &Path) -> bool {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        if matches!(ext, "tmp" | "lock") {
+            return true;
+        }
+    }
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     for comp in path.components() {
         let Some(name) = comp.as_os_str().to_str() else {
             continue;
         };
         if matches!(
             name,
-            "node_modules" | "target" | "dist" | "build" | ".astro" | ".next" | ".turbo" | ".build"
+            "node_modules"
+                | "target"
+                | "dist"
+                | "build"
+                | ".astro"
+                | ".next"
+                | ".turbo"
+                | ".build"
+                | ".dcosmos"
         ) {
             return true;
         }
         if name == ".git" {
-            let s = path.to_string_lossy();
-            if !s.contains("agent-intents.jsonl") && !s.contains("HEAD") && !s.contains("index") {
+            let is_relevant = matches!(file_name, "agent-intents.jsonl" | "HEAD" | "index");
+            if !is_relevant {
                 return true;
             }
         }
@@ -232,5 +246,17 @@ mod tests {
             .expect("expected single coalesced batch");
         assert_eq!(batch.len(), 100);
         assert!(c.flush_if_quiet(start + Duration::from_millis(500)).is_none());
+    }
+
+    #[test]
+    fn ignore_path_drops_cache_and_temp_files_without_blocking_intents() {
+        assert!(should_ignore_path(Path::new("repo/.dcosmos/cache/symbol-cache.json")));
+        assert!(should_ignore_path(Path::new("repo/.git/dcosmos/symbol-cache.json")));
+        assert!(should_ignore_path(Path::new("repo/.git/index.lock")));
+        assert!(should_ignore_path(Path::new("repo/.git/FETCH_HEAD")));
+        assert!(should_ignore_path(Path::new("repo/src/lib.rs.tmp")));
+        assert!(!should_ignore_path(Path::new("repo/.git/dcosmos/agent-intents.jsonl")));
+        assert!(!should_ignore_path(Path::new("repo/.git/HEAD")));
+        assert!(!should_ignore_path(Path::new("repo/src/lib.rs")));
     }
 }

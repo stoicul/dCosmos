@@ -470,6 +470,28 @@ pub struct WorkspaceEntry {
     pub active_agent_count: u32,
 }
 
+fn default_ambient_effect_intensity() -> f64 {
+    0.55
+}
+
+fn default_translucent_chrome() -> bool {
+    true
+}
+
+fn default_mono_font_size() -> u32 {
+    12
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectAppearanceOverride {
+    pub theme_id: Option<String>,
+    pub accent_color: Option<String>,
+    pub surface_opacity: Option<f64>,
+    pub ambient_effect: Option<String>,
+    pub ambient_effect_intensity: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -477,7 +499,15 @@ pub struct AppSettings {
     pub accent_color: Option<String>,
     pub backdrop_effect: String, // "none" | "mica" | "acrylic" | "tabbed"
     pub surface_opacity: f64,
+    #[serde(default = "default_translucent_chrome")]
+    pub translucent_chrome: bool,
     pub ambient_effect: String, // "none" | "snowfall"
+    #[serde(default = "default_ambient_effect_intensity")]
+    pub ambient_effect_intensity: f64,
+    #[serde(default = "default_mono_font_size")]
+    pub mono_font_size: u32,
+    #[serde(default)]
+    pub project_appearances: BTreeMap<String, ProjectAppearanceOverride>,
     pub recent_repos: Vec<String>,
     pub workspace_roots: Vec<String>,
     pub auto_sync_managed_docs: bool,
@@ -491,7 +521,11 @@ impl Default for AppSettings {
             accent_color: None,
             backdrop_effect: "mica".to_string(),
             surface_opacity: 0.94,
+            translucent_chrome: true,
             ambient_effect: "none".to_string(),
+            ambient_effect_intensity: 0.55,
+            mono_font_size: 12,
+            project_appearances: BTreeMap::new(),
             recent_repos: Vec::new(),
             workspace_roots: Vec::new(),
             auto_sync_managed_docs: false,

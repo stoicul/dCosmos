@@ -1,11 +1,43 @@
 import type React from "react";
-import type { AmbientEffect, BackdropEffect } from "../../bridge/types";
+import type { AmbientEffect, AppSettings, BackdropEffect } from "../../bridge/types";
+
+export interface AmbientModeSpec {
+  id: AmbientEffect;
+  label: string;
+  shortLabel: string;
+  season?: "winter" | "spring" | "summer" | "autumn";
+  description: string;
+  defaultIntensity?: number;
+}
+
+export const AMBIENT_EFFECT_MODES: AmbientModeSpec[] = [
+  {
+    id: "none",
+    label: "None (Standard)",
+    shortLabel: "Off",
+    description: "Clean workspace without animated seasonal or ambient effects.",
+  },
+  {
+    id: "snowfall",
+    label: "Winter (Snowfall)",
+    shortLabel: "Winter",
+    season: "winter",
+    description:
+      "Works with any theme. Gentle falling snow with interactive bottom snowdrifts that melt during activity.",
+    defaultIntensity: 0.6,
+  },
+];
+
+export function getAmbientModeSpec(id?: string | null): AmbientModeSpec {
+  return AMBIENT_EFFECT_MODES.find((m) => m.id === id) ?? AMBIENT_EFFECT_MODES[0];
+}
 
 export interface ThemePreset {
   id: string;
   label: string;
   group: "Cosmos" | "Developer" | "macOS Classic";
   isLight?: boolean;
+  isWinter?: boolean;
   swatchBg: string;
   swatchFg: string;
   swatchAccent: string;
@@ -256,6 +288,7 @@ export const THEME_PRESETS: ThemePreset[] = [
     id: "winter-frost",
     label: "Winter Frost",
     group: "Cosmos",
+    isWinter: true,
     swatchBg: "#0d1b2a",
     swatchFg: "#e0f2fe",
     swatchAccent: "#7dd3fc",
@@ -312,11 +345,23 @@ export const THEME_PRESETS: ThemePreset[] = [
   },
 ];
 
+export const ACCENT_SWATCHES: Array<{ id: string; label: string; color: string; deep: string }> = [
+  { id: "indigo", label: "Observatory Indigo", color: "#818cf8", deep: "#4f46e5" },
+  { id: "coral", label: "Cosmos Coral", color: "#fb923c", deep: "#ea580c" },
+  { id: "sky", label: "Sky", color: "#38bdf8", deep: "#0284c7" },
+  { id: "emerald", label: "Emerald", color: "#34d399", deep: "#059669" },
+  { id: "violet", label: "Violet", color: "#a855f7", deep: "#7e22ce" },
+  { id: "ice", label: "Winter Ice", color: "#7dd3fc", deep: "#0ea5e9" },
+  { id: "amber", label: "Amber", color: "#fbbf24", deep: "#d97706" },
+  { id: "rose", label: "Rose", color: "#f43f5e", deep: "#e11d48" },
+  { id: "pink", label: "Pink", color: "#ec4899", deep: "#db2777" },
+];
+
 export const BACKDROP_OPTIONS: Array<{ id: BackdropEffect; label: string }> = [
+  { id: "none", label: "None (Clear)" },
+  { id: "acrylic", label: "Acrylic (Frosted Blur)" },
   { id: "mica", label: "Mica" },
-  { id: "acrylic", label: "Acrylic" },
-  { id: "tabbed", label: "Tabbed" },
-  { id: "none", label: "Solid" },
+  { id: "tabbed", label: "Mica Alt / Tabbed" },
 ];
 
 export const AMBIENT_OPTIONS: Array<{ id: AmbientEffect; label: string }> = [
@@ -324,23 +369,129 @@ export const AMBIENT_OPTIONS: Array<{ id: AmbientEffect; label: string }> = [
   { id: "snowfall", label: "Winter Snowfall" },
 ];
 
+export function normalizeProjectKey(path: string): string {
+  return path.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
 export function resolveTheme(themeId: string): ThemePreset {
   return THEME_PRESETS.find((t) => t.id === themeId) ?? THEME_PRESETS[0];
 }
 
-export function themeToCssVars(theme: ThemePreset, opacity: number, accentOverride?: string | null): React.CSSProperties {
-  const accent = accentOverride || theme.accentPrimary;
+export interface EffectiveAppearance {
+  theme: ThemePreset;
+  accentPrimary: string;
+  accentDeep: string;
+  surfaceOpacity: number;
+  ambientEffect: AmbientEffect;
+  ambientEffectIntensity: number;
+  isWinter: boolean;
+  hasProjectOverride: boolean;
+}
+
+export function resolveEffectiveAppearance(
+  settings: AppSettings,
+  activeRepo?: string | null
+): EffectiveAppearance {
+  const override = activeRepo
+    ? settings.projectAppearances?.[normalizeProjectKey(activeRepo)]
+    : undefined;
+  const hasProjectOverride = Boolean(
+    override &&
+      (override.themeId ||
+        override.accentColor ||
+        override.surfaceOpacity != null ||
+        override.ambientEffect ||
+        override.ambientEffectIntensity != null)
+  );
+
+  const theme = resolveTheme(override?.themeId ?? settings.themeId);
+  const accentPrimary = override?.accentColor ?? settings.accentColor ?? theme.accentPrimary;
+  const matchingSwatch = ACCENT_SWATCHES.find(
+    (s) => s.color.toLowerCase() === accentPrimary.toLowerCase()
+  );
+  const accentDeep = matchingSwatch ? matchingSwatch.deep : theme.accentDeep;
+  const rawOpacity = override?.surfaceOpacity ?? settings.surfaceOpacity ?? 0.94;
+  const surfaceOpacity = Math.max(0.2, Math.min(1.0, rawOpacity));
+  const ambientEffect = (override?.ambientEffect ?? settings.ambientEffect ?? "none") as AmbientEffect;
+  const ambientEffectIntensity = Math.max(
+    0.15,
+    Math.min(1.0, override?.ambientEffectIntensity ?? settings.ambientEffectIntensity ?? 0.55)
+  );
+
   return {
-    ["--bg-obsidian" as string]: `rgba(${theme.bgObsidianRgb}, ${opacity})`,
-    ["--bg-panel" as string]: `rgba(${theme.bgPanelRgb}, ${Math.min(1, opacity + 0.03)})`,
-    ["--bg-elevated" as string]: `rgba(${theme.bgElevatedRgb}, ${Math.min(1, opacity + 0.04)})`,
+    theme,
+    accentPrimary,
+    accentDeep,
+    surfaceOpacity,
+    ambientEffect,
+    ambientEffectIntensity,
+    isWinter: Boolean(ambientEffect === "snowfall"),
+    hasProjectOverride,
+  };
+}
+
+function hexToRgba(hex: string, alpha: number): string | null {
+  const cleaned = hex.replace("#", "");
+  if (cleaned.length !== 6) return null;
+  const r = parseInt(cleaned.slice(0, 2), 16);
+  const g = parseInt(cleaned.slice(2, 4), 16);
+  const b = parseInt(cleaned.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return null;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+export function buildThemeCssVars(
+  resolved: EffectiveAppearance,
+  translucentChrome: boolean,
+  monoFontSize = 12
+): React.CSSProperties {
+  const { theme, accentPrimary, accentDeep, surfaceOpacity } = resolved;
+  const borderStrong = hexToRgba(accentPrimary, 0.48) ?? theme.borderStrong;
+  const chromeAlpha = translucentChrome ? Math.max(0.2, Math.min(0.96, surfaceOpacity)) : 0.98;
+
+  return {
+    ["--bg-obsidian-rgb" as string]: theme.bgObsidianRgb,
+    ["--bg-panel-rgb" as string]: theme.bgPanelRgb,
+    ["--bg-elevated-rgb" as string]: theme.bgElevatedRgb,
+    ["--bg-obsidian" as string]: `rgba(${theme.bgObsidianRgb}, ${surfaceOpacity.toFixed(2)})`,
+    ["--bg-panel" as string]: `rgba(${theme.bgPanelRgb}, ${chromeAlpha.toFixed(2)})`,
+    ["--bg-elevated" as string]: `rgba(${theme.bgElevatedRgb}, ${Math.min(1, surfaceOpacity + 0.04).toFixed(2)})`,
+    ["--surface-alpha" as string]: surfaceOpacity.toFixed(2),
+    ["--chrome-alpha" as string]: chromeAlpha.toFixed(2),
+    ["--mono-font-size" as string]: `${Math.max(10, Math.min(18, monoFontSize))}px`,
     ["--text-primary" as string]: theme.textPrimary,
     ["--text-secondary" as string]: theme.textSecondary,
     ["--text-muted" as string]: theme.textMuted,
-    ["--accent" as string]: accent,
-    ["--accent-deep" as string]: theme.accentDeep,
+    ["--accent" as string]: accentPrimary,
+    ["--accent-deep" as string]: accentDeep,
     ["--accent-gold" as string]: theme.accentSecondary,
     ["--border-subtle" as string]: theme.borderSubtle,
-    ["--border-strong" as string]: theme.borderStrong,
+    ["--border-strong" as string]: borderStrong,
+    colorScheme: theme.isLight ? "light" : "dark",
   };
+}
+
+export function themeToCssVars(
+  theme: ThemePreset,
+  opacity: number,
+  accentOverride?: string | null
+): React.CSSProperties {
+  const accent = accentOverride || theme.accentPrimary;
+  const matchingSwatch = ACCENT_SWATCHES.find(
+    (s) => s.color.toLowerCase() === accent.toLowerCase()
+  );
+  return buildThemeCssVars(
+    {
+      theme,
+      accentPrimary: accent,
+      accentDeep: matchingSwatch ? matchingSwatch.deep : theme.accentDeep,
+      surfaceOpacity: opacity,
+      ambientEffect: "none",
+      ambientEffectIntensity: 0.55,
+      isWinter: Boolean(theme.isWinter),
+      hasProjectOverride: false,
+    },
+    true,
+    12
+  );
 }

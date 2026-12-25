@@ -15,6 +15,7 @@ final class ObservatoryStore: ObservableObject {
     @Published var inspectorOpen: Bool = true
     @Published var zenZoom: Bool = false
     @Published var settingsOpen: Bool = false
+    @Published var newProjectOpen: Bool = false
 
     private var anchors: [String: AnchorCoordinate] = [:]
     private var watcher: WorkspaceWatcher?
@@ -68,6 +69,61 @@ final class ObservatoryStore: ObservableObject {
         self.graph = scannedGraph
         self.docs = scannedDocs
         self.agents = streamList
+    }
+
+    func createProject(parentURL: URL, name: String, template: String, initGit: Bool) throws {
+        let fm = FileManager.default
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty, !cleanName.contains("/"), !cleanName.contains("..") else {
+            throw NSError(domain: "dCosmos", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid project name"])
+        }
+        let target = parentURL.appendingPathComponent(cleanName, isDirectory: true)
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+
+        let config = """
+        version = 1
+        anchor_storage = "inline"
+        docs_roots = ["docs", "src/content/docs", "README.md", "ARCHITECTURE.md"]
+        """
+        let dcosmosDir = target.appendingPathComponent(".dcosmos", isDirectory: true)
+        try fm.createDirectory(at: dcosmosDir, withIntermediateDirectories: true)
+        try config.write(to: dcosmosDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+
+        if template == "astro-starlight" {
+            let docsDir = target.appendingPathComponent("src/content/docs", isDirectory: true)
+            try fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+            let archMdx = """
+            ---
+            title: System Architecture
+            description: Live architecture blueprint synced by dCosmos.
+            ---
+
+            ```mermaid
+            flowchart LR
+                %% @dcosmos-sync id="overview" lens="c4-container"
+                client("Client App") --> core["Core Engine"]
+            ```
+            """
+            try archMdx.write(to: docsDir.appendingPathComponent("architecture.mdx"), atomically: true, encoding: .utf8)
+        } else {
+            let docsDir = target.appendingPathComponent("docs", isDirectory: true)
+            try fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+            let archMd = """
+            # \(cleanName) — System Architecture
+
+            ```mermaid
+            flowchart LR
+                %% @dcosmos-sync id="overview" lens="c4-container"
+                client("Client App") --> core["Core Engine"]
+            ```
+            """
+            try archMd.write(to: docsDir.appendingPathComponent("architecture.md"), atomically: true, encoding: .utf8)
+        }
+
+        if initGit && !fm.fileExists(atPath: target.appendingPathComponent(".git").path) {
+            _ = GitWorktreeReader.runGit(at: target, args: ["init", "-b", "main"])
+        }
+        openRepo(target)
     }
 
     func pinNode(id: String, x: Double, y: Double) {
