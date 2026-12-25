@@ -6,7 +6,7 @@ interface BrandLogoProps {
   className?: string;
 }
 
-/** Observatory `d` mark: +32° tilted Starlight Gold ring & Blueprint Indigo planet core. */
+/** Observatory `d` mark: vertical (90° polar) Starlight Gold ring & Blueprint Indigo planet core. */
 export const BrandLogo: React.FC<BrandLogoProps> = ({
   size = 28,
   withCard = false,
@@ -47,7 +47,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
         />
       )}
 
-      <g transform="rotate(32 50 50)">
+      <g transform="rotate(90 50 50)">
         <ellipse
           cx={50}
           cy={50}
@@ -79,8 +79,8 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
         d
       </text>
 
-      <circle cx={64} cy={34} r={4.6} fill="#FACC15" fillOpacity={0.25} />
-      <circle cx={64} cy={34} r={2.6} fill="#FACC15" />
+      <circle cx={50} cy={withCard ? 11 : 6} r={5.0} fill="#FACC15" fillOpacity={0.28} />
+      <circle cx={50} cy={withCard ? 11 : 6} r={2.8} fill="#FACC15" />
     </svg>
   );
 };

@@ -7,7 +7,9 @@ use dcosmos_core::{
 use dcosmos_docs::{
     apply_managed_patches, detect_repo_framework, preview_managed_patches, scan_docs,
 };
-use dcosmos_extract::{build_blueprint_graph, extract_file_content, scan_workspace_incremental};
+use dcosmos_extract::{
+    build_blueprint_graph, extract_file_content, scan_workspace_incremental, ScanResult,
+};
 use dcosmos_git::{
     current_branch, install_git_hook, is_git_repo, list_changed_files_since, list_dirty_files,
     list_worktrees, read_file_at_ref, run_git,
@@ -23,14 +25,26 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+
+static NEXT_CANVAS_WINDOW_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone)]
+struct CachedScanSnapshot {
+    facts: Vec<dcosmos_core::ExtractedFileFacts>,
+    cache_hits: u32,
+    cache_misses: u32,
+    duration_ms: f64,
+}
 
 #[derive(Default)]
 struct ObservatoryState {
     anchors_by_repo: Mutex<BTreeMap<String, BTreeMap<String, NodeAnchor>>>,
+    scan_cache: Mutex<BTreeMap<String, CachedScanSnapshot>>,
     active_watcher: Mutex<Option<(String, WorkspaceWatcherHandle)>>,
 }
 
@@ -216,9 +230,26 @@ fn assemble_workspace(
     scope: Option<&str>,
     base_ref: &str,
     anchors: &BTreeMap<String, NodeAnchor>,
-) -> OpenWorkspacePayload {
-    let mut cache = SymbolCache::load(repo_root);
-    let scan = scan_workspace_incremental(repo_root, &mut cache);
+    include_ports: bool,
+    cached_scan: Option<CachedScanSnapshot>,
+) -> (OpenWorkspacePayload, CachedScanSnapshot) {
+    let scan = if let Some(hit) = cached_scan {
+        ScanResult {
+            facts: hit.facts,
+            cache_hits: hit.cache_hits,
+            cache_misses: hit.cache_misses,
+            duration_ms: hit.duration_ms,
+        }
+    } else {
+        let mut cache = SymbolCache::load(repo_root);
+        scan_workspace_incremental(repo_root, &mut cache)
+    };
+    let snapshot = CachedScanSnapshot {
+        facts: scan.facts.clone(),
+        cache_hits: scan.cache_hits,
+        cache_misses: scan.cache_misses,
+        duration_ms: scan.duration_ms,
+    };
 
     let changed = if is_git_repo(repo_root) {
         list_changed_files_since(repo_root, base_ref)
@@ -248,7 +279,7 @@ fn assemble_workspace(
     let rule_violations = evaluate_rules(&mut graph, &rules);
     let agents = build_agents(repo_root, &mut graph);
 
-    if lens == DiagramLens::Runtime {
+    if include_ports || lens == DiagramLens::Runtime {
         let ports = snapshot_listening_ports();
         if let Some(first_port) = ports.first() {
             if let Some(node) = graph.nodes.first_mut() {
@@ -285,14 +316,17 @@ fn assemble_workspace(
         rule_violations,
     );
 
-    OpenWorkspacePayload {
-        repo_root: repo_root.to_string_lossy().to_string(),
-        graph,
-        docs,
-        agents,
-        doctor,
-        mermaid_preview,
-    }
+    (
+        OpenWorkspacePayload {
+            repo_root: repo_root.to_string_lossy().to_string(),
+            graph,
+            docs,
+            agents,
+            doctor,
+            mermaid_preview,
+        },
+        snapshot,
+    )
 }
 
 fn ensure_watcher(app: &AppHandle, state: &ObservatoryState, repo_root: &str) {
@@ -305,6 +339,11 @@ fn ensure_watcher(app: &AppHandle, state: &ObservatoryState, repo_root: &str) {
     let handle_app = app.clone();
     let repo_owned = repo_root.to_string();
     if let Ok(watcher) = start_workspace_watcher(PathBuf::from(repo_root), move |paths| {
+        if let Some(state) = handle_app.try_state::<ObservatoryState>() {
+            if let Ok(mut guard) = state.scan_cache.lock() {
+                guard.remove(&repo_owned);
+            }
+        }
         let _ = handle_app.emit(
             "dcosmos://workspace-delta",
             serde_json::json!({
@@ -326,6 +365,7 @@ async fn open_workspace(
     lens: Option<DiagramLens>,
     scope: Option<String>,
     base_ref: Option<String>,
+    include_ports: Option<bool>,
 ) -> Result<OpenWorkspacePayload, String> {
     let root = PathBuf::from(&repo_path);
     if !root.is_dir() {
@@ -339,14 +379,33 @@ async fn open_workspace(
         .get(&repo_path)
         .cloned()
         .unwrap_or_default();
+    let cached_scan = state
+        .scan_cache
+        .lock()
+        .unwrap()
+        .get(&repo_path)
+        .cloned();
 
     let use_lens = lens.unwrap_or(DiagramLens::C4Container);
     let use_base = base_ref.unwrap_or_else(|| "HEAD".to_string());
-    let payload = tauri::async_runtime::spawn_blocking(move || {
-        assemble_workspace(&root, use_lens, scope.as_deref(), &use_base, &anchors)
+    let show_ports = include_ports.unwrap_or(false);
+    let (payload, snapshot) = tauri::async_runtime::spawn_blocking(move || {
+        assemble_workspace(
+            &root,
+            use_lens,
+            scope.as_deref(),
+            &use_base,
+            &anchors,
+            show_ports,
+            cached_scan,
+        )
     })
     .await
     .map_err(|e| e.to_string())?;
+
+    if let Ok(mut guard) = state.scan_cache.lock() {
+        guard.insert(repo_path, snapshot);
+    }
 
     Ok(payload)
 }
@@ -779,21 +838,92 @@ fn generate_ci_workflow(repo_path: String) -> Result<String, String> {
     Ok(target.to_string_lossy().to_string())
 }
 
+fn find_cosmos_executable(app_kind: &str) -> Option<PathBuf> {
+    let dir_name = match app_kind {
+        "tcosmos" => "tCosmos",
+        "gcosmos" => "gCosmos",
+        _ => return None,
+    };
+    let bin_name = format!("{app_kind}-desktop.exe");
+    let mut candidates = Vec::<PathBuf>::new();
+
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        let base = PathBuf::from(local_app_data);
+        candidates.push(base.join("Programs").join(dir_name).join(format!("{dir_name}.exe")));
+        candidates.push(base.join("Programs").join(dir_name).join(&bin_name));
+        candidates.push(base.join(dir_name).join(format!("{dir_name}.exe")));
+        candidates.push(base.join(dir_name).join(&bin_name));
+    }
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        for ancestor in exe_path.ancestors().take(6) {
+            candidates.push(
+                ancestor
+                    .join(dir_name)
+                    .join("windows")
+                    .join("target")
+                    .join("release")
+                    .join(&bin_name),
+            );
+            candidates.push(
+                ancestor
+                    .join(dir_name)
+                    .join("windows")
+                    .join("target")
+                    .join("debug")
+                    .join(&bin_name),
+            );
+        }
+    }
+
+    candidates.push(
+        PathBuf::from(r"D:\development")
+            .join(dir_name)
+            .join("windows")
+            .join("target")
+            .join("release")
+            .join(&bin_name),
+    );
+    candidates.push(
+        PathBuf::from(r"D:\development")
+            .join(dir_name)
+            .join("windows")
+            .join("target")
+            .join("debug")
+            .join(&bin_name),
+    );
+
+    candidates.into_iter().find(|p| p.is_file())
+}
+
 #[tauri::command]
 fn open_external_app(target_path: String, app_kind: String) -> Result<(), String> {
+    let target = Path::new(&target_path);
     match app_kind.as_str() {
         "explorer" => {
             #[cfg(windows)]
             Command::new("explorer")
                 .arg(&target_path)
                 .spawn()
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| format!("Failed to open Explorer: {e}"))?;
         }
         "tcosmos" | "gcosmos" => {
             #[cfg(windows)]
-            let _ = Command::new(format!("{app_kind}-desktop.exe"))
-                .arg(&target_path)
-                .spawn();
+            {
+                let exe = find_cosmos_executable(&app_kind)
+                    .unwrap_or_else(|| PathBuf::from(format!("{app_kind}-desktop.exe")));
+                let mut cmd = Command::new(&exe);
+                if target.is_dir() {
+                    cmd.current_dir(target);
+                }
+                cmd.arg(&target_path).spawn().map_err(|e| {
+                    format!(
+                        "Could not launch {} ({}): {e}",
+                        if app_kind == "tcosmos" { "tCosmos" } else { "gCosmos" },
+                        exe.display()
+                    )
+                })?;
+            }
         }
         _ => {}
     }
@@ -818,6 +948,424 @@ fn load_settings() -> AppSettings {
 #[tauri::command]
 fn save_settings(settings: AppSettings) -> Result<(), String> {
     save_settings_to_disk(&settings)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalAiCli {
+    pub id: String,
+    pub label: String,
+    pub executable: String,
+    pub available: bool,
+}
+
+fn emit_debug_log(app: &AppHandle, source: &str, level: &str, message: impl Into<String>) {
+    let _ = app.emit(
+        "dcosmos://debug-log",
+        serde_json::json!({
+            "timestampMs": chrono::Utc::now().timestamp_millis(),
+            "source": source,
+            "level": level,
+            "message": message.into(),
+        }),
+    );
+}
+
+fn locate_cli_executable(cmd_name: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        if let Ok(out) = Command::new("where")
+            .arg(cmd_name)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+                // Prefer real Windows executables (.exe), then .cmd/.bat, then .ps1 — never extensionless shims.
+                for ext in [".exe", ".cmd", ".bat", ".ps1"] {
+                    if let Some(found) = lines.iter().find(|l| l.to_ascii_lowercase().ends_with(ext)) {
+                        return Some((*found).to_string());
+                    }
+                }
+                if let Some(first) = lines.first() {
+                    return Some((*first).to_string());
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(out) = Command::new("which").arg(cmd_name).output() {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if let Some(first) = text.lines().map(str::trim).find(|l| !l.is_empty()) {
+                    return Some(first.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+fn detect_local_ai_clis() -> Vec<LocalAiCli> {
+    let specs = [
+        ("codex", "Codex CLI (ChatGPT sub)", "codex"),
+        ("claude", "Claude Code (Claude sub)", "claude"),
+        ("gemini", "Gemini CLI (Google sub)", "gemini"),
+        ("agy", "Antigravity CLI (agy)", "agy"),
+    ];
+    specs
+        .into_iter()
+        .map(|(id, label, exe)| {
+            let found = locate_cli_executable(exe);
+            LocalAiCli {
+                id: id.to_string(),
+                label: label.to_string(),
+                executable: found.clone().unwrap_or_else(|| exe.to_string()),
+                available: found.is_some(),
+            }
+        })
+        .collect()
+}
+
+#[tauri::command]
+async fn generate_system_map_with_cli(
+    app: AppHandle,
+    repo_path: String,
+    cli_id: String,
+) -> Result<String, String> {
+    let app_for_log = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        use std::time::Instant;
+
+        let started = Instant::now();
+        let root = PathBuf::from(&repo_path);
+        if !root.is_dir() {
+            let msg = format!("Directory does not exist: {repo_path}");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            return Err(msg);
+        }
+        let exe = locate_cli_executable(&cli_id).ok_or_else(|| {
+            let msg = format!("CLI '{cli_id}' is not installed or not in PATH.");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            msg
+        })?;
+
+        let repo_name = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Project");
+        let target_file = root.join("docs").join("architecture.md");
+        let before_content = fs::read_to_string(&target_file).ok();
+
+        let prompt = format!(
+            "Analyze the repository '{repo_name}' (and any obvious external services, databases, cloud configs, or sibling projects referenced in config/code). Create or update docs/architecture.md with YAML frontmatter (title, type: system-map) and a single ```mermaid flowchart LR block showing the high-level cross-project architecture with clear labels for services, databases, queues, and external APIs. Keep surrounding prose concise."
+        );
+
+        let agy_prompt = format!(
+            "{prompt} Use file read/list/write tools directly rather than shell commands so headless mode can complete without permission prompts."
+        );
+
+        let cli_args: Vec<String> = match cli_id.as_str() {
+            "codex" => vec![
+                "exec".into(),
+                "--approve-for-me".into(),
+                "--skip-git-repo-check".into(),
+                "-C".into(),
+                repo_path.clone(),
+                prompt.clone(),
+            ],
+            "agy" => vec![
+                "--add-dir".into(),
+                repo_path.clone(),
+                "--mode".into(),
+                "accept-edits".into(),
+                "--print-timeout".into(),
+                "180s".into(),
+                "-p".into(),
+                agy_prompt,
+            ],
+            "claude" | "gemini" => vec!["-p".into(), prompt.clone()],
+            _ => {
+                let msg = format!("Unsupported CLI id: {cli_id}");
+                emit_debug_log(&app_for_log, "agent", "error", &msg);
+                return Err(msg);
+            }
+        };
+
+        let lower_exe = exe.to_ascii_lowercase();
+        let mut cmd = if cfg!(windows) && (lower_exe.ends_with(".cmd") || lower_exe.ends_with(".bat")) {
+            let mut c = Command::new("cmd");
+            c.arg("/C").arg(&exe).args(&cli_args);
+            c
+        } else if cfg!(windows) && lower_exe.ends_with(".ps1") {
+            let mut c = Command::new("powershell");
+            c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &exe])
+                .args(&cli_args);
+            c
+        } else {
+            let mut c = Command::new(&exe);
+            c.args(&cli_args);
+            c
+        };
+
+        cmd.current_dir(&root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        emit_debug_log(
+            &app_for_log,
+            "agent",
+            "info",
+            format!("Starting {cli_id} ({exe}) in {repo_path}"),
+        );
+        emit_debug_log(
+            &app_for_log,
+            "agent",
+            "info",
+            format!("Target file: {}", target_file.display()),
+        );
+
+        let mut child = cmd.spawn().map_err(|e| {
+            let msg = format!("Failed to spawn {cli_id} ({exe}): {e}");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            msg
+        })?;
+
+        let stdout_app = app_for_log.clone();
+        let stdout_handle = child.stdout.take().map(|out| {
+            std::thread::spawn(move || {
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    if !line.trim().is_empty() {
+                        emit_debug_log(&stdout_app, "agent", "stdout", line);
+                    }
+                }
+            })
+        });
+
+        let stderr_app = app_for_log.clone();
+        let stderr_handle = child.stderr.take().map(|err| {
+            std::thread::spawn(move || {
+                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    if !line.trim().is_empty() {
+                        emit_debug_log(&stderr_app, "agent", "stderr", line);
+                    }
+                }
+            })
+        });
+
+        let status = child.wait().map_err(|e| {
+            let msg = format!("Failed waiting for {cli_id}: {e}");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            msg
+        })?;
+
+        if let Some(h) = stdout_handle {
+            let _ = h.join();
+        }
+        if let Some(h) = stderr_handle {
+            let _ = h.join();
+        }
+
+        let elapsed = started.elapsed().as_secs_f32();
+        if !status.success() {
+            let msg = format!("{cli_id} exited with {status} after {elapsed:.1}s");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            return Err(msg);
+        }
+
+        let after_content = fs::read_to_string(&target_file).ok();
+        match (before_content.as_deref(), after_content.as_deref()) {
+            (None, Some(after)) => {
+                emit_debug_log(
+                    &app_for_log,
+                    "agent",
+                    "info",
+                    format!(
+                        "{cli_id} finished in {elapsed:.1}s — created docs/architecture.md ({} bytes).",
+                        after.len()
+                    ),
+                );
+                Ok("docs/architecture.md".to_string())
+            }
+            (Some(before), Some(after)) if before != after => {
+                emit_debug_log(
+                    &app_for_log,
+                    "agent",
+                    "info",
+                    format!(
+                        "{cli_id} finished in {elapsed:.1}s — updated docs/architecture.md ({} -> {} bytes).",
+                        before.len(),
+                        after.len()
+                    ),
+                );
+                Ok("docs/architecture.md".to_string())
+            }
+            _ => {
+                let msg = format!(
+                    "{cli_id} exited OK in {elapsed:.1}s, but docs/architecture.md was NOT modified. Check stdout/stderr above."
+                );
+                emit_debug_log(&app_for_log, "agent", "warn", &msg);
+                Err(msg)
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn create_system_map(repo_path: String) -> Result<String, String> {
+    let root = PathBuf::from(&repo_path);
+    if !root.is_dir() {
+        return Err(format!("Directory does not exist: {repo_path}"));
+    }
+    let docs_dir = root.join("docs");
+    fs::create_dir_all(&docs_dir).map_err(|e| e.to_string())?;
+    let rel = "docs/architecture.md".to_string();
+    let target = root.join(&rel);
+    if !target.exists() {
+        let repo_name = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Project");
+        let starter = format!(
+            "---\ntitle: {repo_name} System Architecture\ntype: system-map\n---\n\n# {repo_name} System Architecture\n\nHigh-level cross-project architecture map maintained by humans and AI agents via `dcosmos-cli mcp` (`upsert_system_map`).\n\n## Cross-Project Topology\n\n```mermaid\n%% @dcosmos-sync id=\"system-map\" lens=\"c4-context\"\nflowchart LR\n    user([\"User\"]) --> app[\"{repo_name}\"]\n    app --> db[(\"Database / Cloud\")]\n    app --> ext[\"External Services / Peer Repos\"]\n```\n\n## Environments & Integrations\n\n- **Local**: Add dev commands, ports, and local dependencies here.\n- **Cloud / Staging / Prod**: Document services, databases, queues, and cross-project links here.\n"
+        );
+        fs::write(&target, starter).map_err(|e| e.to_string())?;
+    }
+    Ok(rel)
+}
+
+#[tauri::command]
+fn read_doc_file(repo_path: String, doc_rel_path: String) -> Result<String, String> {
+    let root = fs::canonicalize(&repo_path).map_err(|e| format!("Invalid repo path: {e}"))?;
+    let candidate = root.join(&doc_rel_path);
+    let canonical = fs::canonicalize(&candidate).map_err(|e| format!("Could not open doc: {e}"))?;
+    if !canonical.starts_with(&root) {
+        return Err("Refused to read file outside repository root".to_string());
+    }
+    fs::read_to_string(&canonical).map_err(|e| format!("Failed to read doc: {e}"))
+}
+
+#[tauri::command]
+async fn open_system_window(
+    app: AppHandle,
+    repo_path: Option<String>,
+) -> Result<String, String> {
+    let seq = NEXT_CANVAS_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
+    let label = format!("system-{seq}");
+    let init_payload = serde_json::json!({
+        "detachedSystem": true,
+        "repo": repo_path,
+    });
+    let init_script = format!("window.__DCOSMOS_DETACHED_SYSTEM__ = {init_payload};");
+
+    let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
+        .title("Documentation Cosmos — System Architecture")
+        .inner_size(1160.0, 780.0)
+        .min_inner_size(560.0, 400.0)
+        .resizable(true)
+        .transparent(true)
+        .initialization_script(&init_script)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let settings = load_settings_from_disk();
+    let _ = apply_backdrop_effect(window, settings.backdrop_effect);
+    Ok(label)
+}
+
+#[tauri::command]
+async fn open_doc_window(
+    app: AppHandle,
+    repo_path: String,
+    doc_rel_path: String,
+) -> Result<String, String> {
+    let seq = NEXT_CANVAS_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
+    let label = format!("doc-{seq}");
+    let doc_name = Path::new(&doc_rel_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Document");
+    let window_title = format!("Documentation Cosmos — {doc_name}");
+
+    let init_payload = serde_json::json!({
+        "detachedDoc": true,
+        "repo": repo_path,
+        "docRelPath": doc_rel_path,
+    });
+    let init_script = format!("window.__DCOSMOS_DETACHED_DOC__ = {init_payload};");
+
+    let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
+        .title(window_title)
+        .inner_size(860.0, 740.0)
+        .min_inner_size(460.0, 360.0)
+        .resizable(true)
+        .transparent(true)
+        .initialization_script(&init_script)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let settings = load_settings_from_disk();
+    let _ = apply_backdrop_effect(window, settings.backdrop_effect);
+    Ok(label)
+}
+
+#[tauri::command]
+async fn open_canvas_window(
+    app: AppHandle,
+    repo_path: String,
+    lens: Option<String>,
+    scope: Option<String>,
+    title: Option<String>,
+) -> Result<String, String> {
+    let seq = NEXT_CANVAS_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
+    let label = format!("canvas-{seq}");
+    let use_lens = lens.unwrap_or_else(|| "c4Container".to_string());
+    let use_scope = scope.filter(|s| !s.trim().is_empty());
+
+    let repo_name = Path::new(&repo_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Project");
+    let window_title =
+        title.unwrap_or_else(|| format!("Documentation Cosmos — {repo_name} ({use_lens})"));
+
+    let init_payload = serde_json::json!({
+        "detached": true,
+        "repo": repo_path,
+        "lens": use_lens,
+        "scope": use_scope,
+    });
+    let init_script = format!("window.__DCOSMOS_DETACHED__ = {init_payload};");
+
+    let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
+        .title(window_title)
+        .inner_size(1040.0, 720.0)
+        .min_inner_size(520.0, 380.0)
+        .resizable(true)
+        .transparent(true)
+        .initialization_script(&init_script)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let settings = load_settings_from_disk();
+    let _ = apply_backdrop_effect(window, settings.backdrop_effect);
+    Ok(label)
 }
 
 #[tauri::command]
@@ -912,6 +1460,13 @@ pub fn run() {
             load_settings,
             save_settings,
             apply_backdrop_effect,
+            open_canvas_window,
+            read_doc_file,
+            open_doc_window,
+            open_system_window,
+            create_system_map,
+            detect_local_ai_clis,
+            generate_system_map_with_cli,
         ])
         .run(tauri::generate_context!())
         .expect("error while running dCosmos");

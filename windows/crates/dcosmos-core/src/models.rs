@@ -492,6 +492,15 @@ pub struct ProjectAppearanceOverride {
     pub ambient_effect_intensity: Option<f64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGroup {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub project_paths: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -508,6 +517,10 @@ pub struct AppSettings {
     pub mono_font_size: u32,
     #[serde(default)]
     pub project_appearances: BTreeMap<String, ProjectAppearanceOverride>,
+    #[serde(default)]
+    pub workspace_groups: Vec<WorkspaceGroup>,
+    #[serde(default)]
+    pub active_workspace_id: Option<String>,
     pub recent_repos: Vec<String>,
     pub workspace_roots: Vec<String>,
     pub auto_sync_managed_docs: bool,
@@ -526,6 +539,8 @@ impl Default for AppSettings {
             ambient_effect_intensity: 0.55,
             mono_font_size: 12,
             project_appearances: BTreeMap::new(),
+            workspace_groups: Vec::new(),
+            active_workspace_id: None,
             recent_repos: Vec::new(),
             workspace_roots: Vec::new(),
             auto_sync_managed_docs: false,

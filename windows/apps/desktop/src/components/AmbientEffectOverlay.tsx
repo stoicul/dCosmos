@@ -113,6 +113,10 @@ export const AmbientEffectOverlay: React.FC<Props> = ({
     const startMs = performance.now();
 
     const drawFrame = (nowMs: number) => {
+      if (document.hidden) {
+        rafId = 0;
+        return;
+      }
       if (nowMs - lastDraw >= 32) {
         const dt = lastDraw > 0 ? (nowMs - lastDraw) / 1000 : 0.033;
         lastDraw = nowMs;
@@ -187,9 +191,20 @@ export const AmbientEffectOverlay: React.FC<Props> = ({
       }
     };
 
-    rafId = window.requestAnimationFrame(drawFrame);
+    const onVisibility = () => {
+      if (!document.hidden && !reducedMotion && !rafId) {
+        lastDraw = 0;
+        rafId = window.requestAnimationFrame(drawFrame);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    if (!document.hidden) {
+      rafId = window.requestAnimationFrame(drawFrame);
+    }
 
     return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
       if (rafId) window.cancelAnimationFrame(rafId);
       observer.disconnect();
     };

@@ -13,7 +13,7 @@ export const AgentRadarBar: React.FC = () => {
     <div className="radar-bar">
       <div className="radar-label">
         <Activity size={13} className="pulse-gold" />
-        <span>Agent Radar</span>
+        <span>Changes Radar</span>
       </div>
       <div className="radar-streams">
         {agents.length === 0 ? (

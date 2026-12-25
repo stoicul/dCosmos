@@ -1,12 +1,18 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import {
+  ArrowLeft,
+  Columns2,
   Command,
+  ExternalLink,
+  Flame,
   FolderOpen,
   FolderTree,
   Maximize2,
   PanelLeft,
+  PanelLeftOpen,
   PanelRight,
   Plus,
+  Radio,
   RefreshCw,
   Settings,
   ShieldCheck,
@@ -14,12 +20,17 @@ import {
   X,
 } from "lucide-react";
 import { dcosmosBridge } from "./bridge/dcosmosBridge";
+import type { DiagramLens } from "./bridge/types";
 import { AmbientEffectOverlay } from "./components/AmbientEffectOverlay";
 import { BrandLogo } from "./components/BrandLogo";
 import { CiHooksModal } from "./features/automation/CiHooksModal";
 import { BlueprintCanvas } from "./features/canvas/BlueprintCanvas";
+import { DetachedCanvasApp } from "./features/canvas/DetachedCanvasApp";
 import { DocsFlowPanel } from "./features/canvas/DocsFlowPanel";
+import { DetachedDocApp } from "./features/docs-studio/DocReaderView";
+import { DebugConsoleDrawer } from "./features/diagnostics/DebugConsoleDrawer";
 import { DocsDoctorModal } from "./features/diagnostics/DocsDoctorModal";
+import { DetachedSystemApp, SystemArchitectureView } from "./features/system/SystemArchitectureView";
 import { DocsInspectorPane } from "./features/docs-studio/DocsInspectorPane";
 import { LensRail } from "./features/lenses/LensRail";
 import { CommandPalette } from "./features/palette/CommandPalette";
@@ -34,16 +45,59 @@ export const App: React.FC = () => {
   const settings = useAppStore((s) => s.settings);
   const openTabs = useAppStore((s) => s.openTabs);
   const activeRepo = useAppStore((s) => s.activeRepo);
+  const workspaceSurface = useAppStore((s) => s.workspaceSurface);
+  const navHistory = useAppStore((s) => s.navHistory);
+  const goBack = useAppStore((s) => s.goBack);
   const lens = useAppStore((s) => s.lens);
   const doctor = useAppStore((s) => s.doctor);
   const sidebarOpen = useAppStore((s) => s.sidebarOpen);
   const inspectorOpen = useAppStore((s) => s.inspectorOpen);
   const zenZoom = useAppStore((s) => s.zenZoom);
+  const fullscreenPaneId = useAppStore((s) => s.fullscreenPaneId);
+  const setFullscreenPaneId = useAppStore((s) => s.setFullscreenPaneId);
   const viewMode = useAppStore((s) => s.viewMode);
   const setViewMode = useAppStore((s) => s.setViewMode);
+  const showPorts = useAppStore((s) => s.showPorts);
+  const toggleShowPorts = useAppStore((s) => s.toggleShowPorts);
+  const blastMode = useAppStore((s) => s.blastMode);
+  const toggleBlastMode = useAppStore((s) => s.toggleBlastMode);
+  const extraPanes = useAppStore((s) => s.extraPanes);
+  const splitRatio = useAppStore((s) => s.splitRatio);
+  const setSplitRatio = useAppStore((s) => s.setSplitRatio);
+  const addSplitPane = useAppStore((s) => s.addSplitPane);
+  const closeSplitPane = useAppStore((s) => s.closeSplitPane);
+  const setSplitPaneLens = useAppStore((s) => s.setSplitPaneLens);
+  const selectSplitPaneNode = useAppStore((s) => s.selectSplitPaneNode);
+  const pinSplitPaneNode = useAppStore((s) => s.pinSplitPaneNode);
+  const popOutCanvas = useAppStore((s) => s.popOutCanvas);
+  const graph = useAppStore((s) => s.graph);
+  const selectedNodeId = useAppStore((s) => s.selectedNodeId);
+  const selectNode = useAppStore((s) => s.selectNode);
+  const pinNodePosition = useAppStore((s) => s.pinNodePosition);
+  const splitGridRef = useRef<HTMLDivElement | null>(null);
+
+  const startSplitDrag = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const onMove = (ev: MouseEvent) => {
+      const el = splitGridRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      setSplitRatio((ev.clientX - rect.left) / rect.width);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
   const toast = useAppStore((s) => s.toast);
   const loading = useAppStore((s) => s.loading);
   const activityPulse = useAppStore((s) => s.activityPulse);
+  const debugConsoleOpen = useAppStore((s) => s.debugConsoleOpen);
+  const debugLogs = useAppStore((s) => s.debugLogs);
+  const toggleDebugConsole = useAppStore((s) => s.toggleDebugConsole);
 
   const bootstrap = useAppStore((s) => s.bootstrap);
   const openRepo = useAppStore((s) => s.openRepo);
@@ -61,18 +115,37 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void bootstrap();
-    let unlisten: (() => void) | undefined;
-    void dcosmosBridge.onWorkspaceDelta((payload) => {
-      const st = useAppStore.getState();
-      if (!st.activeRepo || st.loading) return;
-      const norm = (p: string) => p.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
-      if (norm(payload.repoRoot) !== norm(st.activeRepo)) return;
-      void st.refreshActiveRepo();
-    }).then((fn) => {
-      unlisten = fn;
-    });
+    let unlistenDelta: (() => void) | undefined;
+    let unlistenLog: (() => void) | undefined;
+    void dcosmosBridge
+      .onWorkspaceDelta((payload) => {
+        const st = useAppStore.getState();
+        st.appendDebugLog(
+          "watcher",
+          "info",
+          `Changed ${payload.changedPaths.length} file(s): ${payload.changedPaths.slice(0, 4).join(", ")}`,
+          payload.timestampMs
+        );
+        if (!st.activeRepo || st.loading) return;
+        const norm = (p: string) => p.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+        if (norm(payload.repoRoot) !== norm(st.activeRepo)) return;
+        void st.refreshActiveRepo();
+      })
+      .then((fn) => {
+        unlistenDelta = fn;
+      });
+    void dcosmosBridge
+      .onDebugLog((entry) => {
+        useAppStore
+          .getState()
+          .appendDebugLog(entry.source, entry.level, entry.message, entry.timestampMs);
+      })
+      .then((fn) => {
+        unlistenLog = fn;
+      });
     return () => {
-      unlisten?.();
+      unlistenDelta?.();
+      unlistenLog?.();
     };
   }, [bootstrap]);
 
@@ -90,9 +163,18 @@ export const App: React.FC = () => {
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "z") {
         e.preventDefault();
         toggleZenZoom();
-      } else if (e.key === "Escape" && useAppStore.getState().zenZoom) {
+      } else if (e.altKey && e.key === "ArrowLeft") {
         e.preventDefault();
-        toggleZenZoom();
+        void useAppStore.getState().goBack();
+      } else if (e.key === "Escape") {
+        const st = useAppStore.getState();
+        if (st.fullscreenPaneId) {
+          e.preventDefault();
+          st.setFullscreenPaneId(null);
+        } else if (st.zenZoom) {
+          e.preventDefault();
+          st.toggleZenZoom();
+        }
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
         e.preventDefault();
         openAddProjectModal("open");
@@ -104,6 +186,67 @@ export const App: React.FC = () => {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [setCommandPaletteOpen, toggleSidebar, setSettingsOpen, toggleZenZoom, openAddProjectModal]);
+
+  if (typeof window !== "undefined") {
+    const injected = (
+      window as unknown as {
+        __DCOSMOS_DETACHED__?: {
+          detached?: boolean;
+          repo?: string;
+          lens?: string;
+          scope?: string | null;
+        };
+      }
+    ).__DCOSMOS_DETACHED__;
+    if (injected?.detached && injected.repo) {
+      return (
+        <DetachedCanvasApp
+          repoPath={injected.repo}
+          initialLens={(injected.lens as DiagramLens) || "c4Container"}
+          scope={injected.scope ?? null}
+        />
+      );
+    }
+    const injectedDoc = (
+      window as unknown as {
+        __DCOSMOS_DETACHED_DOC__?: {
+          detachedDoc?: boolean;
+          repo?: string;
+          docRelPath?: string;
+        };
+      }
+    ).__DCOSMOS_DETACHED_DOC__;
+    if (injectedDoc?.detachedDoc && injectedDoc.repo && injectedDoc.docRelPath) {
+      return <DetachedDocApp repoPath={injectedDoc.repo} docRelPath={injectedDoc.docRelPath} />;
+    }
+    const injectedSystem = (
+      window as unknown as {
+        __DCOSMOS_DETACHED_SYSTEM__?: {
+          detachedSystem?: boolean;
+          repo?: string | null;
+        };
+      }
+    ).__DCOSMOS_DETACHED_SYSTEM__;
+    if (injectedSystem?.detachedSystem) {
+      return <DetachedSystemApp repoPath={injectedSystem.repo} />;
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("detachedSystem") === "1") {
+      return <DetachedSystemApp repoPath={params.get("repo")} />;
+    }
+    if (params.get("detachedDoc") === "1" && params.get("repo") && params.get("doc")) {
+      return <DetachedDocApp repoPath={params.get("repo")!} docRelPath={params.get("doc")!} />;
+    }
+    if (params.get("detached") === "1" && params.get("repo")) {
+      return (
+        <DetachedCanvasApp
+          repoPath={params.get("repo")!}
+          initialLens={(params.get("lens") as DiagramLens) || "c4Container"}
+          scope={params.get("scope")}
+        />
+      );
+    }
+  }
 
   const appearance = resolveEffectiveAppearance(settings, activeRepo);
   const cssVars = buildThemeCssVars(
@@ -129,6 +272,16 @@ export const App: React.FC = () => {
       <header className="topbar">
         <div className="brand-group" title="Documentation Cosmos">
           <BrandLogo size={26} withCard />
+          <button
+            className="icon-btn"
+            disabled={navHistory.length === 0}
+            title="Go Back (Alt+Left)"
+            aria-label="Go Back"
+            onClick={() => void goBack()}
+            style={{ opacity: navHistory.length === 0 ? 0.35 : 1 }}
+          >
+            <ArrowLeft size={14} />
+          </button>
         </div>
 
         <div className="tab-strip">
@@ -155,18 +308,6 @@ export const App: React.FC = () => {
           })}
         </div>
 
-        <div className="orbit-switcher">
-          {(["c4Context", "c4Container", "c4Component", "c4Code"] as const).map((o, i) => (
-            <button
-              key={o}
-              className={`orbit-btn ${lens === o ? "active" : ""}`}
-              onClick={() => void setLens(o)}
-            >
-              {["Context", "Container", "Component", "Code"][i]}
-            </button>
-          ))}
-        </div>
-
         <div className="topbar-actions">
           <button
             className="primary-sm"
@@ -187,10 +328,18 @@ export const App: React.FC = () => {
           <button className="icon-btn" title="Zen Zoom (Ctrl+Shift+Z)" onClick={toggleZenZoom}>
             <Maximize2 size={14} />
           </button>
-          <button className="icon-btn" title="Toggle Sidebar (Ctrl+B)" onClick={toggleSidebar}>
+          <button
+            className={`icon-btn ${sidebarOpen ? "active" : ""}`}
+            title={sidebarOpen ? "Hide Workspaces (Ctrl+B)" : "Show Workspaces (Ctrl+B)"}
+            onClick={toggleSidebar}
+          >
             <PanelLeft size={14} />
           </button>
-          <button className="icon-btn" title="Toggle Docs Inspector" onClick={toggleInspector}>
+          <button
+            className={`icon-btn ${inspectorOpen ? "active" : ""}`}
+            title={inspectorOpen ? "Hide Docs Inspector" : "Show Docs Inspector"}
+            onClick={toggleInspector}
+          >
             <PanelRight size={14} />
           </button>
           <button
@@ -209,10 +358,22 @@ export const App: React.FC = () => {
       <AgentRadarBar />
 
       <main className="workspace-grid">
-        <LensRail />
         {!zenZoom && sidebarOpen && <ProjectsSidebar />}
+        {!zenZoom && !sidebarOpen && (
+          <button
+            className="sidebar-expand-rail"
+            title="Expand Workspaces (Ctrl+B)"
+            aria-label="Expand Workspaces"
+            onClick={toggleSidebar}
+          >
+            <PanelLeftOpen size={14} />
+          </button>
+        )}
+        {workspaceSurface === "project" && activeRepo && !zenZoom && <LensRail />}
         <section className="canvas-section">
-          {activeRepo ? (
+          {workspaceSurface === "system" ? (
+            <SystemArchitectureView />
+          ) : activeRepo ? (
             <div className="canvas-stack">
               <div className="view-mode-bar">
                 <span className="view-mode-label">View</span>
@@ -233,14 +394,119 @@ export const App: React.FC = () => {
                     </button>
                   ))}
                 </div>
-              </div>
-              <div className={`parallel-workspace mode-${zenZoom ? "code" : viewMode}`}>
-                {(viewMode !== "docs" || zenZoom) && (
-                  <div className="parallel-pane">
-                    <BlueprintCanvas />
+                {lens.startsWith("c4") && viewMode !== "docs" && (
+                  <div className="orbit-switcher" aria-label="C4 Scope">
+                    {(["c4Context", "c4Container", "c4Component", "c4Code"] as const).map((o, i) => (
+                      <button
+                        key={o}
+                        className={`orbit-btn ${lens === o ? "active" : ""}`}
+                        onClick={() => void setLens(o)}
+                      >
+                        {["Context", "Container", "Component", "Code"][i]}
+                      </button>
+                    ))}
                   </div>
                 )}
-                {viewMode !== "code" && !zenZoom && (
+                <div className="view-mode-actions">
+                  <button
+                    className={`ghost-btn ${blastMode ? "active" : ""}`}
+                    title="Highlight upstream and downstream blast radius for selected or modified nodes"
+                    onClick={toggleBlastMode}
+                  >
+                    <Flame size={12} /> Blast
+                  </button>
+                  <button
+                    className={`ghost-btn ${showPorts ? "active" : ""}`}
+                    title="Overlay live listening TCP port badges on the canvas"
+                    onClick={() => void toggleShowPorts()}
+                  >
+                    <Radio size={12} /> Ports
+                  </button>
+                  <button
+                    className="ghost-btn"
+                    title="Open another independent canvas pane side-by-side"
+                    onClick={() => void addSplitPane()}
+                  >
+                    <Columns2 size={12} /> Split Canvas
+                  </button>
+                  <button
+                    className="ghost-btn"
+                    title="Pop out current canvas into a detached native window"
+                    onClick={() => void popOutCanvas(lens)}
+                  >
+                    <ExternalLink size={12} /> Pop Out
+                  </button>
+                </div>
+              </div>
+              <div className={`parallel-workspace mode-${zenZoom ? "code" : viewMode}`}>
+                {(viewMode !== "docs" || zenZoom || fullscreenPaneId) && (
+                  <div className="parallel-pane">
+                    <div
+                      ref={splitGridRef}
+                      className={`canvas-grid panes-${Math.min(4, 1 + extraPanes.length)}`}
+                      style={
+                        extraPanes.length === 1
+                          ? {
+                              gridTemplateColumns: `${(splitRatio * 100).toFixed(2)}% 8px minmax(0, 1fr)`,
+                            }
+                          : undefined
+                      }
+                    >
+                      <BlueprintCanvas
+                        pane={
+                          extraPanes.length > 0
+                            ? {
+                                id: "primary",
+                                lens,
+                                scope: null,
+                                graph,
+                                selectedNodeId,
+                                isFullscreen: zenZoom,
+                                onToggleFullscreen: toggleZenZoom,
+                                onSelectNode: selectNode,
+                                onPinNode: pinNodePosition,
+                                onChangeLens: setLens,
+                                onPopOut: () => void popOutCanvas(lens),
+                                showHeader: true,
+                              }
+                            : undefined
+                        }
+                      />
+                      {extraPanes.length === 1 && (
+                        <div
+                          className="canvas-splitter"
+                          role="separator"
+                          aria-orientation="vertical"
+                          title="Drag to resize canvases (double-click to reset 50/50)"
+                          onMouseDown={startSplitDrag}
+                          onDoubleClick={() => setSplitRatio(0.5)}
+                        />
+                      )}
+                      {extraPanes.map((p) => (
+                        <BlueprintCanvas
+                          key={p.id}
+                          pane={{
+                            id: p.id,
+                            lens: p.lens,
+                            scope: p.scope,
+                            graph: p.graph,
+                            selectedNodeId: p.selectedNodeId,
+                            isFullscreen: fullscreenPaneId === p.id,
+                            onToggleFullscreen: () =>
+                              setFullscreenPaneId(fullscreenPaneId === p.id ? null : p.id),
+                            onSelectNode: (nodeId) => selectSplitPaneNode(p.id, nodeId),
+                            onPinNode: (nodeId, x, y) => pinSplitPaneNode(p.id, nodeId, x, y),
+                            onChangeLens: (nextLens) => setSplitPaneLens(p.id, nextLens),
+                            onClose: () => closeSplitPane(p.id),
+                            onPopOut: () => void popOutCanvas(p.lens, p.scope),
+                            showHeader: true,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {viewMode !== "code" && !zenZoom && !fullscreenPaneId && (
                   <div className="parallel-pane parallel-docs-pane">
                     <DocsFlowPanel />
                   </div>
@@ -272,6 +538,8 @@ export const App: React.FC = () => {
         {!zenZoom && inspectorOpen && <DocsInspectorPane />}
       </main>
 
+      <DebugConsoleDrawer />
+
       <footer className="statusbar">
         <span>
           <span className="status-dot ok" /> Idle 0.0% CPU · Event-Driven Kernel Watcher
@@ -282,7 +550,16 @@ export const App: React.FC = () => {
             {doctor.indexDurationMs.toFixed(1)} ms) · Health {doctor.healthScore}%
           </span>
         )}
-        <span className="status-right">MCP ready (`dcosmos-cli mcp`)</span>
+        <button
+          className={`status-console-btn status-right${debugConsoleOpen ? " active" : ""}${
+            debugLogs.some((l) => l.level === "error" || l.level === "stderr") ? " has-error" : ""
+          }`}
+          onClick={toggleDebugConsole}
+          title="Toggle Debug & Agent Console"
+        >
+          <span>Console ({debugLogs.length})</span>
+        </button>
+        <span style={{ marginLeft: 8 }}>MCP ready (`dcosmos-cli mcp`)</span>
       </footer>
 
       {toast && <div className="toast-banner">{toast}</div>}

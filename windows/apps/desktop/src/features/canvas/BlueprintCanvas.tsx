@@ -1,7 +1,115 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Maximize2, Minimize2 } from "lucide-react";
-import type { BlueprintNode, DiffState } from "../../bridge/types";
+import { ExternalLink, Maximize2, Minimize2, X } from "lucide-react";
+import type { BlueprintGraph, BlueprintNode, DiagramLens, DiffState } from "../../bridge/types";
 import { orbitLensForZoom, useAppStore } from "../../stores/appStore";
+
+export interface BlastRadiusResult {
+  active: boolean;
+  seedIds: Set<string>;
+  upstreamIds: Set<string>;
+  downstreamIds: Set<string>;
+  impactedEdgeIds: Set<string>;
+}
+
+export function computeBlastRadius(
+  graph: BlueprintGraph | null,
+  selectedNodeId: string | null,
+  forceActive = false
+): BlastRadiusResult {
+  const seedIds = new Set<string>();
+  const upstreamIds = new Set<string>();
+  const downstreamIds = new Set<string>();
+  const impactedEdgeIds = new Set<string>();
+
+  if (!graph || (!forceActive && graph.lens !== "blastRadius")) {
+    return { active: false, seedIds, upstreamIds, downstreamIds, impactedEdgeIds };
+  }
+
+  if (selectedNodeId && graph.nodes.some((n) => n.id === selectedNodeId)) {
+    seedIds.add(selectedNodeId);
+  } else {
+    for (const n of graph.nodes) {
+      if (n.diffState !== "unchanged" || n.activeAgentIds.length > 0) {
+        seedIds.add(n.id);
+      }
+    }
+  }
+
+  if (seedIds.size === 0) {
+    return { active: false, seedIds, upstreamIds, downstreamIds, impactedEdgeIds };
+  }
+
+  const incoming = new Map<string, Array<{ nodeId: string; edgeId: string }>>();
+  const outgoing = new Map<string, Array<{ nodeId: string; edgeId: string }>>();
+  for (const e of graph.edges) {
+    const outList = outgoing.get(e.sourceId) ?? [];
+    outList.push({ nodeId: e.targetId, edgeId: e.id });
+    outgoing.set(e.sourceId, outList);
+
+    const inList = incoming.get(e.targetId) ?? [];
+    inList.push({ nodeId: e.sourceId, edgeId: e.id });
+    incoming.set(e.targetId, inList);
+  }
+
+  const downQueue = Array.from(seedIds);
+  const visitedDown = new Set<string>(seedIds);
+  while (downQueue.length > 0) {
+    const cur = downQueue.shift()!;
+    for (const next of outgoing.get(cur) ?? []) {
+      impactedEdgeIds.add(next.edgeId);
+      if (!visitedDown.has(next.nodeId)) {
+        visitedDown.add(next.nodeId);
+        if (!seedIds.has(next.nodeId)) downstreamIds.add(next.nodeId);
+        downQueue.push(next.nodeId);
+      }
+    }
+  }
+
+  const upQueue = Array.from(seedIds);
+  const visitedUp = new Set<string>(seedIds);
+  while (upQueue.length > 0) {
+    const cur = upQueue.shift()!;
+    for (const prev of incoming.get(cur) ?? []) {
+      impactedEdgeIds.add(prev.edgeId);
+      if (!visitedUp.has(prev.nodeId)) {
+        visitedUp.add(prev.nodeId);
+        if (!seedIds.has(prev.nodeId)) upstreamIds.add(prev.nodeId);
+        upQueue.push(prev.nodeId);
+      }
+    }
+  }
+
+  return { active: true, seedIds, upstreamIds, downstreamIds, impactedEdgeIds };
+}
+
+const LENS_OPTIONS: Array<{ id: DiagramLens; label: string }> = [
+  { id: "c4Context", label: "C4 Context" },
+  { id: "c4Container", label: "C4 Container" },
+  { id: "c4Component", label: "C4 Component" },
+  { id: "c4Code", label: "C4 Code" },
+  { id: "sequence", label: "Sequence" },
+  { id: "entityRelation", label: "Entity Relation" },
+  { id: "stateMachine", label: "State Machine" },
+  { id: "dataflow", label: "Dataflow" },
+  { id: "blastRadius", label: "Blast Radius" },
+  { id: "runtime", label: "Runtime Ports" },
+];
+
+export interface BlueprintCanvasPaneProps {
+  id: string;
+  lens: DiagramLens;
+  scope: string | null;
+  graph: BlueprintGraph | null;
+  selectedNodeId: string | null;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
+  onSelectNode: (nodeId: string | null) => void;
+  onPinNode: (nodeId: string, x: number, y: number) => Promise<void>;
+  onChangeLens: (lens: DiagramLens) => Promise<void>;
+  onClose?: () => void;
+  onPopOut?: () => void;
+  showHeader?: boolean;
+}
 
 function diffStrokeColor(state: DiffState, activeAgent: boolean, violates: boolean, fallback: string): string {
   if (violates) return "#f43f5e";
@@ -18,17 +126,29 @@ function diffStrokeColor(state: DiffState, activeAgent: boolean, violates: boole
   }
 }
 
-export const BlueprintCanvas: React.FC = () => {
-  const graph = useAppStore((s) => s.graph);
-  const selectedNodeId = useAppStore((s) => s.selectedNodeId);
-  const selectNode = useAppStore((s) => s.selectNode);
-  const pinNodePosition = useAppStore((s) => s.pinNodePosition);
+export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({ pane }) => {
+  const storeGraph = useAppStore((s) => s.graph);
+  const storeSelectedNodeId = useAppStore((s) => s.selectedNodeId);
+  const storeSelectNode = useAppStore((s) => s.selectNode);
+  const storePinNode = useAppStore((s) => s.pinNodePosition);
   const themeId = useAppStore((s) => s.settings.themeId);
   const accentOverride = useAppStore((s) => s.settings.accentColor);
-  const lens = useAppStore((s) => s.lens);
-  const setLens = useAppStore((s) => s.setLens);
-  const zenZoom = useAppStore((s) => s.zenZoom);
-  const toggleZenZoom = useAppStore((s) => s.toggleZenZoom);
+  const storeLens = useAppStore((s) => s.lens);
+  const storeSetLens = useAppStore((s) => s.setLens);
+  const storeZenZoom = useAppStore((s) => s.zenZoom);
+  const storeToggleZenZoom = useAppStore((s) => s.toggleZenZoom);
+  const storePopOut = useAppStore((s) => s.popOutCanvas);
+  const blastMode = useAppStore((s) => s.blastMode);
+
+  const graph = pane ? pane.graph : storeGraph;
+  const selectedNodeId = pane ? pane.selectedNodeId : storeSelectedNodeId;
+  const selectNode = pane ? pane.onSelectNode : storeSelectNode;
+  const pinNodePosition = pane ? pane.onPinNode : storePinNode;
+  const lens = pane ? pane.lens : storeLens;
+  const setLens = pane ? pane.onChangeLens : storeSetLens;
+  const isFullscreen = pane ? Boolean(pane.isFullscreen) : storeZenZoom;
+  const toggleFullscreen = pane?.onToggleFullscreen ?? storeToggleZenZoom;
+  const onPopOut = pane ? pane.onPopOut : () => void storePopOut(storeLens);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -82,7 +202,7 @@ export const BlueprintCanvas: React.FC = () => {
       observer.disconnect();
       window.removeEventListener("resize", sync);
     };
-  }, [zenZoom]);
+  }, [isFullscreen]);
 
   // Dirty-flag HiDPI 2D Canvas render: 0% CPU when stationary!
   useEffect(() => {
@@ -132,6 +252,8 @@ export const BlueprintCanvas: React.FC = () => {
       ctx.translate(camera.x, camera.y);
       ctx.scale(camera.zoom, camera.zoom);
 
+      const blast = computeBlastRadius(graph, selectedNodeId, blastMode);
+
       // Sequence lens lifelines
       if (graph.lens === "sequence") {
         const bottomY = 120 + Math.max(1, graph.sequenceSteps.length) * 58;
@@ -169,14 +291,25 @@ export const BlueprintCanvas: React.FC = () => {
         // Edges
         for (const edge of graph.edges) {
           if (edge.points.length < 2) continue;
-          const color = diffStrokeColor(
-            edge.diffState,
-            false,
-            Boolean(edge.violatesRuleId),
-            isLight ? "#64748b" : "#475569"
-          );
+          const isBlastImpacted = blast.active && blast.impactedEdgeIds.has(edge.id);
+          const color = isBlastImpacted
+            ? "#fb923c"
+            : diffStrokeColor(
+                edge.diffState,
+                false,
+                Boolean(edge.violatesRuleId),
+                isLight ? "#64748b" : "#475569"
+              );
+          ctx.save();
+          if (blast.active && !isBlastImpacted) {
+            ctx.globalAlpha = 0.16;
+          }
           ctx.strokeStyle = color;
-          ctx.lineWidth = edge.violatesRuleId || edge.diffState !== "unchanged" ? 2.2 : 1.6;
+          ctx.lineWidth = isBlastImpacted
+            ? 2.6
+            : edge.violatesRuleId || edge.diffState !== "unchanged"
+            ? 2.2
+            : 1.6;
           if (edge.diffState === "removed") {
             ctx.setLineDash([6, 4]);
           }
@@ -208,6 +341,7 @@ export const BlueprintCanvas: React.FC = () => {
             ctx.textAlign = "center";
             ctx.fillText(edge.violatesRuleId ? `! ${edge.violatesRuleId}` : edge.label, mx, my);
           }
+          ctx.restore();
         }
       }
 
@@ -215,15 +349,40 @@ export const BlueprintCanvas: React.FC = () => {
       for (const n of graph.nodes) {
         const hasAgent = n.activeAgentIds.length > 0;
         const selected = n.id === selectedNodeId;
-        const stroke = diffStrokeColor(
-          n.diffState,
-          hasAgent,
-          false,
-          selected ? accent : isLight ? "rgba(79,70,229,0.45)" : "rgba(129,140,248,0.45)"
-        );
+        const isSeed = blast.active && blast.seedIds.has(n.id);
+        const isUp = blast.active && blast.upstreamIds.has(n.id);
+        const isDown = blast.active && blast.downstreamIds.has(n.id);
+        const stroke = isSeed
+          ? "#f43f5e"
+          : isUp
+          ? "#f59e0b"
+          : isDown
+          ? "#38bdf8"
+          : diffStrokeColor(
+              n.diffState,
+              hasAgent,
+              false,
+              selected ? accent : isLight ? "rgba(79,70,229,0.45)" : "rgba(129,140,248,0.45)"
+            );
 
-        // Starlight Gold agent halo
-        if (hasAgent) {
+        ctx.save();
+        if (blast.active && !isSeed && !isUp && !isDown) {
+          ctx.globalAlpha = 0.2;
+        }
+
+        // Blast radius or Starlight Gold agent halo
+        if (isSeed || isUp || isDown) {
+          ctx.save();
+          ctx.strokeStyle = isSeed
+            ? "rgba(244, 63, 94, 0.35)"
+            : isUp
+            ? "rgba(245, 158, 11, 0.32)"
+            : "rgba(56, 189, 248, 0.32)";
+          ctx.lineWidth = 6;
+          roundRect(ctx, n.x - 3, n.y - 3, n.width + 6, n.height + 6, 11);
+          ctx.stroke();
+          ctx.restore();
+        } else if (hasAgent) {
           ctx.save();
           ctx.strokeStyle = "rgba(250, 204, 21, 0.35)";
           ctx.lineWidth = 6;
@@ -268,8 +427,11 @@ export const BlueprintCanvas: React.FC = () => {
           }
         }
 
-        // Badges (diff, pinned, runtime port)
+        // Badges (blast, diff, pinned, runtime port)
         const badges: Array<{ text: string; bg: string; fg: string }> = [];
+        if (isSeed) badges.push({ text: "BLAST", bg: "#881337", fg: "#fda4af" });
+        else if (isUp) badges.push({ text: "UP", bg: "#78350f", fg: "#fde68a" });
+        else if (isDown) badges.push({ text: "DOWN", bg: "#0c4a6e", fg: "#7dd3fc" });
         if (n.diffState === "added") badges.push({ text: "+NEW", bg: "#065f46", fg: "#6ee7b7" });
         if (n.diffState === "modified") badges.push({ text: "~MOD", bg: "#713f12", fg: "#fde047" });
         if (n.pinned) badges.push({ text: "PIN", bg: "#312e81", fg: "#c7d2fe" });
@@ -289,13 +451,14 @@ export const BlueprintCanvas: React.FC = () => {
           ctx.fillText(b.text, bx + bw - 4, n.y + 2);
           bx -= 4;
         }
+        ctx.restore();
       }
 
       ctx.restore();
     });
 
     return () => window.cancelAnimationFrame(raf);
-  }, [graph, camera, selectedNodeId, themeId, accentOverride, viewport]);
+  }, [graph, camera, selectedNodeId, themeId, accentOverride, viewport, blastMode]);
 
   const onMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -359,61 +522,114 @@ export const BlueprintCanvas: React.FC = () => {
   };
 
   const selectedNode = graph?.nodes.find((n) => n.id === selectedNodeId) ?? null;
+  const blastSummary =
+    blastMode || graph?.lens === "blastRadius"
+      ? computeBlastRadius(graph, selectedNodeId, blastMode)
+      : null;
 
   return (
     <div
       ref={containerRef}
-      className={`canvas-wrapper${zenZoom ? " is-fullscreen" : ""}`}
+      className={`canvas-wrapper${isFullscreen ? " is-fullscreen" : ""}`}
     >
-      <canvas
-        ref={canvasRef}
-        className="blueprint-canvas"
-        onMouseDown={onMouseDown}
-        onMouseMove={onMouseMove}
-        onMouseUp={onMouseUp}
-        onMouseLeave={onMouseUp}
-        onWheel={onWheel}
-      />
-
-      <div className="canvas-hud">
-        <span>{Math.round(camera.zoom * 100)}%</span>
-        <button className="hud-btn" onClick={() => setCamera({ x: 32, y: 24, zoom: 1 })}>
-          Reset View
-        </button>
-        <button
-          className="hud-btn hud-btn-icon"
-          onClick={toggleZenZoom}
-          title={zenZoom ? "Exit Full Screen (Esc / Ctrl+Shift+Z)" : "Full Screen Canvas (Ctrl+Shift+Z)"}
-        >
-          {zenZoom ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-          <span>{zenZoom ? "Exit Full Screen" : "Full Screen"}</span>
-        </button>
-        {graph && (
-          <span className="hud-meta">
-            {graph.nodes.length} nodes · {graph.edges.length} edges · {graph.computeDurationMs.toFixed(1)} ms
-          </span>
-        )}
-      </div>
-
-      {selectedNode && (
-        <div className="node-floating-card">
-          <div className="node-card-title">{selectedNode.label}</div>
-          <div className="node-card-sub">
-            {selectedNode.kind} · {selectedNode.diffState}
-            {selectedNode.pinned ? " · pinned" : ""}
+      {pane?.showHeader && (
+        <div className="canvas-pane-bar">
+          <select
+            className="canvas-pane-select"
+            value={lens}
+            onChange={(e) => void setLens(e.target.value as DiagramLens)}
+            aria-label="Canvas lens"
+          >
+            {LENS_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          {pane.scope && <span className="template-badge">{pane.scope}</span>}
+          <div className="canvas-pane-actions">
+            {onPopOut && (
+              <button className="icon-btn" title="Pop out into native window" onClick={onPopOut}>
+                <ExternalLink size={12} />
+              </button>
+            )}
+            {pane.onClose && (
+              <button className="icon-btn" title="Close pane" onClick={pane.onClose}>
+                <X size={13} />
+              </button>
+            )}
           </div>
-          {selectedNode.contractDeltaSummary && (
-            <div className="node-card-delta">{selectedNode.contractDeltaSummary}</div>
-          )}
-          {selectedNode.boundPaths.length > 0 && (
-            <div className="node-card-paths">
-              {selectedNode.boundPaths.slice(0, 3).map((p) => (
-                <div key={p}>{p}</div>
-              ))}
-            </div>
-          )}
         </div>
       )}
+
+      <div className="canvas-stage">
+        <canvas
+          ref={canvasRef}
+          className="blueprint-canvas"
+          onMouseDown={onMouseDown}
+          onMouseMove={onMouseMove}
+          onMouseUp={onMouseUp}
+          onMouseLeave={onMouseUp}
+          onWheel={onWheel}
+        />
+
+        <div className="canvas-hud">
+          <span>{Math.round(camera.zoom * 100)}%</span>
+          <button className="hud-btn" onClick={() => setCamera({ x: 32, y: 24, zoom: 1 })}>
+            Reset View
+          </button>
+          <button
+            className="hud-btn hud-btn-icon"
+            onClick={toggleFullscreen}
+            title={isFullscreen ? "Exit Full Screen (Esc / Ctrl+Shift+Z)" : "Full Screen Canvas (Ctrl+Shift+Z)"}
+          >
+            {isFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+            <span>{isFullscreen ? "Exit Full Screen" : "Full Screen"}</span>
+          </button>
+          {onPopOut && !pane?.showHeader && (
+            <button
+              className="hud-btn hud-btn-icon"
+              onClick={onPopOut}
+              title="Pop out this canvas into a separate window"
+            >
+              <ExternalLink size={12} />
+              <span>Pop Out</span>
+            </button>
+          )}
+          {graph && (
+            <span className="hud-meta">
+              {graph.nodes.length} nodes · {graph.edges.length} edges · {graph.computeDurationMs.toFixed(1)} ms
+            </span>
+          )}
+          {blastSummary && (
+            <span className="hud-meta">
+              {blastSummary.active
+                ? `Blast: ${blastSummary.seedIds.size} seed · ${blastSummary.upstreamIds.size} up · ${blastSummary.downstreamIds.size} down`
+                : "Click a node to inspect blast radius"}
+            </span>
+          )}
+        </div>
+
+        {selectedNode && (
+          <div className="node-floating-card">
+            <div className="node-card-title">{selectedNode.label}</div>
+            <div className="node-card-sub">
+              {selectedNode.kind} · {selectedNode.diffState}
+              {selectedNode.pinned ? " · pinned" : ""}
+            </div>
+            {selectedNode.contractDeltaSummary && (
+              <div className="node-card-delta">{selectedNode.contractDeltaSummary}</div>
+            )}
+            {selectedNode.boundPaths.length > 0 && (
+              <div className="node-card-paths">
+                {selectedNode.boundPaths.slice(0, 3).map((p) => (
+                  <div key={p}>{p}</div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

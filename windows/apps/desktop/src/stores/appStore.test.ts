@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { orbitLensForZoom, useAppStore } from "./appStore";
+import { computeBlastRadius } from "../features/canvas/BlueprintCanvas";
+import { orbitLensForZoom, getActiveWorkspaceProjects, useAppStore } from "./appStore";
 
 describe("dCosmos appStore & semantic zoom", () => {
   it("maps zoom thresholds to C4 semantic zoom orbits", () => {
@@ -81,5 +82,57 @@ describe("dCosmos appStore & semantic zoom", () => {
     expect(
       useAppStore.getState().settings.projectAppearances["d:/development/dcosmos"]
     ).toBeUndefined();
+  });
+
+  it("manages independent in-app split canvas panes", async () => {
+    await useAppStore.getState().openRepo("D:\\development\\dCosmos", "c4Container");
+    await useAppStore.getState().addSplitPane();
+    let panes = useAppStore.getState().extraPanes;
+    expect(panes.length).toBe(1);
+    expect(panes[0].lens).toBe("c4Container");
+    expect(panes[0].graph).not.toBeNull();
+
+    const id = panes[0].id;
+    await useAppStore.getState().setSplitPaneLens(id, "entityRelation");
+    panes = useAppStore.getState().extraPanes;
+    expect(panes[0].lens).toBe("entityRelation");
+
+    useAppStore.getState().setFullscreenPaneId(id);
+    expect(useAppStore.getState().fullscreenPaneId).toBe(id);
+
+    useAppStore.getState().closeSplitPane(id);
+    expect(useAppStore.getState().extraPanes.length).toBe(0);
+    expect(useAppStore.getState().fullscreenPaneId).toBeNull();
+  });
+
+  it("computes upstream and downstream blast radius around selected node", async () => {
+    await useAppStore.getState().openRepo("D:\\development\\dCosmos", "c4Container");
+    const graph = useAppStore.getState().graph!;
+    expect(computeBlastRadius(graph, "extract", false).active).toBe(false);
+    const res = computeBlastRadius(graph, "extract", true);
+    expect(res.active).toBe(true);
+    expect(res.seedIds.has("extract")).toBe(true);
+    expect(res.upstreamIds.has("ui")).toBe(true);
+    expect(res.downstreamIds.has("cache")).toBe(true);
+    expect(res.impactedEdgeIds.has("ui->extract:ipc")).toBe(true);
+    expect(res.impactedEdgeIds.has("extract->cache:readsWrites")).toBe(true);
+  });
+
+  it("creates named workspaces and scopes project list", async () => {
+    await useAppStore.getState().rescanWorkspaces();
+    const wsId = await useAppStore
+      .getState()
+      .createWorkspaceGroup("Cosmos Suite", ["D:\\development\\dCosmos"]);
+    const st = useAppStore.getState();
+    expect(st.settings.activeWorkspaceId).toBe(wsId);
+    const scoped = getActiveWorkspaceProjects(st.workspaces, st.settings);
+    expect(scoped.length).toBe(1);
+    expect(scoped[0].name).toBe("dCosmos");
+
+    await useAppStore.getState().toggleProjectInWorkspace(wsId, "D:\\development\\dCosmos");
+    expect(getActiveWorkspaceProjects(useAppStore.getState().workspaces, useAppStore.getState().settings).length).toBe(0);
+
+    await useAppStore.getState().deleteWorkspaceGroup(wsId);
+    expect(useAppStore.getState().settings.activeWorkspaceId).toBeNull();
   });
 });

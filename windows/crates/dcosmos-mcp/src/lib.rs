@@ -69,6 +69,30 @@ pub fn handle_mcp_request(repo_root: &Path, raw_json: &str) -> Option<String> {
                             "dryRun": { "type": "boolean" }
                         }
                     }
+                },
+                {
+                    "name": "get_system_map",
+                    "description": "Reads the high-level cross-project architecture Markdown file (docs/architecture.md or custom relPath).",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "relPath": { "type": "string" }
+                        }
+                    }
+                },
+                {
+                    "name": "upsert_system_map",
+                    "description": "Creates or updates the high-level cross-project Mermaid architecture block in docs/architecture.md (preserving surrounding human prose).",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["mermaid"],
+                        "properties": {
+                            "relPath": { "type": "string" },
+                            "title": { "type": "string" },
+                            "mermaid": { "type": "string" },
+                            "summary": { "type": "string" }
+                        }
+                    }
                 }
             ]
         }),
@@ -222,6 +246,92 @@ fn execute_tool(repo_root: &Path, tool: &str, args: &Value) -> Value {
                 "content": [{ "type": "text", "text": format!("dryRun={dry_run}, updatedBlocks={updated}") }]
             })
         }
+        "get_system_map" => {
+            let rel = args
+                .get("relPath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("docs/architecture.md");
+            let path = repo_root.join(rel);
+            match fs::read_to_string(&path) {
+                Ok(text) => json!({
+                    "content": [{ "type": "text", "text": text }]
+                }),
+                Err(_) => json!({
+                    "content": [{ "type": "text", "text": format!("No system map found at {rel}. Use upsert_system_map to create one.") }]
+                }),
+            }
+        }
+        "upsert_system_map" => {
+            let rel = args
+                .get("relPath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("docs/architecture.md");
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("System Architecture Map");
+            let summary = args
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .unwrap_or("High-level cross-project architecture maintained by humans and AI agents via dcosmos-mcp.");
+            let mermaid = args
+                .get("mermaid")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+
+            if mermaid.is_empty() {
+                return json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": "mermaid argument must not be empty" }]
+                });
+            }
+
+            let target = repo_root.join(rel);
+            if let Some(parent) = target.parent() {
+                if let Err(e) = fs::create_dir_all(parent) {
+                    return json!({
+                        "isError": true,
+                        "content": [{ "type": "text", "text": format!("Failed to create dir: {e}") }]
+                    });
+                }
+            }
+
+            let updated_body = if let Ok(existing) = fs::read_to_string(&target) {
+                let marker = "```mermaid";
+                if let Some(start_idx) = existing.find(marker) {
+                    let after_open = start_idx + marker.len();
+                    if let Some(end_rel) = existing[after_open..].find("```") {
+                        let end_idx = after_open + end_rel;
+                        let mut out = String::with_capacity(existing.len() + mermaid.len() + 32);
+                        out.push_str(&existing[..after_open]);
+                        out.push('\n');
+                        out.push_str(mermaid);
+                        out.push('\n');
+                        out.push_str(&existing[end_idx..]);
+                        out
+                    } else {
+                        format!("{existing}\n\n```mermaid\n{mermaid}\n```\n")
+                    }
+                } else {
+                    format!("{existing}\n\n## Architecture Diagram\n\n```mermaid\n{mermaid}\n```\n")
+                }
+            } else {
+                format!(
+                    "---\ntitle: {title}\ntype: system-map\n---\n\n# {title}\n\n{summary}\n\n## Cross-Project Topology\n\n```mermaid\n%% @dcosmos-sync id=\"system-map\" lens=\"c4-context\"\n{mermaid}\n```\n\n## Notes & Decisions\n\nAdd architectural notes, environment links, and cloud service ownership here.\n"
+                )
+            };
+
+            match fs::write(&target, updated_body) {
+                Ok(_) => json!({
+                    "content": [{ "type": "text", "text": format!("Updated system map at {rel}") }]
+                }),
+                Err(e) => json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": format!("Failed to write {rel}: {e}") }]
+                }),
+            }
+        }
         _ => json!({ "isError": true, "content": [{ "type": "text", "text": format!("Unknown tool: {tool}") }] }),
     }
 }
@@ -269,6 +379,30 @@ mod tests {
         assert!(focus_resp.contains("Focused TestAgent"));
         let log = fs::read_to_string(dir.join(".git/dcosmos/agent-intents.jsonl")).unwrap();
         assert!(log.contains("Refactor auth"));
+
+        let upsert_resp = handle_mcp_request(
+            &dir,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"upsert_system_map","arguments":{"title":"Cloud Map","mermaid":"flowchart LR\n  api[API] --> db[(Postgres)]"}}}"#,
+        )
+        .unwrap();
+        assert!(upsert_resp.contains("Updated system map"));
+
+        let get_resp = handle_mcp_request(
+            &dir,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_system_map","arguments":{}}}"#,
+        )
+        .unwrap();
+        assert!(get_resp.contains("Cloud Map"));
+        assert!(get_resp.contains("Postgres"));
+
+        // Re-upsert preserves human notes outside the mermaid block.
+        let _ = handle_mcp_request(
+            &dir,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"upsert_system_map","arguments":{"mermaid":"flowchart LR\n  api[API] --> cache[(Redis)]"}}}"#,
+        );
+        let updated = fs::read_to_string(dir.join("docs/architecture.md")).unwrap();
+        assert!(updated.contains("Redis"));
+        assert!(updated.contains("Notes & Decisions"));
 
         let _ = fs::remove_dir_all(&dir);
     }

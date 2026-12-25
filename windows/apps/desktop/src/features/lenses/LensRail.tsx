@@ -2,9 +2,7 @@ import React from "react";
 import {
   Boxes,
   Database,
-  Flame,
   GitCommitHorizontal,
-  Radio,
   Workflow,
   Zap,
 } from "lucide-react";
@@ -17,8 +15,6 @@ const LENSES: Array<{ id: DiagramLens; label: string; icon: React.ReactNode }> =
   { id: "entityRelation", label: "ER", icon: <Database size={16} /> },
   { id: "stateMachine", label: "State", icon: <GitCommitHorizontal size={16} /> },
   { id: "dataflow", label: "Flow", icon: <Workflow size={16} /> },
-  { id: "blastRadius", label: "Blast", icon: <Flame size={16} /> },
-  { id: "runtime", label: "Ports", icon: <Radio size={16} /> },
 ];
 
 export const LensRail: React.FC = () => {

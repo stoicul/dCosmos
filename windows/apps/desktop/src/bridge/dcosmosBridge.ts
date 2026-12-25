@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppSettings,
   DiagramLens,
+  LocalAiCli,
   ManagedBlockPatch,
   OpenWorkspacePayload,
   WorkspaceEntry,
@@ -22,6 +23,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ambientEffectIntensity: 0.55,
   monoFontSize: 12,
   projectAppearances: {},
+  workspaceGroups: [],
+  activeWorkspaceId: null,
   recentRepos: [],
   workspaceRoots: [],
   autoSyncManagedDocs: false,
@@ -288,7 +291,8 @@ export const dcosmosBridge = {
     repoPath: string,
     lens: DiagramLens = "c4Container",
     scope?: string | null,
-    baseRef = "HEAD"
+    baseRef = "HEAD",
+    includePorts = false
   ): Promise<OpenWorkspacePayload> {
     if (!isTauriRuntime()) {
       return makeMockPayload(repoPath, lens);
@@ -298,6 +302,7 @@ export const dcosmosBridge = {
       lens,
       scope: scope ?? null,
       baseRef,
+      includePorts,
     });
   },
 
@@ -407,6 +412,94 @@ export const dcosmosBridge = {
     return invoke("apply_backdrop_effect", { effect });
   },
 
+  async createSystemMap(repoPath: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      return "docs/architecture.md";
+    }
+    return invoke<string>("create_system_map", { repoPath });
+  },
+
+  async detectLocalAiClis(): Promise<LocalAiCli[]> {
+    if (!isTauriRuntime()) {
+      return [
+        { id: "codex", label: "Codex CLI (ChatGPT sub)", executable: "codex", available: true },
+        { id: "agy", label: "Antigravity CLI (agy)", executable: "agy", available: true },
+        { id: "claude", label: "Claude Code (Claude sub)", executable: "claude", available: false },
+        { id: "gemini", label: "Gemini CLI (Google sub)", executable: "gemini", available: false },
+      ];
+    }
+    return invoke<LocalAiCli[]>("detect_local_ai_clis");
+  },
+
+  async generateSystemMapWithCli(repoPath: string, cliId: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      return "docs/architecture.md";
+    }
+    return invoke<string>("generate_system_map_with_cli", { repoPath, cliId });
+  },
+
+  async readDocFile(repoPath: string, docRelPath: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      return `# ${docRelPath}\n\nPreview content for **${docRelPath}** in \`${repoPath}\`.\n\n- Supports headings, lists, **bold**, *italic*, \`inline code\`, and fenced blocks.\n\n\`\`\`mermaid\nflowchart LR\n    ui["Desktop UI"] --> core["dcosmos-core"]\n\`\`\`\n`;
+    }
+    return invoke<string>("read_doc_file", { repoPath, docRelPath });
+  },
+
+  async openSystemWindow(repoPath?: string | null): Promise<string> {
+    if (!isTauriRuntime()) {
+      const qs = new URLSearchParams({
+        detachedSystem: "1",
+        ...(repoPath ? { repo: repoPath } : {}),
+      });
+      if (typeof window !== "undefined") {
+        window.open(`/?${qs.toString()}`, "_blank", "width=1160,height=780");
+      }
+      return "browser-system-popup";
+    }
+    return invoke<string>("open_system_window", { repoPath: repoPath ?? null });
+  },
+
+  async openDocWindow(repoPath: string, docRelPath: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      const qs = new URLSearchParams({
+        detachedDoc: "1",
+        repo: repoPath,
+        doc: docRelPath,
+      });
+      if (typeof window !== "undefined") {
+        window.open(`/?${qs.toString()}`, "_blank", "width=860,height=740");
+      }
+      return "browser-doc-popup";
+    }
+    return invoke<string>("open_doc_window", { repoPath, docRelPath });
+  },
+
+  async openCanvasWindow(
+    repoPath: string,
+    lens: DiagramLens,
+    scope?: string | null,
+    title?: string
+  ): Promise<string> {
+    if (!isTauriRuntime()) {
+      const qs = new URLSearchParams({
+        detached: "1",
+        repo: repoPath,
+        lens,
+        ...(scope ? { scope } : {}),
+      });
+      if (typeof window !== "undefined") {
+        window.open(`/?${qs.toString()}`, "_blank", "width=1040,height=720");
+      }
+      return "browser-popup";
+    }
+    return invoke<string>("open_canvas_window", {
+      repoPath,
+      lens,
+      scope: scope ?? null,
+      title: title ?? null,
+    });
+  },
+
   async onWorkspaceDelta(
     cb: (payload: { repoRoot: string; changedPaths: string[]; timestampMs: number }) => void
   ): Promise<UnlistenFn> {
@@ -415,6 +508,24 @@ export const dcosmosBridge = {
     }
     return listen("dcosmos://workspace-delta", (ev) => {
       cb(ev.payload as { repoRoot: string; changedPaths: string[]; timestampMs: number });
+    });
+  },
+
+  async onDebugLog(
+    cb: (payload: { timestampMs: number; source: string; level: string; message: string }) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen("dcosmos://debug-log", (ev) => {
+      cb(
+        ev.payload as {
+          timestampMs: number;
+          source: string;
+          level: string;
+          message: string;
+        }
+      );
     });
   },
 };

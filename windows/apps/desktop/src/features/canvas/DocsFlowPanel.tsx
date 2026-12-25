@@ -5,12 +5,15 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
   FileText,
   FolderOpen,
   Link2,
   Search,
 } from "lucide-react";
+import { dcosmosBridge } from "../../bridge/dcosmosBridge";
 import type { BlueprintNode, DocTargetSummary } from "../../bridge/types";
+import { DocReaderView } from "../docs-studio/DocReaderView";
 import { useAppStore } from "../../stores/appStore";
 
 function folderOf(relPath: string): string {
@@ -44,13 +47,16 @@ function findRelatedNode(doc: DocTargetSummary, nodes: BlueprintNode[]): Bluepri
 export const DocsFlowPanel: React.FC = () => {
   const docs = useAppStore((s) => s.docs);
   const graph = useAppStore((s) => s.graph);
+  const activeRepo = useAppStore((s) => s.activeRepo);
   const selectedDocPath = useAppStore((s) => s.selectedDocPath);
   const selectedNodeId = useAppStore((s) => s.selectedNodeId);
   const selectDoc = useAppStore((s) => s.selectDoc);
   const selectNode = useAppStore((s) => s.selectNode);
+  const showToast = useAppStore((s) => s.showToast);
 
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [readingDocPath, setReadingDocPath] = useState<string | null>(null);
 
   const nodes = graph?.nodes ?? [];
   const selectedNode = useMemo(
@@ -95,6 +101,23 @@ export const DocsFlowPanel: React.FC = () => {
       return normDoc.startsWith(normBp) || normBp.startsWith(folderOf(normDoc).toLowerCase());
     });
   };
+
+  if (readingDocPath && activeRepo) {
+    return (
+      <div className="docs-flow-panel" aria-label="Documentation Reader">
+        <DocReaderView
+          repoPath={activeRepo}
+          docRelPath={readingDocPath}
+          onBack={() => setReadingDocPath(null)}
+          onPopOut={() =>
+            void dcosmosBridge
+              .openDocWindow(activeRepo, readingDocPath)
+              .catch((err) => showToast(String(err)))
+          }
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="docs-flow-panel" aria-label="Documentation Map">
@@ -144,7 +167,24 @@ export const DocsFlowPanel: React.FC = () => {
               (sum, d) => sum + d.driftedBlockCount + d.brokenRefs.length,
               0
             );
-            return (
+            if (readingDocPath && activeRepo) {
+    return (
+      <div className="docs-flow-panel" aria-label="Documentation Reader">
+        <DocReaderView
+          repoPath={activeRepo}
+          docRelPath={readingDocPath}
+          onBack={() => setReadingDocPath(null)}
+          onPopOut={() =>
+            void dcosmosBridge
+              .openDocWindow(activeRepo, readingDocPath)
+              .catch((err) => showToast(String(err)))
+          }
+        />
+      </div>
+    );
+  }
+
+  return (
               <div key={folder} className="doc-folder-card">
                 <button
                   className="doc-folder-head"
@@ -168,19 +208,45 @@ export const DocsFlowPanel: React.FC = () => {
                       const relatedNode = findRelatedNode(doc, nodes);
                       const highlighted = isDocRelatedToSelectedNode(doc);
                       const hasIssue = doc.driftedBlockCount > 0 || doc.brokenRefs.length > 0;
-                      return (
-                        <button
+                      if (readingDocPath && activeRepo) {
+    return (
+      <div className="docs-flow-panel" aria-label="Documentation Reader">
+        <DocReaderView
+          repoPath={activeRepo}
+          docRelPath={readingDocPath}
+          onBack={() => setReadingDocPath(null)}
+          onPopOut={() =>
+            void dcosmosBridge
+              .openDocWindow(activeRepo, readingDocPath)
+              .catch((err) => showToast(String(err)))
+          }
+        />
+      </div>
+    );
+  }
+
+  return (
+                        <div
                           key={doc.relPath}
                           className={`doc-node-card${active ? " active" : ""}${
                             highlighted ? " linked" : ""
                           }${hasIssue ? " has-issue" : ""}`}
+                          role="button"
+                          tabIndex={0}
                           onClick={() => {
                             void selectDoc(doc.relPath);
                             if (relatedNode) {
                               selectNode(relatedNode.id);
                             }
                           }}
-                          title={doc.relPath}
+                          onDoubleClick={() => setReadingDocPath(doc.relPath)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              void selectDoc(doc.relPath);
+                              setReadingDocPath(doc.relPath);
+                            }
+                          }}
+                          title="Click to highlight linked node · Double-click to read"
                         >
                           <div className="doc-node-top">
                             <FileText size={12} />
@@ -206,7 +272,32 @@ export const DocsFlowPanel: React.FC = () => {
                               </span>
                             )}
                           </div>
-                        </button>
+                          {activeRepo && (
+                            <div className="doc-node-actions">
+                              <button
+                                className="doc-card-action"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void selectDoc(doc.relPath);
+                                  setReadingDocPath(doc.relPath);
+                                }}
+                              >
+                                <BookOpen size={10} /> Read
+                              </button>
+                              <button
+                                className="doc-card-action"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void dcosmosBridge
+                                    .openDocWindow(activeRepo, doc.relPath)
+                                    .catch((err) => showToast(String(err)));
+                                }}
+                              >
+                                <ExternalLink size={10} /> Pop Out
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
                   </div>

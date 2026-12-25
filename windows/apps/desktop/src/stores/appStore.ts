@@ -5,12 +5,14 @@ import type {
   AmbientEffect,
   AppSettings,
   BlueprintGraph,
+  DebugLogEntry,
   DiagramLens,
   DocTargetSummary,
   DoctorReport,
   ManagedBlockPatch,
   ProjectAppearanceOverride,
   WorkspaceEntry,
+  WorkspaceGroup,
 } from "../bridge/types";
 import { getAmbientModeSpec, normalizeProjectKey } from "../features/settings/themes";
 
@@ -18,6 +20,25 @@ export type AddProjectTab = "open" | "create" | "workspace";
 export type ProjectTemplate = "markdown-docs" | "astro-starlight" | "init-existing";
 export type SettingsTab = "appearance" | "projects" | "docs";
 export type WorkspaceViewMode = "code" | "split" | "docs";
+export type WorkspaceSurface = "project" | "system";
+
+export interface NavHistoryEntry {
+  workspaceSurface: WorkspaceSurface;
+  repoPath: string | null;
+  lens: DiagramLens;
+}
+
+export interface CanvasPane {
+  id: string;
+  lens: DiagramLens;
+  scope: string | null;
+  graph: BlueprintGraph | null;
+  selectedNodeId: string | null;
+  loading: boolean;
+}
+
+let nextPaneSeq = 1;
+let nextLogSeq = 1;
 
 export function orbitLensForZoom(zoom: number): DiagramLens {
   if (zoom < 0.45) return "c4Context";
@@ -46,6 +67,18 @@ function dedupePaths(paths: string[], prepend?: string, max = 20): string[] {
   return out;
 }
 
+export function getActiveWorkspaceProjects(
+  workspaces: WorkspaceEntry[],
+  settings: AppSettings
+): WorkspaceEntry[] {
+  const activeId = settings.activeWorkspaceId;
+  if (!activeId) return workspaces;
+  const group = (settings.workspaceGroups ?? []).find((g) => g.id === activeId);
+  if (!group) return workspaces;
+  const allowed = new Set(group.projectPaths.map(normalizePathKey));
+  return workspaces.filter((ws) => allowed.has(normalizePathKey(ws.path)));
+}
+
 interface AppState {
   settings: AppSettings;
   workspaces: WorkspaceEntry[];
@@ -65,7 +98,14 @@ interface AppState {
   sidebarOpen: boolean;
   inspectorOpen: boolean;
   zenZoom: boolean;
+  fullscreenPaneId: string | null;
+  workspaceSurface: WorkspaceSurface;
   viewMode: WorkspaceViewMode;
+  extraPanes: CanvasPane[];
+  splitRatio: number;
+  showPorts: boolean;
+  blastMode: boolean;
+  navHistory: NavHistoryEntry[];
   commandPaletteOpen: boolean;
   settingsOpen: boolean;
   settingsInitialTab: SettingsTab;
@@ -78,6 +118,8 @@ interface AppState {
   loading: boolean;
   error: string | null;
   toast: string | null;
+  debugConsoleOpen: boolean;
+  debugLogs: DebugLogEntry[];
 
   bootstrap: () => Promise<void>;
   rescanWorkspaces: () => Promise<void>;
@@ -86,6 +128,10 @@ interface AppState {
   removePinnedProject: (repoPath: string) => Promise<void>;
   addWorkspaceRoot: (folderPath: string) => Promise<void>;
   removeWorkspaceRoot: (folderPath: string) => Promise<void>;
+  createWorkspaceGroup: (name: string, projectPaths?: string[]) => Promise<string>;
+  deleteWorkspaceGroup: (id: string) => Promise<void>;
+  setActiveWorkspaceId: (id: string | null) => Promise<void>;
+  toggleProjectInWorkspace: (workspaceId: string, repoPath: string) => Promise<void>;
   createNewProject: (
     parentDir: string,
     name: string,
@@ -108,7 +154,20 @@ interface AppState {
   toggleSidebar: () => void;
   toggleInspector: () => void;
   toggleZenZoom: () => void;
+  setFullscreenPaneId: (paneId: string | null) => void;
+  setWorkspaceSurface: (surface: WorkspaceSurface) => void;
+  goBack: () => Promise<void>;
   setViewMode: (mode: WorkspaceViewMode) => void;
+  setSplitRatio: (ratio: number) => void;
+  toggleShowPorts: () => Promise<void>;
+  toggleBlastMode: () => void;
+  addSplitPane: (lens?: DiagramLens, scope?: string | null) => Promise<void>;
+  closeSplitPane: (paneId: string) => void;
+  setSplitPaneLens: (paneId: string, lens: DiagramLens) => Promise<void>;
+  selectSplitPaneNode: (paneId: string, nodeId: string | null) => void;
+  pinSplitPaneNode: (paneId: string, nodeId: string, x: number, y: number) => Promise<void>;
+  refreshSplitPanes: () => Promise<void>;
+  popOutCanvas: (lens?: DiagramLens, scope?: string | null) => Promise<void>;
   setCommandPaletteOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean, tab?: SettingsTab, focusProject?: string | null) => void;
   setDoctorOpen: (open: boolean) => void;
@@ -116,6 +175,15 @@ interface AppState {
   openAddProjectModal: (tab?: AddProjectTab) => void;
   closeAddProjectModal: () => void;
   showToast: (msg: string) => void;
+  setDebugConsoleOpen: (open: boolean) => void;
+  toggleDebugConsole: () => void;
+  appendDebugLog: (
+    source: DebugLogEntry["source"],
+    level: DebugLogEntry["level"],
+    message: string,
+    timestampMs?: number
+  ) => void;
+  clearDebugLogs: () => void;
   refreshActiveRepo: () => Promise<void>;
 }
 
@@ -136,9 +204,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedDocPath: null,
   docPatches: [],
   sidebarOpen: true,
-  inspectorOpen: true,
+  inspectorOpen: false,
   zenZoom: false,
-  viewMode: "split",
+  fullscreenPaneId: null,
+  workspaceSurface: "project",
+  viewMode: "code",
+  extraPanes: [],
+  splitRatio: 0.5,
+  showPorts: false,
+  blastMode: false,
+  navHistory: [],
   commandPaletteOpen: false,
   settingsOpen: false,
   settingsInitialTab: "appearance",
@@ -151,6 +226,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   loading: false,
   error: null,
   toast: null,
+  debugConsoleOpen: false,
+  debugLogs: [],
 
   bootstrap: async () => {
     const raw = await dcosmosBridge.loadSettings();
@@ -158,15 +235,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       ...DEFAULT_SETTINGS,
       ...raw,
       projectAppearances: raw.projectAppearances ?? {},
+      workspaceGroups: raw.workspaceGroups ?? [],
+      activeWorkspaceId: raw.activeWorkspaceId ?? null,
     };
     set({ settings });
     if (settings.backdropEffect) {
       await dcosmosBridge.applyBackdropEffect(settings.backdropEffect);
     }
-    await get().rescanWorkspaces();
-    const first = settings.recentRepos[0] ?? get().workspaces[0]?.path;
-    if (first && !get().activeRepo) {
-      await get().openRepo(first);
+    const firstRecent = settings.recentRepos[0];
+    if (firstRecent && !get().activeRepo) {
+      // Open the last project immediately in parallel with workspace scanning for instant startup.
+      await Promise.all([get().openRepo(firstRecent), get().rescanWorkspaces()]);
+    } else {
+      await get().rescanWorkspaces();
+      const first = get().workspaces[0]?.path;
+      if (first && !get().activeRepo) {
+        await get().openRepo(first);
+      }
     }
   },
 
@@ -184,18 +269,48 @@ export const useAppStore = create<AppState>((set, get) => ({
     const useBase = baseRef ?? get().baseRef;
     set({ loading: true, error: null });
     try {
-      const payload = await dcosmosBridge.openWorkspace(trimmed, useLens, get().scope, useBase);
+      const payload = await dcosmosBridge.openWorkspace(
+        trimmed,
+        useLens,
+        get().scope,
+        useBase,
+        get().showPorts
+      );
       const currentTabs = get().openTabs;
       const tabKey = normalizePathKey(payload.repoRoot);
       const tabs = currentTabs.some((t) => normalizePathKey(t) === tabKey)
         ? currentTabs
         : [...currentTabs, payload.repoRoot];
 
-      const nextRecent = dedupePaths(get().settings.recentRepos, payload.repoRoot, 20);
-      const nextSettings: AppSettings = { ...get().settings, recentRepos: nextRecent };
+      const prevRecent = get().settings.recentRepos;
+      const nextRecent = dedupePaths(prevRecent, payload.repoRoot, 20);
+      const recentChanged =
+        nextRecent.length !== prevRecent.length ||
+        nextRecent.some((p, i) => p !== prevRecent[i]);
+      const nextSettings: AppSettings = recentChanged
+        ? { ...get().settings, recentRepos: nextRecent }
+        : get().settings;
+
+      const prevState = get();
+      const prevChanged =
+        prevState.workspaceSurface !== "project" ||
+        prevState.activeRepo !== payload.repoRoot ||
+        prevState.lens !== useLens;
+      const nextHistory =
+        prevChanged && (prevState.activeRepo || prevState.workspaceSurface === "system")
+          ? [
+              ...prevState.navHistory.slice(-24),
+              {
+                workspaceSurface: prevState.workspaceSurface,
+                repoPath: prevState.activeRepo,
+                lens: prevState.lens,
+              },
+            ]
+          : prevState.navHistory;
 
       set({
         activeRepo: payload.repoRoot,
+        workspaceSurface: "project",
         openTabs: tabs,
         lens: useLens,
         baseRef: useBase,
@@ -206,10 +321,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         mermaidPreview: payload.mermaidPreview,
         selectedDocPath: payload.docs[0]?.relPath ?? null,
         settings: nextSettings,
+        navHistory: nextHistory,
         loading: false,
       });
 
-      await dcosmosBridge.saveSettings(nextSettings);
+      if (recentChanged) {
+        await dcosmosBridge.saveSettings(nextSettings);
+      }
     } catch (err) {
       const message = String(err);
       set({ loading: false, error: message });
@@ -252,6 +370,47 @@ export const useAppStore = create<AppState>((set, get) => ({
     await get().rescanWorkspaces();
   },
 
+  createWorkspaceGroup: async (name, projectPaths = []) => {
+    const clean = name.trim();
+    const id = `ws-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const group: WorkspaceGroup = {
+      id,
+      name: clean || "New Workspace",
+      projectPaths: dedupePaths(projectPaths, undefined, 100),
+    };
+    const nextGroups = [...(get().settings.workspaceGroups ?? []), group];
+    await get().updateSettings({ workspaceGroups: nextGroups, activeWorkspaceId: id });
+    get().showToast(`Created workspace: ${group.name}`);
+    return id;
+  },
+
+  deleteWorkspaceGroup: async (id) => {
+    const nextGroups = (get().settings.workspaceGroups ?? []).filter((g) => g.id !== id);
+    const nextActive =
+      get().settings.activeWorkspaceId === id ? null : get().settings.activeWorkspaceId;
+    await get().updateSettings({ workspaceGroups: nextGroups, activeWorkspaceId: nextActive });
+    get().showToast("Deleted workspace");
+  },
+
+  setActiveWorkspaceId: async (id) => {
+    await get().updateSettings({ activeWorkspaceId: id });
+  },
+
+  toggleProjectInWorkspace: async (workspaceId, repoPath) => {
+    const targetKey = normalizePathKey(repoPath);
+    const nextGroups = (get().settings.workspaceGroups ?? []).map((g) => {
+      if (g.id !== workspaceId) return g;
+      const exists = g.projectPaths.some((p) => normalizePathKey(p) === targetKey);
+      return {
+        ...g,
+        projectPaths: exists
+          ? g.projectPaths.filter((p) => normalizePathKey(p) !== targetKey)
+          : [...g.projectPaths, repoPath],
+      };
+    });
+    await get().updateSettings({ workspaceGroups: nextGroups });
+  },
+
   createNewProject: async (parentDir, name, template, initGit) => {
     set({ loading: true, error: null });
     try {
@@ -287,7 +446,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setLens: async (lens) => {
-    set({ lens });
+    set({ lens, workspaceSurface: "project" });
     const repo = get().activeRepo;
     if (repo) {
       await get().openRepo(repo, lens);
@@ -377,8 +536,189 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
   toggleInspector: () => set((s) => ({ inspectorOpen: !s.inspectorOpen })),
-  toggleZenZoom: () => set((s) => ({ zenZoom: !s.zenZoom })),
+  toggleZenZoom: () =>
+    set((s) => ({
+      zenZoom: !s.zenZoom,
+      fullscreenPaneId: !s.zenZoom ? null : s.fullscreenPaneId,
+    })),
+  setFullscreenPaneId: (fullscreenPaneId) =>
+    set({ fullscreenPaneId, zenZoom: false }),
+  setWorkspaceSurface: (workspaceSurface) =>
+    set((s) => {
+      if (s.workspaceSurface === workspaceSurface) {
+        return { zenZoom: false, fullscreenPaneId: null };
+      }
+      return {
+        workspaceSurface,
+        zenZoom: false,
+        fullscreenPaneId: null,
+        navHistory: [
+          ...s.navHistory.slice(-24),
+          {
+            workspaceSurface: s.workspaceSurface,
+            repoPath: s.activeRepo,
+            lens: s.lens,
+          },
+        ],
+      };
+    }),
+  goBack: async () => {
+    const history = get().navHistory;
+    if (history.length === 0) return;
+    const prev = history[history.length - 1];
+    const remaining = history.slice(0, -1);
+    set({
+      navHistory: remaining,
+      workspaceSurface: prev.workspaceSurface,
+      zenZoom: false,
+      fullscreenPaneId: null,
+    });
+    if (prev.workspaceSurface === "project" && prev.repoPath) {
+      await get().openRepo(prev.repoPath, prev.lens);
+      // openRepo pushed a history entry; restore exact popped stack
+      set({ navHistory: remaining });
+    }
+  },
   setViewMode: (viewMode) => set({ viewMode }),
+  setSplitRatio: (ratio) =>
+    set({ splitRatio: Math.max(0.2, Math.min(0.8, ratio)) }),
+  toggleShowPorts: async () => {
+    const next = !get().showPorts;
+    set({ showPorts: next });
+    await get().refreshActiveRepo();
+  },
+  toggleBlastMode: () => set((s) => ({ blastMode: !s.blastMode })),
+
+  addSplitPane: async (requestedLens, scope = null) => {
+    const { activeRepo, lens: primaryLens, extraPanes, baseRef } = get();
+    if (!activeRepo) return;
+    if (extraPanes.length >= 3) {
+      get().showToast("Maximum 4 parallel canvases in one window — use Pop Out for more");
+      return;
+    }
+    const chosenLens = requestedLens ?? primaryLens;
+    const id = `pane-${nextPaneSeq++}`;
+    const newPane: CanvasPane = {
+      id,
+      lens: chosenLens,
+      scope,
+      graph: null,
+      selectedNodeId: null,
+      loading: true,
+    };
+    set({
+      extraPanes: [...extraPanes, newPane],
+      ...(get().viewMode === "docs" ? { viewMode: "split" as WorkspaceViewMode } : {}),
+    });
+    try {
+      const payload = await dcosmosBridge.openWorkspace(activeRepo, chosenLens, scope, baseRef);
+      set((s) => ({
+        extraPanes: s.extraPanes.map((p) =>
+          p.id === id ? { ...p, graph: payload.graph, loading: false } : p
+        ),
+      }));
+    } catch (err) {
+      set((s) => ({
+        extraPanes: s.extraPanes.map((p) => (p.id === id ? { ...p, loading: false } : p)),
+      }));
+      get().showToast(`Failed to load canvas pane: ${String(err)}`);
+    }
+  },
+
+  closeSplitPane: (paneId) =>
+    set((s) => ({
+      extraPanes: s.extraPanes.filter((p) => p.id !== paneId),
+      fullscreenPaneId: s.fullscreenPaneId === paneId ? null : s.fullscreenPaneId,
+    })),
+
+  setSplitPaneLens: async (paneId, lens) => {
+    const { activeRepo, baseRef, extraPanes } = get();
+    const target = extraPanes.find((p) => p.id === paneId);
+    if (!target) return;
+    set((s) => ({
+      extraPanes: s.extraPanes.map((p) =>
+        p.id === paneId ? { ...p, lens, loading: true } : p
+      ),
+    }));
+    if (!activeRepo) return;
+    try {
+      const payload = await dcosmosBridge.openWorkspace(activeRepo, lens, target.scope, baseRef);
+      set((s) => ({
+        extraPanes: s.extraPanes.map((p) =>
+          p.id === paneId ? { ...p, graph: payload.graph, loading: false } : p
+        ),
+      }));
+    } catch (err) {
+      set((s) => ({
+        extraPanes: s.extraPanes.map((p) => (p.id === paneId ? { ...p, loading: false } : p)),
+      }));
+      get().showToast(`Failed to switch pane lens: ${String(err)}`);
+    }
+  },
+
+  selectSplitPaneNode: (paneId, nodeId) =>
+    set((s) => ({
+      extraPanes: s.extraPanes.map((p) =>
+        p.id === paneId ? { ...p, selectedNodeId: nodeId } : p
+      ),
+    })),
+
+  pinSplitPaneNode: async (paneId, nodeId, x, y) => {
+    const { activeRepo, extraPanes } = get();
+    const target = extraPanes.find((p) => p.id === paneId);
+    if (!target?.graph) return;
+    const updatedNodes = target.graph.nodes.map((n) =>
+      n.id === nodeId ? { ...n, x, y, pinned: true } : n
+    );
+    set((s) => ({
+      extraPanes: s.extraPanes.map((p) =>
+        p.id === paneId && p.graph
+          ? { ...p, graph: { ...p.graph, nodes: updatedNodes } }
+          : p
+      ),
+    }));
+    if (activeRepo) {
+      await dcosmosBridge.pinNode(activeRepo, nodeId, x, y, true);
+    }
+  },
+
+  refreshSplitPanes: async () => {
+    const { activeRepo, baseRef, extraPanes } = get();
+    if (!activeRepo || extraPanes.length === 0) return;
+    await Promise.all(
+      extraPanes.map(async (pane) => {
+        try {
+          const payload = await dcosmosBridge.openWorkspace(
+            activeRepo,
+            pane.lens,
+            pane.scope,
+            baseRef
+          );
+          set((s) => ({
+            extraPanes: s.extraPanes.map((p) =>
+              p.id === pane.id ? { ...p, graph: payload.graph, loading: false } : p
+            ),
+          }));
+        } catch {
+          // leave existing graph intact on transient error
+        }
+      })
+    );
+  },
+
+  popOutCanvas: async (lens, scope = null) => {
+    const { activeRepo, lens: primaryLens } = get();
+    if (!activeRepo) {
+      get().showToast("Open a project first to pop out a canvas window");
+      return;
+    }
+    try {
+      await dcosmosBridge.openCanvasWindow(activeRepo, lens ?? primaryLens, scope);
+      get().showToast("Opened detached canvas window");
+    } catch (err) {
+      get().showToast(`Could not open window: ${String(err)}`);
+    }
+  },
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
   setSettingsOpen: (open, tab, focusProject) =>
     set((s) => ({
@@ -399,9 +739,28 @@ export const useAppStore = create<AppState>((set, get) => ({
     }, 3200);
   },
 
+  setDebugConsoleOpen: (debugConsoleOpen) => set({ debugConsoleOpen }),
+  toggleDebugConsole: () => set((s) => ({ debugConsoleOpen: !s.debugConsoleOpen })),
+  appendDebugLog: (source, level, message, timestampMs) =>
+    set((s) => {
+      const entry: DebugLogEntry = {
+        id: nextLogSeq++,
+        timestampMs: timestampMs ?? Date.now(),
+        source,
+        level,
+        message,
+      };
+      const next = [...s.debugLogs, entry];
+      return { debugLogs: next.length > 400 ? next.slice(next.length - 400) : next };
+    }),
+  clearDebugLogs: () => set({ debugLogs: [] }),
+
   refreshActiveRepo: async () => {
     const repo = get().activeRepo;
     if (!repo) return;
     await get().openRepo(repo, get().lens, get().baseRef);
+    if (get().extraPanes.length > 0) {
+      await get().refreshSplitPanes();
+    }
   },
 }));

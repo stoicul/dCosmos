@@ -48,10 +48,10 @@ function Render-DCosmosIcon {
     $borderPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(220, 99, 102, 241), [Math]::Max(1.5, (& $d 2.2)))
     $g.DrawPath($borderPen, $cardPath)
 
-    # 2. Tilted +32 deg Starlight Gold orbital ring behind planet core
+    # 2. Vertical (90 deg polar) Starlight Gold orbital ring behind planet core
     $state = $g.Save()
     $g.TranslateTransform($s * 0.5, $s * 0.5)
-    $g.RotateTransform(32.0)
+    $g.RotateTransform(90.0)
     $g.TranslateTransform(-$s * 0.5, -$s * 0.5)
     $ringX = & $p 11.0
     $ringY = & $p 36.0
@@ -85,9 +85,9 @@ function Render-DCosmosIcon {
     $rect = New-Object System.Drawing.RectangleF(0, (-$s * 0.02), $s, $s)
     $g.DrawString("d", $font, $glyphBrush, $rect, $sf)
 
-    # 5. Starlight Gold orbital node
-    $nodeCx = & $p 64.0
-    $nodeCy = & $p 34.0
+    # 5. Starlight Gold orbital node at top pole of vertical ring
+    $nodeCx = & $p 50.0
+    $nodeCy = & $p 11.0
     $haloR = [Math]::Max(2.0, (& $d 4.8))
     $haloBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(64, 250, 204, 21))
     $g.FillEllipse($haloBrush, ($nodeCx - $haloR), ($nodeCy - $haloR), ($haloR * 2.0), ($haloR * 2.0))

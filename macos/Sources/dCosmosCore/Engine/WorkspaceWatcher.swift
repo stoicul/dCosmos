@@ -18,6 +18,27 @@ public final class WorkspaceWatcher {
         self.onBatch = onBatch
     }
 
+    public static func shouldIgnorePath(_ path: String) -> Bool {
+        if path.hasSuffix(".tmp") || path.hasSuffix(".lock") {
+            return true
+        }
+        let components = path.split(separator: "/")
+        for comp in components {
+            switch comp {
+            case "node_modules", "target", "dist", "build", ".astro", ".next", ".turbo", ".build", ".dcosmos":
+                return true
+            case ".git":
+                let name = components.last.map(String.init) ?? ""
+                if name != "agent-intents.jsonl" && name != "HEAD" && name != "index" {
+                    return true
+                }
+            default:
+                continue
+            }
+        }
+        return false
+    }
+
     public func start() {
         #if os(macOS)
         var context = FSEventStreamContext(
@@ -28,10 +49,17 @@ public final class WorkspaceWatcher {
             copyDescription: nil
         )
         let paths = [repoURL.path] as CFArray
-        let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
+        let callback: FSEventStreamCallback = { _, info, numEvents, eventPaths, _, _ in
             guard let info = info else { return }
             let watcher = Unmanaged<WorkspaceWatcher>.fromOpaque(info).takeUnretainedValue()
-            watcher.scheduleCoalescedRefresh()
+            let rawPaths = unsafeBitCast(eventPaths, to: NSArray.self) as? [String] ?? []
+            let count = min(numEvents, rawPaths.count)
+            let hasRelevant = (0..<count).contains { idx in
+                !WorkspaceWatcher.shouldIgnorePath(rawPaths[idx])
+            }
+            if hasRelevant || count == 0 {
+                watcher.scheduleCoalescedRefresh()
+            }
         }
         stream = FSEventStreamCreate(
             nil,

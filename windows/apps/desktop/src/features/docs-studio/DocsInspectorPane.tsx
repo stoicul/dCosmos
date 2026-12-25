@@ -1,5 +1,5 @@
 import React from "react";
-import { AlertTriangle, CheckCircle2, Copy, FileCode2, RefreshCw } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Copy, FileCode2, PanelRightClose, RefreshCw } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
 
 export const DocsInspectorPane: React.FC = () => {
@@ -10,6 +10,7 @@ export const DocsInspectorPane: React.FC = () => {
   const docPatches = useAppStore((s) => s.docPatches);
   const mermaidPreview = useAppStore((s) => s.mermaidPreview);
   const showToast = useAppStore((s) => s.showToast);
+  const toggleInspector = useAppStore((s) => s.toggleInspector);
 
   const selectedDoc = docs.find((d) => d.relPath === selectedDocPath) ?? null;
 
@@ -26,9 +27,14 @@ export const DocsInspectorPane: React.FC = () => {
     <aside className="inspector">
       <div className="pane-header">
         <span>DOCS &amp; DRIFT STUDIO</span>
-        <button className="icon-btn" title="Copy live Mermaid" onClick={() => void copyMermaid()}>
-          <Copy size={13} />
-        </button>
+        <div className="header-btn-group">
+          <button className="icon-btn" title="Copy live Mermaid" onClick={() => void copyMermaid()}>
+            <Copy size={13} />
+          </button>
+          <button className="icon-btn" title="Collapse Docs Panel" onClick={toggleInspector}>
+            <PanelRightClose size={13} />
+          </button>
+        </div>
       </div>
 
       <div className="doc-list">

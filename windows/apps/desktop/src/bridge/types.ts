@@ -203,6 +203,12 @@ export interface ProjectAppearanceOverride {
   ambientEffectIntensity?: number | null;
 }
 
+export interface WorkspaceGroup {
+  id: string;
+  name: string;
+  projectPaths: string[];
+}
+
 export interface AppSettings {
   themeId: string;
   accentColor: string | null;
@@ -213,6 +219,8 @@ export interface AppSettings {
   ambientEffectIntensity: number;
   monoFontSize: number;
   projectAppearances: Record<string, ProjectAppearanceOverride>;
+  workspaceGroups: WorkspaceGroup[];
+  activeWorkspaceId: string | null;
   recentRepos: string[];
   workspaceRoots: string[];
   autoSyncManagedDocs: boolean;
@@ -226,4 +234,19 @@ export interface OpenWorkspacePayload {
   agents: AgentStreamOverlay[];
   doctor: DoctorReport;
   mermaidPreview: string;
+}
+
+export interface LocalAiCli {
+  id: string;
+  label: string;
+  executable: string;
+  available: boolean;
+}
+
+export interface DebugLogEntry {
+  id: number;
+  timestampMs: number;
+  source: "agent" | "watcher" | "mcp" | "system" | string;
+  level: "info" | "warn" | "error" | "stdout" | "stderr" | string;
+  message: string;
 }
