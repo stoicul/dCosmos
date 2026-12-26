@@ -369,7 +369,7 @@ export const App: React.FC = () => {
             <PanelLeftOpen size={14} />
           </button>
         )}
-        {workspaceSurface === "project" && activeRepo && !zenZoom && <LensRail />}
+        {!zenZoom && (workspaceSurface === "system" || activeRepo) && <LensRail />}
         <section className="canvas-section">
           {workspaceSurface === "system" ? (
             <SystemArchitectureView />

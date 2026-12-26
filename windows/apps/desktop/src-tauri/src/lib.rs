@@ -2,7 +2,7 @@ use dcosmos_cache::SymbolCache;
 use dcosmos_core::{
     compute_blueprint_diff, evaluate_rules, load_rules_file, merge_diff_into_graph, slug_id,
     AgentStreamOverlay, AppSettings, BlueprintGraph, DiagramLens, DocTargetSummary,
-    DoctorCheckItem, DoctorReport, ManagedBlockPatch, WorkspaceEntry,
+    DoctorCheckItem, DoctorReport, ManagedBlockPatch, SubprojectEntry, WorkspaceEntry,
 };
 use dcosmos_docs::{
     apply_managed_patches, detect_repo_framework, preview_managed_patches, scan_docs,
@@ -410,6 +410,297 @@ async fn open_workspace(
     Ok(payload)
 }
 
+fn is_ignored_subproject_dir(name: &str) -> bool {
+    if name.starts_with('.') {
+        return true;
+    }
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "node_modules"
+            | "target"
+            | "dist"
+            | "build"
+            | "out"
+            | "coverage"
+            | "__pycache__"
+            | "vendor"
+            | "venv"
+            | "bin"
+            | "obj"
+            | "pods"
+            | "deriveddata"
+            | "public"
+            | "assets"
+            | "static"
+            | "scripts"
+            | "docs"
+            | "doc"
+            | "test"
+            | "tests"
+            | "__tests__"
+            | "fixtures"
+    )
+}
+
+fn classify_project_dir(dir: &Path) -> Option<&'static str> {
+    if dir.join("wrangler.toml").is_file() || dir.join("wrangler.jsonc").is_file() {
+        return Some("worker");
+    }
+    if dir.join("Cargo.toml").is_file() {
+        return Some("rust");
+    }
+    if dir.join("Package.swift").is_file() {
+        return Some("swift");
+    }
+    if dir.join("package.json").is_file() {
+        return Some("node");
+    }
+    if dir.join("go.mod").is_file() {
+        return Some("go");
+    }
+    if dir.join("pyproject.toml").is_file() || dir.join("setup.py").is_file() {
+        return Some("python");
+    }
+    if dir.join("astro.config.mjs").is_file()
+        || dir.join("astro.config.ts").is_file()
+        || dir.join("docusaurus.config.js").is_file()
+        || dir.join("mkdocs.yml").is_file()
+    {
+        return Some("docs");
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                    if ext.eq_ignore_ascii_case("csproj") || ext.eq_ignore_ascii_case("fsproj") {
+                        return Some("dotnet");
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn expand_workspace_pattern(root: &Path, raw_pattern: &str) -> Vec<PathBuf> {
+    let pat = raw_pattern.trim().trim_matches('"').trim_matches('\'');
+    if pat.is_empty() || pat.starts_with('!') {
+        return Vec::new();
+    }
+    let normalized = pat.replace('\\', "/").trim_matches('/').to_string();
+    if normalized.is_empty() {
+        return Vec::new();
+    }
+    if let Some(prefix) = normalized.strip_suffix("/*") {
+        let base = if prefix.is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(prefix)
+        };
+        let mut out = Vec::new();
+        if let Ok(read) = fs::read_dir(&base) {
+            for item in read.flatten() {
+                let p = item.path();
+                if p.is_dir() {
+                    let name = item.file_name().to_string_lossy().to_string();
+                    if !is_ignored_subproject_dir(&name) {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        return out;
+    }
+    if !normalized.contains('*') {
+        let candidate = root.join(&normalized);
+        if candidate.is_dir() {
+            return vec![candidate];
+        }
+    }
+    Vec::new()
+}
+
+fn parse_package_json_workspaces(root: &Path) -> Vec<PathBuf> {
+    let pkg_path = root.join("package.json");
+    let Ok(text) = fs::read_to_string(&pkg_path) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let patterns: Vec<String> = match val.get("workspaces") {
+        Some(serde_json::Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect(),
+        Some(serde_json::Value::Object(obj)) => obj
+            .get("packages")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let mut out = Vec::new();
+    for pat in patterns {
+        out.extend(expand_workspace_pattern(root, &pat));
+    }
+    out
+}
+
+fn parse_pnpm_workspaces(root: &Path) -> Vec<PathBuf> {
+    let path = root.join("pnpm-workspace.yaml");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let mut in_packages = false;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with("packages:") {
+            in_packages = true;
+            continue;
+        }
+        if !line.starts_with(' ') && !line.starts_with('\t') && !trimmed.starts_with('-') {
+            in_packages = false;
+            continue;
+        }
+        if in_packages {
+            if let Some(rest) = trimmed.strip_prefix('-') {
+                out.extend(expand_workspace_pattern(root, rest));
+            }
+        }
+    }
+    out
+}
+
+fn parse_cargo_workspace_members(root: &Path) -> Vec<PathBuf> {
+    let path = root.join("Cargo.toml");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let Ok(val) = text.parse::<toml::Value>() else {
+        return Vec::new();
+    };
+    let Some(members) = val
+        .get("workspace")
+        .and_then(|w| w.get("members"))
+        .and_then(|m| m.as_array())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for m in members {
+        if let Some(pat) = m.as_str() {
+            out.extend(expand_workspace_pattern(root, pat));
+        }
+    }
+    out
+}
+
+fn detect_subprojects(root: &Path) -> Vec<SubprojectEntry> {
+    let mut found: Vec<SubprojectEntry> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let root_key = canonical_path_key(&root.to_string_lossy());
+    seen.insert(root_key);
+
+    let mut push_if_valid = |dir: &Path, fallback_kind: Option<&str>| {
+        if !dir.is_dir() {
+            return;
+        }
+        let key = canonical_path_key(&dir.to_string_lossy());
+        if seen.contains(&key) {
+            return;
+        }
+        let kind = match classify_project_dir(dir).or(fallback_kind) {
+            Some(k) => k,
+            None => return,
+        };
+        let rel = dir
+            .strip_prefix(root)
+            .ok()
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        if rel.is_empty() {
+            return;
+        }
+        let name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| rel.clone());
+        seen.insert(key);
+        found.push(SubprojectEntry {
+            path: dir.to_string_lossy().to_string(),
+            rel_path: rel,
+            name,
+            kind: kind.to_string(),
+        });
+    };
+
+    // 1. Explicit monorepo workspace manifests at root
+    for dir in parse_package_json_workspaces(root) {
+        push_if_valid(&dir, Some("node"));
+    }
+    for dir in parse_pnpm_workspaces(root) {
+        push_if_valid(&dir, Some("node"));
+    }
+    for dir in parse_cargo_workspace_members(root) {
+        push_if_valid(&dir, Some("rust"));
+    }
+
+    // 2. Depth 1 & 2 standalone subprojects (e.g. infra/cloudflare-email-worker, windows/, macos/)
+    if let Ok(level1) = fs::read_dir(root) {
+        for item1 in level1.flatten() {
+            let p1 = item1.path();
+            if !p1.is_dir() {
+                continue;
+            }
+            let n1 = item1.file_name().to_string_lossy().to_string();
+            if is_ignored_subproject_dir(&n1) {
+                continue;
+            }
+            let p1_is_project = classify_project_dir(&p1).is_some();
+            if p1_is_project {
+                push_if_valid(&p1, None);
+                // If depth-1 dir is itself a nested Cargo/npm workspace (e.g. dCosmos/windows), also check its members.
+                for nested in parse_package_json_workspaces(&p1) {
+                    push_if_valid(&nested, Some("node"));
+                }
+                for nested in parse_cargo_workspace_members(&p1) {
+                    push_if_valid(&nested, Some("rust"));
+                }
+                continue;
+            }
+            // Depth-1 is a grouping folder (e.g. frontend/, infra/, packages/, apps/): inspect depth-2 children.
+            if let Ok(level2) = fs::read_dir(&p1) {
+                for item2 in level2.flatten() {
+                    let p2 = item2.path();
+                    if !p2.is_dir() {
+                        continue;
+                    }
+                    let n2 = item2.file_name().to_string_lossy().to_string();
+                    if is_ignored_subproject_dir(&n2) {
+                        continue;
+                    }
+                    push_if_valid(&p2, None);
+                }
+            }
+        }
+    }
+
+    found.sort_by(|a, b| a.rel_path.to_lowercase().cmp(&b.rel_path.to_lowercase()));
+    found.truncate(60);
+    found
+}
+
 fn make_workspace_entry(p: &Path) -> Option<WorkspaceEntry> {
     if !p.is_dir() {
         return None;
@@ -422,6 +713,7 @@ fn make_workspace_entry(p: &Path) -> Option<WorkspaceEntry> {
     let has_git = p.join(".git").exists();
     let dirty = if has_git { list_dirty_files(p).len() as u32 } else { 0 };
     let wts = if has_git { list_worktrees(p).len() as u32 } else { 1 };
+    let subprojects = detect_subprojects(p);
     Some(WorkspaceEntry {
         path: p.to_string_lossy().to_string(),
         name,
@@ -431,6 +723,7 @@ fn make_workspace_entry(p: &Path) -> Option<WorkspaceEntry> {
         worktree_count: wts,
         drift_count: 0,
         active_agent_count: if dirty > 0 { 1 } else { 0 },
+        subprojects,
     })
 }
 
@@ -1228,6 +1521,223 @@ async fn generate_system_map_with_cli(
 }
 
 #[tauri::command]
+fn inspect_element_internals(
+    repo_path: String,
+    element_name: String,
+    scope_path: Option<String>,
+) -> Result<dcosmos_core::ElementInternals, String> {
+    let root = PathBuf::from(&repo_path);
+    if !root.is_dir() {
+        return Err(format!("Directory does not exist: {repo_path}"));
+    }
+    Ok(dcosmos_extract::extract_element_internals(
+        &root,
+        &element_name,
+        scope_path.as_deref(),
+    ))
+}
+
+#[tauri::command]
+fn inspect_element_logic(
+    repo_path: String,
+    element_name: String,
+    handler_id: String,
+) -> Result<dcosmos_core::LogicFlowGraph, String> {
+    let root = PathBuf::from(&repo_path);
+    if !root.is_dir() {
+        return Err(format!("Directory does not exist: {repo_path}"));
+    }
+    dcosmos_extract::extract_handler_logic_flow(&root, &element_name, &handler_id)
+}
+
+#[tauri::command]
+async fn generate_element_logic_with_cli(
+    app: AppHandle,
+    repo_path: String,
+    element_name: String,
+    scope_path: Option<String>,
+    cli_id: String,
+) -> Result<String, String> {
+    let app_for_log = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        use std::time::Instant;
+
+        let started = Instant::now();
+        let root = PathBuf::from(&repo_path);
+        if !root.is_dir() {
+            let msg = format!("Directory does not exist: {repo_path}");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            return Err(msg);
+        }
+        let exe = locate_cli_executable(&cli_id).ok_or_else(|| {
+            let msg = format!("CLI '{cli_id}' is not installed or not in PATH.");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            msg
+        })?;
+
+        let slug = dcosmos_core::slug_id(&element_name);
+        let rel_target = format!("docs/flows/{slug}.md");
+        let target_file = root.join(&rel_target);
+        if let Some(parent) = target_file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let before_content = fs::read_to_string(&target_file).ok();
+        let scope_hint = scope_path
+            .as_deref()
+            .map(|s| format!(" focusing on '{s}'"))
+            .unwrap_or_default();
+
+        let prompt = format!(
+            "Analyze how '{element_name}' works logically inside this repository{scope_hint}. Create or update {rel_target} with YAML frontmatter (title, type: logic-flow, element: {element_name}) and a single ```mermaid flowchart TD block showing the exact step-by-step logical execution flow: triggers/entrypoints (pill `([...])`), decision branches (diamond `{{...}}` with `|yes|` / `|no|` labels), processing steps (`[...]`), external I/O and runtime bindings (`[(...)]`), and error/reject paths. Follow with concise bullet points citing key files and line numbers."
+        );
+        let agy_prompt = format!(
+            "{prompt} Use file read/list/write tools directly rather than shell commands so headless mode can complete without permission prompts."
+        );
+
+        let cli_args: Vec<String> = match cli_id.as_str() {
+            "codex" => vec![
+                "exec".into(),
+                "--approve-for-me".into(),
+                "--skip-git-repo-check".into(),
+                "-C".into(),
+                repo_path.clone(),
+                prompt.clone(),
+            ],
+            "agy" => vec![
+                "--add-dir".into(),
+                repo_path.clone(),
+                "--mode".into(),
+                "accept-edits".into(),
+                "--print-timeout".into(),
+                "180s".into(),
+                "-p".into(),
+                agy_prompt,
+            ],
+            "claude" | "gemini" => vec!["-p".into(), prompt.clone()],
+            _ => {
+                let msg = format!("Unsupported CLI id: {cli_id}");
+                emit_debug_log(&app_for_log, "agent", "error", &msg);
+                return Err(msg);
+            }
+        };
+
+        let lower_exe = exe.to_ascii_lowercase();
+        let mut cmd = if cfg!(windows) && (lower_exe.ends_with(".cmd") || lower_exe.ends_with(".bat")) {
+            let mut c = Command::new("cmd");
+            c.arg("/C").arg(&exe).args(&cli_args);
+            c
+        } else if cfg!(windows) && lower_exe.ends_with(".ps1") {
+            let mut c = Command::new("powershell");
+            c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &exe])
+                .args(&cli_args);
+            c
+        } else {
+            let mut c = Command::new(&exe);
+            c.args(&cli_args);
+            c
+        };
+
+        cmd.current_dir(&root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        emit_debug_log(
+            &app_for_log,
+            "agent",
+            "info",
+            format!("Explaining logic for '{element_name}' via {cli_id} -> {rel_target}"),
+        );
+
+        let mut child = cmd.spawn().map_err(|e| {
+            let msg = format!("Failed to spawn {cli_id} ({exe}): {e}");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            msg
+        })?;
+
+        let stdout_app = app_for_log.clone();
+        let stdout_handle = child.stdout.take().map(|out| {
+            std::thread::spawn(move || {
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    if !line.trim().is_empty() {
+                        emit_debug_log(&stdout_app, "agent", "stdout", line);
+                    }
+                }
+            })
+        });
+
+        let stderr_app = app_for_log.clone();
+        let stderr_handle = child.stderr.take().map(|err| {
+            std::thread::spawn(move || {
+                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    if !line.trim().is_empty() {
+                        emit_debug_log(&stderr_app, "agent", "stderr", line);
+                    }
+                }
+            })
+        });
+
+        let status = child.wait().map_err(|e| {
+            let msg = format!("Failed waiting for {cli_id}: {e}");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            msg
+        })?;
+        if let Some(h) = stdout_handle {
+            let _ = h.join();
+        }
+        if let Some(h) = stderr_handle {
+            let _ = h.join();
+        }
+
+        let elapsed = started.elapsed().as_secs_f32();
+        if !status.success() {
+            let msg = format!("{cli_id} exited with {status} after {elapsed:.1}s");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            return Err(msg);
+        }
+
+        let after_content = fs::read_to_string(&target_file).ok();
+        match (before_content.as_deref(), after_content.as_deref()) {
+            (None, Some(after)) => {
+                emit_debug_log(
+                    &app_for_log,
+                    "agent",
+                    "info",
+                    format!("{cli_id} finished in {elapsed:.1}s — created {rel_target} ({} bytes).", after.len()),
+                );
+                Ok(rel_target)
+            }
+            (Some(before), Some(after)) if before != after => {
+                emit_debug_log(
+                    &app_for_log,
+                    "agent",
+                    "info",
+                    format!("{cli_id} finished in {elapsed:.1}s — updated {rel_target}."),
+                );
+                Ok(rel_target)
+            }
+            _ => {
+                let msg = format!(
+                    "{cli_id} exited OK in {elapsed:.1}s, but {rel_target} was NOT modified."
+                );
+                emit_debug_log(&app_for_log, "agent", "warn", &msg);
+                Err(msg)
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn create_system_map(repo_path: String) -> Result<String, String> {
     let root = PathBuf::from(&repo_path);
     if !root.is_dir() {
@@ -1412,9 +1922,13 @@ pub fn run() {
             let show_i = MenuItem::with_id(app, "show", "Open dCosmos", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit dCosmos", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
-            let _tray = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("dCosmos — Living Systems Docs")
+                .tooltip("dCosmos — Living Systems Docs");
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _tray = tray_builder
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
@@ -1467,6 +1981,9 @@ pub fn run() {
             create_system_map,
             detect_local_ai_clis,
             generate_system_map_with_cli,
+            inspect_element_internals,
+            inspect_element_logic,
+            generate_element_logic_with_cli,
         ])
         .run(tauri::generate_context!())
         .expect("error while running dCosmos");

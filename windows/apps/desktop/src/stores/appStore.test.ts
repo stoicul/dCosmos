@@ -132,7 +132,88 @@ describe("dCosmos appStore & semantic zoom", () => {
     await useAppStore.getState().toggleProjectInWorkspace(wsId, "D:\\development\\dCosmos");
     expect(getActiveWorkspaceProjects(useAppStore.getState().workspaces, useAppStore.getState().settings).length).toBe(0);
 
+    const ws2 = await useAppStore.getState().createWorkspaceGroup("Backend", []);
+    await useAppStore.getState().moveProjectToWorkspace(wsId, ws2, "D:\\development\\dCosmos");
+    expect(
+      useAppStore.getState().settings.workspaceGroups.find((g) => g.id === ws2)?.projectPaths
+    ).toContain("D:\\development\\dCosmos");
+
+    await useAppStore.getState().removeProjectFromWorkspace(ws2, "D:\\development\\dCosmos");
+    expect(
+      useAppStore.getState().settings.workspaceGroups.find((g) => g.id === ws2)?.projectPaths.length
+    ).toBe(0);
+
+    await useAppStore.getState().deleteWorkspaceGroup(ws2);
     await useAppStore.getState().deleteWorkspaceGroup(wsId);
     expect(useAppStore.getState().settings.activeWorkspaceId).toBeNull();
+  });
+
+  it("adds existing and newly created projects into the active named workspace", async () => {
+    const wsId = await useAppStore.getState().createWorkspaceGroup("Alpha", []);
+    expect(useAppStore.getState().settings.activeWorkspaceId).toBe(wsId);
+
+    await useAppStore.getState().addExistingProject("D:\\development\\dCosmos");
+    let group = useAppStore.getState().settings.workspaceGroups.find((g) => g.id === wsId)!;
+    expect(group.projectPaths).toContain("D:\\development\\dCosmos");
+
+    const created = await useAppStore
+      .getState()
+      .createNewProject("D:\\development", "alpha-service", "markdown-docs", true);
+    expect(created).toBe("D:\\development\\alpha-service");
+    group = useAppStore.getState().settings.workspaceGroups.find((g) => g.id === wsId)!;
+    expect(group.projectPaths).toContain("D:\\development\\alpha-service");
+
+    await useAppStore.getState().deleteWorkspaceGroup(wsId);
+  });
+
+  it("promotes monorepo subprojects into a named workspace", async () => {
+    const subPaths = [
+      "D:\\development\\familyOS\\backend",
+      "D:\\development\\familyOS\\admin",
+      "D:\\development\\familyOS\\frontend\\web",
+    ];
+    const wsId = await useAppStore.getState().openMonorepoAsWorkspace("familyOS", subPaths);
+    const st = useAppStore.getState();
+    expect(st.settings.activeWorkspaceId).toBe(wsId);
+    const scoped = getActiveWorkspaceProjects(st.workspaces, st.settings);
+    expect(scoped.length).toBe(3);
+    expect(scoped.map((w) => w.name)).toEqual(expect.arrayContaining(["backend", "admin", "web"]));
+
+    await useAppStore.getState().deleteWorkspaceGroup(wsId);
+  });
+
+  it("defaults to system surface and supports preserveSurface when opening a repo", async () => {
+    useAppStore.setState({ workspaceSurface: "system" });
+    await useAppStore
+      .getState()
+      .openRepo("D:\\development\\dCosmos", "c4Container", undefined, { preserveSurface: true });
+    expect(useAppStore.getState().workspaceSurface).toBe("system");
+
+    await useAppStore.getState().setLens("c4Container");
+    expect(useAppStore.getState().workspaceSurface).toBe("project");
+
+    useAppStore.getState().setWorkspaceSurface("system");
+    expect(useAppStore.getState().workspaceSurface).toBe("system");
+
+    useAppStore.getState().setSystemDrillStack([
+      { kind: "system", label: "System" },
+      {
+        kind: "internals",
+        label: "cloudflare-email-worker",
+        repoPath: "D:\\development\\dCosmos",
+        elementName: "cloudflare-email-worker",
+        scopePath: null,
+      },
+    ]);
+    await useAppStore.getState().setLens("c4Container");
+    expect(useAppStore.getState().workspaceSurface).toBe("project");
+    expect(useAppStore.getState().systemDrillStack.length).toBe(2);
+
+    useAppStore.getState().setWorkspaceSurface("system");
+    expect(useAppStore.getState().systemDrillStack.length).toBe(2);
+
+    useAppStore.getState().resetSystemToTop();
+    expect(useAppStore.getState().workspaceSurface).toBe("system");
+    expect(useAppStore.getState().systemDrillStack.length).toBe(1);
   });
 });

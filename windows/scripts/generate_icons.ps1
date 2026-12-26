@@ -48,18 +48,26 @@ function Render-DCosmosIcon {
     $borderPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(220, 99, 102, 241), [Math]::Max(1.5, (& $d 2.2)))
     $g.DrawPath($borderPen, $cardPath)
 
-    # 2. Vertical (90 deg polar) Starlight Gold orbital ring behind planet core
+    # 2. Two crossed diagonal orbital discs (-35 deg Gold & +35 deg Sky) behind planet core
     $state = $g.Save()
     $g.TranslateTransform($s * 0.5, $s * 0.5)
-    $g.RotateTransform(90.0)
+    $g.RotateTransform(-35.0)
     $g.TranslateTransform(-$s * 0.5, -$s * 0.5)
-    $ringX = & $p 11.0
-    $ringY = & $p 36.0
-    $ringW = & $d 78.0
-    $ringH = & $d 28.0
-    $ringPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 250, 204, 21), [Math]::Max(2.0, (& $d 4.2)))
+    $ringX = & $p 12.0
+    $ringY = & $p 37.5
+    $ringW = & $d 76.0
+    $ringH = & $d 25.0
+    $ringPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 250, 204, 21), [Math]::Max(1.8, (& $d 3.8)))
     $g.DrawEllipse($ringPen, $ringX, $ringY, $ringW, $ringH)
     $g.Restore($state)
+
+    $state2 = $g.Save()
+    $g.TranslateTransform($s * 0.5, $s * 0.5)
+    $g.RotateTransform(35.0)
+    $g.TranslateTransform(-$s * 0.5, -$s * 0.5)
+    $ringPen2 = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(235, 56, 189, 248), [Math]::Max(1.8, (& $d 3.8)))
+    $g.DrawEllipse($ringPen2, $ringX, $ringY, $ringW, $ringH)
+    $g.Restore($state2)
 
     # 3. Planet core with radial Indigo halo + #818CF8 stroke
     $coreR = & $d 22.5
@@ -85,20 +93,28 @@ function Render-DCosmosIcon {
     $rect = New-Object System.Drawing.RectangleF(0, (-$s * 0.02), $s, $s)
     $g.DrawString("d", $font, $glyphBrush, $rect, $sf)
 
-    # 5. Starlight Gold orbital node at top pole of vertical ring
-    $nodeCx = & $p 50.0
-    $nodeCy = & $p 11.0
-    $haloR = [Math]::Max(2.0, (& $d 4.8))
-    $haloBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(64, 250, 204, 21))
+    # 5. Orbital nodes on both diagonal rings
+    $nodeCx = & $p 80.0
+    $nodeCy = & $p 29.0
+    $haloR = [Math]::Max(1.8, (& $d 4.4))
+    $haloBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(72, 250, 204, 21))
     $g.FillEllipse($haloBrush, ($nodeCx - $haloR), ($nodeCy - $haloR), ($haloR * 2.0), ($haloR * 2.0))
-    $nodeR = [Math]::Max(1.3, (& $d 2.6))
+    $nodeR = [Math]::Max(1.2, (& $d 2.5))
     $nodeBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 250, 204, 21))
     $g.FillEllipse($nodeBrush, ($nodeCx - $nodeR), ($nodeCy - $nodeR), ($nodeR * 2.0), ($nodeR * 2.0))
 
+    $node2Cx = & $p 20.0
+    $node2Cy = & $p 29.0
+    $halo2Brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(72, 56, 189, 248))
+    $g.FillEllipse($halo2Brush, ($node2Cx - $haloR), ($node2Cy - $haloR), ($haloR * 2.0), ($haloR * 2.0))
+    $node2Brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 56, 189, 248))
+    $g.FillEllipse($node2Brush, ($node2Cx - $nodeR), ($node2Cy - $nodeR), ($nodeR * 2.0), ($nodeR * 2.0))
+
+    $node2Brush.Dispose(); $halo2Brush.Dispose()
     $nodeBrush.Dispose(); $haloBrush.Dispose()
     $glyphBrush.Dispose(); $sf.Dispose(); $font.Dispose()
     $corePen.Dispose(); $pgb.Dispose(); $corePath.Dispose()
-    $ringPen.Dispose(); $borderPen.Dispose(); $bgBrush.Dispose(); $cardPath.Dispose()
+    $ringPen2.Dispose(); $ringPen.Dispose(); $borderPen.Dispose(); $bgBrush.Dispose(); $cardPath.Dispose()
     $g.Dispose()
     return $bmp
 }

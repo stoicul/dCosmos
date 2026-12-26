@@ -1,6 +1,20 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ExternalLink, Maximize2, Minimize2, X } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Columns2,
+  Copy,
+  ExternalLink,
+  Flame,
+  FolderOpen,
+  GitBranch,
+  Maximize2,
+  Minimize2,
+  Network,
+  RotateCcw,
+  X,
+} from "lucide-react";
+import { dcosmosBridge } from "../../bridge/dcosmosBridge";
 import type { BlueprintGraph, BlueprintNode, DiagramLens, DiffState } from "../../bridge/types";
+import { CanvasContextMenu, type ContextMenuItem } from "../../components/CanvasContextMenu";
 import { orbitLensForZoom, useAppStore } from "../../stores/appStore";
 
 export interface BlastRadiusResult {
@@ -139,6 +153,12 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
   const storeToggleZenZoom = useAppStore((s) => s.toggleZenZoom);
   const storePopOut = useAppStore((s) => s.popOutCanvas);
   const blastMode = useAppStore((s) => s.blastMode);
+  const toggleBlastMode = useAppStore((s) => s.toggleBlastMode);
+  const activeRepo = useAppStore((s) => s.activeRepo);
+  const addSplitPane = useAppStore((s) => s.addSplitPane);
+  const setWorkspaceSurface = useAppStore((s) => s.setWorkspaceSurface);
+  const setSystemDrillStack = useAppStore((s) => s.setSystemDrillStack);
+  const showToast = useAppStore((s) => s.showToast);
 
   const graph = pane ? pane.graph : storeGraph;
   const selectedNodeId = pane ? pane.selectedNodeId : storeSelectedNodeId;
@@ -154,6 +174,9 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [camera, setCamera] = useState({ x: 32, y: 24, zoom: 1 });
   const [viewport, setViewport] = useState({ width: 0, height: 0, dpr: 1 });
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; nodeId: string | null } | null>(
+    null
+  );
   const dragRef = useRef<{
     mode: "pan" | "node";
     nodeId?: string;
@@ -461,6 +484,8 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
   }, [graph, camera, selectedNodeId, themeId, accentOverride, viewport, blastMode]);
 
   const onMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0) return;
+    setCtxMenu(null);
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -527,6 +552,151 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
       ? computeBlastRadius(graph, selectedNodeId, blastMode)
       : null;
 
+  const ctxNode = ctxMenu?.nodeId ? graph?.nodes.find((n) => n.id === ctxMenu.nodeId) ?? null : null;
+
+  const ctxItems: ContextMenuItem[] = useMemo(() => {
+    if (!ctxMenu) return [];
+    if (ctxNode) {
+      const items: ContextMenuItem[] = [];
+      const firstPath = ctxNode.boundPaths[0] ?? null;
+
+      if (activeRepo) {
+        const elName =
+          activeRepo.split(/[\\/]/).filter(Boolean).pop() || ctxNode.label;
+        items.push({
+          id: "inspect-internals",
+          label: "Inspect Logic & Internals",
+          icon: <GitBranch size={13} />,
+          onSelect: () => {
+            setSystemDrillStack([
+              { kind: "system", label: "System" },
+              {
+                kind: "internals",
+                label: firstPath ? `${elName} (${ctxNode.label})` : elName,
+                repoPath: activeRepo,
+                elementName: elName,
+                scopePath: firstPath,
+              },
+            ]);
+            setWorkspaceSurface("system");
+          },
+        });
+      }
+
+      if (firstPath) {
+        items.push({
+          id: "split-scope",
+          label: "Open Scope in Split Pane",
+          icon: <Columns2 size={13} />,
+          onSelect: () => void addSplitPane(lens, firstPath),
+        });
+        if (activeRepo) {
+          items.push({
+            id: "popout-scope",
+            label: "Pop Out Scoped Window",
+            icon: <ExternalLink size={13} />,
+            onSelect: () => void dcosmosBridge.openCanvasWindow(activeRepo, lens, firstPath, ctxNode.label),
+          });
+        }
+      }
+
+      items.push({
+        id: "blast-node",
+        label: blastMode ? "Disable Blast Radius" : "Highlight Blast Radius",
+        icon: <Flame size={13} />,
+        dividerBefore: true,
+        onSelect: () => toggleBlastMode(),
+      });
+
+      if (lens === "c4Context" || lens === "c4Container" || lens === "c4Component") {
+        const nextLens: DiagramLens =
+          lens === "c4Context"
+            ? "c4Container"
+            : lens === "c4Container"
+            ? "c4Component"
+            : "c4Code";
+        const nextLabel =
+          nextLens === "c4Container"
+            ? "C4 Container"
+            : nextLens === "c4Component"
+            ? "C4 Component"
+            : "C4 Code";
+        items.push({
+          id: "drill-c4",
+          label: `Drill to ${nextLabel}`,
+          icon: <Network size={13} />,
+          onSelect: () => void setLens(nextLens),
+        });
+      }
+
+      if (firstPath && activeRepo) {
+        const fullTarget = `${activeRepo.replace(/[\\/]+$/, "")}\\${firstPath.replace(/\//g, "\\")}`;
+        items.push({
+          id: "reveal-explorer",
+          label: "Reveal in Explorer",
+          icon: <FolderOpen size={13} />,
+          dividerBefore: true,
+          onSelect: () => void dcosmosBridge.openExternalApp(fullTarget, "explorer"),
+        });
+      }
+
+      items.push({
+        id: "copy-info",
+        label: firstPath ? "Copy Label & Path" : "Copy Label",
+        icon: <Copy size={13} />,
+        onSelect: () => {
+          const text = firstPath ? `${ctxNode.label} (${firstPath})` : ctxNode.label;
+          void navigator.clipboard?.writeText(text);
+          showToast("Copied to clipboard");
+        },
+      });
+
+      return items;
+    }
+
+    return [
+      {
+        id: "reset-cam",
+        label: "Reset View",
+        icon: <RotateCcw size={13} />,
+        onSelect: () => setCamera({ x: 32, y: 24, zoom: 1 }),
+      },
+      {
+        id: "toggle-blast",
+        label: blastMode ? "Disable Blast Radius" : "Enable Blast Radius",
+        icon: <Flame size={13} />,
+        onSelect: () => toggleBlastMode(),
+      },
+      {
+        id: "open-system",
+        label: "Switch to System View",
+        icon: <Network size={13} />,
+        dividerBefore: true,
+        onSelect: () => setWorkspaceSurface("system"),
+      },
+      {
+        id: "fullscreen",
+        label: isFullscreen ? "Exit Full Screen" : "Full Screen",
+        icon: isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />,
+        onSelect: () => toggleFullscreen(),
+      },
+    ];
+  }, [
+    ctxMenu,
+    ctxNode,
+    activeRepo,
+    lens,
+    blastMode,
+    isFullscreen,
+    addSplitPane,
+    setLens,
+    setSystemDrillStack,
+    setWorkspaceSurface,
+    toggleBlastMode,
+    toggleFullscreen,
+    showToast,
+  ]);
+
   return (
     <div
       ref={containerRef}
@@ -571,7 +741,38 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
           onMouseUp={onMouseUp}
           onMouseLeave={onMouseUp}
           onWheel={onWheel}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            const stage = e.currentTarget.parentElement;
+            if (!stage) return;
+            const stageRect = stage.getBoundingClientRect();
+            const rect = e.currentTarget.getBoundingClientRect();
+            const sx = e.clientX - rect.left;
+            const sy = e.clientY - rect.top;
+            const wx = (sx - camera.x) / camera.zoom;
+            const wy = (sy - camera.y) / camera.zoom;
+            const hit = hitTestNode(wx, wy);
+            if (hit) {
+              selectNode(hit.id);
+            }
+            setCtxMenu({
+              x: e.clientX - stageRect.left,
+              y: e.clientY - stageRect.top,
+              nodeId: hit?.id ?? null,
+            });
+          }}
         />
+
+        {ctxMenu && (
+          <CanvasContextMenu
+            x={ctxMenu.x}
+            y={ctxMenu.y}
+            header={ctxNode ? ctxNode.label : lens}
+            subHeader={ctxNode ? `${ctxNode.kind} · ${ctxNode.diffState}` : `${graph?.nodes.length ?? 0} nodes`}
+            items={ctxItems}
+            onClose={() => setCtxMenu(null)}
+          />
+        )}
 
         <div className="canvas-hud">
           <span>{Math.round(camera.zoom * 100)}%</span>

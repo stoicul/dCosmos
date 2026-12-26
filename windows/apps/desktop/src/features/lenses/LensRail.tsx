@@ -3,11 +3,12 @@ import {
   Boxes,
   Database,
   GitCommitHorizontal,
+  Network,
   Workflow,
   Zap,
 } from "lucide-react";
 import type { DiagramLens } from "../../bridge/types";
-import { useAppStore } from "../../stores/appStore";
+import { getActiveWorkspaceProjects, useAppStore } from "../../stores/appStore";
 
 const LENSES: Array<{ id: DiagramLens; label: string; icon: React.ReactNode }> = [
   { id: "c4Container", label: "C4", icon: <Boxes size={16} /> },
@@ -20,17 +21,45 @@ const LENSES: Array<{ id: DiagramLens; label: string; icon: React.ReactNode }> =
 export const LensRail: React.FC = () => {
   const lens = useAppStore((s) => s.lens);
   const setLens = useAppStore((s) => s.setLens);
+  const workspaceSurface = useAppStore((s) => s.workspaceSurface);
+  const setWorkspaceSurface = useAppStore((s) => s.setWorkspaceSurface);
+  const activeRepo = useAppStore((s) => s.activeRepo);
+  const openRepo = useAppStore((s) => s.openRepo);
+  const workspaces = useAppStore((s) => s.workspaces);
+  const settings = useAppStore((s) => s.settings);
+
+  const handleSelectLens = (targetLens: DiagramLens) => {
+    if (activeRepo) {
+      void setLens(targetLens);
+      return;
+    }
+    const fallback = getActiveWorkspaceProjects(workspaces, settings)[0]?.path ?? workspaces[0]?.path;
+    if (fallback) {
+      void openRepo(fallback, targetLens);
+    } else {
+      void setLens(targetLens);
+    }
+  };
 
   return (
     <nav className="lens-rail" aria-label="Scenario Lenses">
+      <button
+        className={`lens-btn ${workspaceSurface === "system" ? "active" : ""}`}
+        onClick={() => setWorkspaceSurface("system")}
+        title="System Architecture & Logic Flow"
+      >
+        <Network size={16} />
+        <span>System</span>
+      </button>
       {LENSES.map((item) => {
         const active =
-          lens === item.id || (item.id === "c4Container" && lens.startsWith("c4"));
+          workspaceSurface === "project" &&
+          (lens === item.id || (item.id === "c4Container" && lens.startsWith("c4")));
         return (
           <button
             key={item.id}
             className={`lens-btn ${active ? "active" : ""}`}
-            onClick={() => void setLens(item.id)}
+            onClick={() => handleSelectLens(item.id)}
             title={item.label}
           >
             {item.icon}

@@ -3,7 +3,9 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppSettings,
   DiagramLens,
+  ElementInternals,
   LocalAiCli,
+  LogicFlowGraph,
   ManagedBlockPatch,
   OpenWorkspacePayload,
   WorkspaceEntry,
@@ -25,6 +27,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   projectAppearances: {},
   workspaceGroups: [],
   activeWorkspaceId: null,
+  hiddenRepos: [],
   recentRepos: [],
   workspaceRoots: [],
   autoSyncManagedDocs: false,
@@ -318,6 +321,20 @@ export const dcosmosBridge = {
           worktreeCount: 1,
           driftCount: 0,
           activeAgentCount: 1,
+          subprojects: [
+            {
+              path: "D:\\development\\dCosmos\\windows",
+              relPath: "windows",
+              name: "windows",
+              kind: "rust",
+            },
+            {
+              path: "D:\\development\\dCosmos\\macos",
+              relPath: "macos",
+              name: "macos",
+              kind: "swift",
+            },
+          ],
         },
       ];
       for (const p of pinnedRepos ?? []) {
@@ -436,6 +453,236 @@ export const dcosmosBridge = {
       return "docs/architecture.md";
     }
     return invoke<string>("generate_system_map_with_cli", { repoPath, cliId });
+  },
+
+  async inspectElementInternals(
+    repoPath: string,
+    elementName: string,
+    scopePath?: string | null
+  ): Promise<ElementInternals> {
+    if (!isTauriRuntime()) {
+      return {
+        repoRoot: repoPath,
+        elementName,
+        scopePath: scopePath ?? null,
+        runtimeKind: "Cloudflare Email Worker",
+        handlers: [
+          {
+            id: "src/index.ts::email::6",
+            name: "email",
+            triggerKind: "email",
+            filePath: "src/index.ts",
+            lineStart: 6,
+            lineEnd: 24,
+            summary: "19 lines · 4 awaits · 2 branches",
+            bindings: ["ALLOWLIST_KV", "MAIL_DB", "EMAIL_QUEUE", "email.forward"],
+          },
+        ],
+        bindings: [
+          { name: "ALLOWLIST_KV", kind: "kv", detail: "wrangler.toml · kv_namespaces", sourcePath: "wrangler.toml" },
+          { name: "MAIL_DB", kind: "d1", detail: "wrangler.toml · d1_databases", sourcePath: "wrangler.toml" },
+          { name: "EMAIL_QUEUE", kind: "queue", detail: "wrangler.toml · queues.producers", sourcePath: "wrangler.toml" },
+        ],
+        nodes: [
+          {
+            id: "trig_email",
+            role: "trigger",
+            label: "Incoming Email",
+            detail: "SMTP / Cloudflare Email",
+            layer: 0,
+            filePath: "src/index.ts",
+            lineStart: 6,
+            lineEnd: 24,
+            codeSnippet: null,
+            bindings: [],
+            drillTarget: null,
+          },
+          {
+            id: "hdl_email",
+            role: "step",
+            label: "email",
+            detail: "email · 19 lines · 4 awaits",
+            layer: 1,
+            filePath: "src/index.ts",
+            lineStart: 6,
+            lineEnd: 24,
+            codeSnippet: "   6 | async email(message, env, ctx) {",
+            bindings: ["ALLOWLIST_KV", "MAIL_DB", "EMAIL_QUEUE"],
+            drillTarget: "src/index.ts::email::6",
+          },
+          {
+            id: "bind_kv",
+            role: "io",
+            label: "ALLOWLIST_KV",
+            detail: "wrangler.toml · kv_namespaces",
+            layer: 2,
+            filePath: "wrangler.toml",
+            lineStart: null,
+            lineEnd: null,
+            codeSnippet: null,
+            bindings: ["ALLOWLIST_KV"],
+            drillTarget: null,
+          },
+          {
+            id: "bind_db",
+            role: "io",
+            label: "MAIL_DB",
+            detail: "wrangler.toml · d1_databases",
+            layer: 2,
+            filePath: "wrangler.toml",
+            lineStart: null,
+            lineEnd: null,
+            codeSnippet: null,
+            bindings: ["MAIL_DB"],
+            drillTarget: null,
+          },
+        ],
+        edges: [
+          { id: "e1", from: "trig_email", to: "hdl_email", label: "email", kind: "flow" },
+          { id: "e2", from: "hdl_email", to: "bind_kv", label: "uses", kind: "io" },
+          { id: "e3", from: "hdl_email", to: "bind_db", label: "uses", kind: "io" },
+        ],
+        aiFlowDocPath: null,
+      };
+    }
+    return invoke<ElementInternals>("inspect_element_internals", {
+      repoPath,
+      elementName,
+      scopePath: scopePath ?? null,
+    });
+  },
+
+  async inspectElementLogic(
+    repoPath: string,
+    elementName: string,
+    handlerId: string
+  ): Promise<LogicFlowGraph> {
+    if (!isTauriRuntime()) {
+      return {
+        repoRoot: repoPath,
+        elementName,
+        handlerId,
+        handlerName: "email",
+        filePath: "src/index.ts",
+        lineStart: 6,
+        lineEnd: 24,
+        summary: "7 steps · 1 decision · 3 I/O · 2 error paths",
+        bindings: [
+          { name: "ALLOWLIST_KV", kind: "kv", detail: "KV namespace", sourcePath: "wrangler.toml" },
+          { name: "MAIL_DB", kind: "d1", detail: "D1 database", sourcePath: "wrangler.toml" },
+        ],
+        nodes: [
+          {
+            id: "step_0_trigger",
+            role: "trigger",
+            label: "Entry: email",
+            detail: "async email(message, env, ctx)",
+            layer: 0,
+            filePath: "src/index.ts",
+            lineStart: 6,
+            lineEnd: 7,
+            codeSnippet: "   6 | async email(message, env, ctx) {",
+            bindings: [],
+            drillTarget: null,
+          },
+          {
+            id: "step_1_io",
+            role: "io",
+            label: "ALLOWLIST_KV.get()",
+            detail: "const allowed = await env.ALLOWLIST_KV.get(message.from)",
+            layer: 2,
+            filePath: "src/index.ts",
+            lineStart: 8,
+            lineEnd: 8,
+            codeSnippet: "   8 | const allowed = await env.ALLOWLIST_KV.get(message.from);",
+            bindings: ["ALLOWLIST_KV"],
+            drillTarget: null,
+          },
+          {
+            id: "step_2_decision",
+            role: "decision",
+            label: "Missing allowed?",
+            detail: "!allowed",
+            layer: 0,
+            filePath: "src/index.ts",
+            lineStart: 9,
+            lineEnd: 12,
+            codeSnippet: "   9 | if (!allowed) {\n  10 |   message.setReject('Sender not allowed');\n  11 |   return;\n  12 | }",
+            bindings: [],
+            drillTarget: null,
+          },
+          {
+            id: "step_3_error",
+            role: "error",
+            label: "Reject: Sender not allowed",
+            detail: "guard reject / error",
+            layer: 2,
+            filePath: "src/index.ts",
+            lineStart: 10,
+            lineEnd: 11,
+            codeSnippet: "  10 | message.setReject('Sender not allowed');",
+            bindings: [],
+            drillTarget: null,
+          },
+          {
+            id: "step_4_proc",
+            role: "step",
+            label: "Call parseMime()",
+            detail: "const parsed = await parseMime(message.raw)",
+            layer: 1,
+            filePath: "src/index.ts",
+            lineStart: 13,
+            lineEnd: 13,
+            codeSnippet: "  13 | const parsed = await parseMime(message.raw);",
+            bindings: [],
+            drillTarget: "src/index.ts::parseMime::1",
+          },
+          {
+            id: "step_5_io",
+            role: "io",
+            label: "Forward → inbox@example.com",
+            detail: "Email forward",
+            layer: 2,
+            filePath: "src/index.ts",
+            lineStart: 15,
+            lineEnd: 15,
+            codeSnippet: "  15 | await message.forward('inbox@example.com');",
+            bindings: ["email.forward"],
+            drillTarget: null,
+          },
+        ],
+        edges: [
+          { id: "l1", from: "step_0_trigger", to: "step_1_io", label: "binding", kind: "io" },
+          { id: "l2", from: "step_1_io", to: "step_2_decision", label: null, kind: "flow" },
+          { id: "l3", from: "step_2_decision", to: "step_3_error", label: "yes", kind: "error" },
+          { id: "l4", from: "step_2_decision", to: "step_4_proc", label: "no", kind: "branch_false" },
+          { id: "l5", from: "step_4_proc", to: "step_5_io", label: "forward", kind: "io" },
+        ],
+        aiFlowDocPath: null,
+      };
+    }
+    return invoke<LogicFlowGraph>("inspect_element_logic", {
+      repoPath,
+      elementName,
+      handlerId,
+    });
+  },
+
+  async generateElementLogicWithCli(
+    repoPath: string,
+    elementName: string,
+    scopePath: string | null,
+    cliId: string
+  ): Promise<string> {
+    if (!isTauriRuntime()) {
+      return `docs/flows/${elementName.toLowerCase().replace(/[^a-z0-9]+/g, "_")}.md`;
+    }
+    return invoke<string>("generate_element_logic_with_cli", {
+      repoPath,
+      elementName,
+      scopePath,
+      cliId,
+    });
   },
 
   async readDocFile(repoPath: string, docRelPath: string): Promise<string> {

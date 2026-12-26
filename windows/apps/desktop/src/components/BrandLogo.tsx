@@ -6,7 +6,7 @@ interface BrandLogoProps {
   className?: string;
 }
 
-/** Observatory `d` mark: vertical (90° polar) Starlight Gold ring & Blueprint Indigo planet core. */
+/** Observatory `d` mark: two crossed diagonal orbital discs (-35° Gold & +35° Sky) around Indigo core. */
 export const BrandLogo: React.FC<BrandLogoProps> = ({
   size = 28,
   withCard = false,
@@ -47,14 +47,26 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
         />
       )}
 
-      <g transform="rotate(90 50 50)">
+      <g transform="rotate(-35 50 50)">
         <ellipse
           cx={50}
           cy={50}
-          rx={withCard ? 39 : 44}
-          ry={withCard ? 14 : 16}
+          rx={withCard ? 38 : 43}
+          ry={withCard ? 12.5 : 14}
           stroke="#FACC15"
-          strokeWidth={withCard ? 4.2 : 5.0}
+          strokeWidth={withCard ? 3.8 : 4.5}
+        />
+      </g>
+
+      <g transform="rotate(35 50 50)">
+        <ellipse
+          cx={50}
+          cy={50}
+          rx={withCard ? 38 : 43}
+          ry={withCard ? 12.5 : 14}
+          stroke="#38BDF8"
+          strokeOpacity={0.92}
+          strokeWidth={withCard ? 3.8 : 4.5}
         />
       </g>
 
@@ -79,8 +91,10 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
         d
       </text>
 
-      <circle cx={50} cy={withCard ? 11 : 6} r={5.0} fill="#FACC15" fillOpacity={0.28} />
-      <circle cx={50} cy={withCard ? 11 : 6} r={2.8} fill="#FACC15" />
+      <circle cx={withCard ? 80 : 84} cy={withCard ? 29 : 25} r={4.4} fill="#FACC15" fillOpacity={0.28} />
+      <circle cx={withCard ? 80 : 84} cy={withCard ? 29 : 25} r={2.5} fill="#FACC15" />
+      <circle cx={withCard ? 20 : 16} cy={withCard ? 29 : 25} r={4.0} fill="#38BDF8" fillOpacity={0.28} />
+      <circle cx={withCard ? 20 : 16} cy={withCard ? 29 : 25} r={2.3} fill="#38BDF8" />
     </svg>
   );
 };

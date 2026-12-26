@@ -184,6 +184,13 @@ export interface DoctorReport {
   undocumentedHotDirs: string[];
 }
 
+export interface SubprojectEntry {
+  path: string;
+  relPath: string;
+  name: string;
+  kind: string;
+}
+
 export interface WorkspaceEntry {
   path: string;
   name: string;
@@ -193,6 +200,7 @@ export interface WorkspaceEntry {
   worktreeCount: number;
   driftCount: number;
   activeAgentCount: number;
+  subprojects?: SubprojectEntry[];
 }
 
 export interface ProjectAppearanceOverride {
@@ -221,6 +229,7 @@ export interface AppSettings {
   projectAppearances: Record<string, ProjectAppearanceOverride>;
   workspaceGroups: WorkspaceGroup[];
   activeWorkspaceId: string | null;
+  hiddenRepos: string[];
   recentRepos: string[];
   workspaceRoots: string[];
   autoSyncManagedDocs: boolean;
@@ -249,4 +258,73 @@ export interface DebugLogEntry {
   source: "agent" | "watcher" | "mcp" | "system" | string;
   level: "info" | "warn" | "error" | "stdout" | "stderr" | string;
   message: string;
+}
+
+export type LogicNodeRole = "trigger" | "decision" | "step" | "io" | "error" | "output";
+
+export interface LogicFlowNode {
+  id: string;
+  role: LogicNodeRole;
+  label: string;
+  detail: string;
+  layer: number;
+  filePath: string | null;
+  lineStart: number | null;
+  lineEnd: number | null;
+  codeSnippet: string | null;
+  bindings: string[];
+  drillTarget: string | null;
+}
+
+export interface LogicFlowEdge {
+  id: string;
+  from: string;
+  to: string;
+  label: string | null;
+  kind: "flow" | "branch_true" | "branch_false" | "error" | "io" | "call" | string;
+}
+
+export interface RuntimeBinding {
+  name: string;
+  kind: string;
+  detail: string;
+  sourcePath: string | null;
+}
+
+export interface ElementHandlerSummary {
+  id: string;
+  name: string;
+  triggerKind: string;
+  filePath: string;
+  lineStart: number;
+  lineEnd: number;
+  summary: string;
+  bindings: string[];
+}
+
+export interface ElementInternals {
+  repoRoot: string;
+  elementName: string;
+  scopePath: string | null;
+  runtimeKind: string;
+  handlers: ElementHandlerSummary[];
+  bindings: RuntimeBinding[];
+  nodes: LogicFlowNode[];
+  edges: LogicFlowEdge[];
+  aiFlowDocPath: string | null;
+}
+
+export interface LogicFlowGraph {
+  repoRoot: string;
+  elementName: string;
+  handlerId: string;
+  handlerName: string;
+  filePath: string;
+  lineStart: number;
+  lineEnd: number;
+  summary: string;
+  bindings: RuntimeBinding[];
+  nodes: LogicFlowNode[];
+  edges: LogicFlowEdge[];
+  aiFlowDocPath: string | null;
 }

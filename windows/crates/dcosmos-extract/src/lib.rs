@@ -1,7 +1,10 @@
+pub mod logic_flow;
 pub mod other_langs;
 pub mod rust_lang;
 pub mod schema_sql_prisma;
 pub mod ts_js_lang;
+
+pub use logic_flow::{extract_element_internals, extract_handler_logic_flow};
 
 use dcosmos_cache::SymbolCache;
 use dcosmos_core::{

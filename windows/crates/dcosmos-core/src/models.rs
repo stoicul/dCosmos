@@ -459,6 +459,15 @@ pub struct RuntimePortBinding {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SubprojectEntry {
+    pub path: String,
+    pub rel_path: String,
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkspaceEntry {
     pub path: String,
     pub name: String,
@@ -468,6 +477,8 @@ pub struct WorkspaceEntry {
     pub worktree_count: u32,
     pub drift_count: u32,
     pub active_agent_count: u32,
+    #[serde(default)]
+    pub subprojects: Vec<SubprojectEntry>,
 }
 
 fn default_ambient_effect_intensity() -> f64 {
@@ -521,6 +532,8 @@ pub struct AppSettings {
     pub workspace_groups: Vec<WorkspaceGroup>,
     #[serde(default)]
     pub active_workspace_id: Option<String>,
+    #[serde(default)]
+    pub hidden_repos: Vec<String>,
     pub recent_repos: Vec<String>,
     pub workspace_roots: Vec<String>,
     pub auto_sync_managed_docs: bool,
@@ -541,6 +554,7 @@ impl Default for AppSettings {
             project_appearances: BTreeMap::new(),
             workspace_groups: Vec::new(),
             active_workspace_id: None,
+            hidden_repos: Vec::new(),
             recent_repos: Vec::new(),
             workspace_roots: Vec::new(),
             auto_sync_managed_docs: false,
@@ -619,4 +633,96 @@ pub fn slug_id(raw: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LogicNodeRole {
+    Trigger,
+    Decision,
+    Step,
+    Io,
+    Error,
+    Output,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogicFlowNode {
+    pub id: String,
+    pub role: LogicNodeRole,
+    pub label: String,
+    pub detail: String,
+    pub layer: u8,
+    pub file_path: Option<String>,
+    pub line_start: Option<u32>,
+    pub line_end: Option<u32>,
+    pub code_snippet: Option<String>,
+    #[serde(default)]
+    pub bindings: Vec<String>,
+    pub drill_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogicFlowEdge {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub label: Option<String>,
+    pub kind: String, // "flow" | "branch_true" | "branch_false" | "error" | "io" | "call"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeBinding {
+    pub name: String,
+    pub kind: String, // "kv" | "d1" | "r2" | "queue" | "service" | "cron" | "email" | "env" | "http" | "db" | "ipc"
+    pub detail: String,
+    pub source_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElementHandlerSummary {
+    pub id: String,
+    pub name: String,
+    pub trigger_kind: String,
+    pub file_path: String,
+    pub line_start: u32,
+    pub line_end: u32,
+    pub summary: String,
+    #[serde(default)]
+    pub bindings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElementInternals {
+    pub repo_root: String,
+    pub element_name: String,
+    pub scope_path: Option<String>,
+    pub runtime_kind: String,
+    pub handlers: Vec<ElementHandlerSummary>,
+    pub bindings: Vec<RuntimeBinding>,
+    pub nodes: Vec<LogicFlowNode>,
+    pub edges: Vec<LogicFlowEdge>,
+    pub ai_flow_doc_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogicFlowGraph {
+    pub repo_root: String,
+    pub element_name: String,
+    pub handler_id: String,
+    pub handler_name: String,
+    pub file_path: String,
+    pub line_start: u32,
+    pub line_end: u32,
+    pub summary: String,
+    pub bindings: Vec<RuntimeBinding>,
+    pub nodes: Vec<LogicFlowNode>,
+    pub edges: Vec<LogicFlowEdge>,
+    pub ai_flow_doc_path: Option<String>,
 }

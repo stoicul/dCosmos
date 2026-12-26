@@ -54,6 +54,9 @@ export const AddProjectModal: React.FC = () => {
   const removeWorkspaceRoot = useAppStore((s) => s.removeWorkspaceRoot);
 
   const defaultParent = settings.workspaceRoots[0] ?? "D:\\development";
+  const activeGroup = (settings.workspaceGroups ?? []).find(
+    (g) => g.id === settings.activeWorkspaceId
+  );
 
   const [tab, setTab] = useState<AddProjectTab>(initialTab);
   const [openPath, setOpenPath] = useState("");
@@ -156,6 +159,14 @@ export const AddProjectModal: React.FC = () => {
 
         <div className="modal-body">
           {localError && <div className="inline-error">{localError}</div>}
+          {activeGroup && (tab === "open" || tab === "create") && (
+            <div className="modal-ws-banner">
+              <span>
+                Target workspace: <strong>{activeGroup.name}</strong> — this project will be added
+                directly to it.
+              </span>
+            </div>
+          )}
 
           {tab === "open" && (
             <>
@@ -199,7 +210,8 @@ export const AddProjectModal: React.FC = () => {
                   disabled={!openPath.trim() || loading}
                   onClick={() => void handleOpenSubmit()}
                 >
-                  <FolderPlus size={13} /> Add &amp; Open
+                  <FolderPlus size={13} />{" "}
+                  {activeGroup ? `Add to "${activeGroup.name}"` : "Add & Open"}
                 </button>
               </div>
             </>

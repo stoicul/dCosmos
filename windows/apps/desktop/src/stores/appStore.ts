@@ -22,6 +22,23 @@ export type SettingsTab = "appearance" | "projects" | "docs";
 export type WorkspaceViewMode = "code" | "split" | "docs";
 export type WorkspaceSurface = "project" | "system";
 
+export type SystemDrillCrumb =
+  | { kind: "system"; label: string }
+  | {
+      kind: "internals";
+      label: string;
+      repoPath: string;
+      elementName: string;
+      scopePath: string | null;
+    }
+  | {
+      kind: "logic";
+      label: string;
+      repoPath: string;
+      elementName: string;
+      handlerId: string;
+    };
+
 export interface NavHistoryEntry {
   workspaceSurface: WorkspaceSurface;
   repoPath: string | null;
@@ -71,12 +88,14 @@ export function getActiveWorkspaceProjects(
   workspaces: WorkspaceEntry[],
   settings: AppSettings
 ): WorkspaceEntry[] {
+  const hidden = new Set((settings.hiddenRepos ?? []).map(normalizePathKey));
+  const visible = workspaces.filter((ws) => !hidden.has(normalizePathKey(ws.path)));
   const activeId = settings.activeWorkspaceId;
-  if (!activeId) return workspaces;
+  if (!activeId) return visible;
   const group = (settings.workspaceGroups ?? []).find((g) => g.id === activeId);
-  if (!group) return workspaces;
+  if (!group) return visible;
   const allowed = new Set(group.projectPaths.map(normalizePathKey));
-  return workspaces.filter((ws) => allowed.has(normalizePathKey(ws.path)));
+  return visible.filter((ws) => allowed.has(normalizePathKey(ws.path)));
 }
 
 interface AppState {
@@ -100,6 +119,7 @@ interface AppState {
   zenZoom: boolean;
   fullscreenPaneId: string | null;
   workspaceSurface: WorkspaceSurface;
+  systemDrillStack: SystemDrillCrumb[];
   viewMode: WorkspaceViewMode;
   extraPanes: CanvasPane[];
   splitRatio: number;
@@ -123,15 +143,28 @@ interface AppState {
 
   bootstrap: () => Promise<void>;
   rescanWorkspaces: () => Promise<void>;
-  openRepo: (repoPath: string, lens?: DiagramLens, baseRef?: string) => Promise<void>;
+  openRepo: (
+    repoPath: string,
+    lens?: DiagramLens,
+    baseRef?: string,
+    options?: { preserveSurface?: boolean }
+  ) => Promise<void>;
   addExistingProject: (repoPath: string) => Promise<void>;
   removePinnedProject: (repoPath: string) => Promise<void>;
+  restoreHiddenProjects: () => Promise<void>;
   addWorkspaceRoot: (folderPath: string) => Promise<void>;
   removeWorkspaceRoot: (folderPath: string) => Promise<void>;
   createWorkspaceGroup: (name: string, projectPaths?: string[]) => Promise<string>;
+  openMonorepoAsWorkspace: (parentName: string, subprojectPaths: string[]) => Promise<string>;
   deleteWorkspaceGroup: (id: string) => Promise<void>;
   setActiveWorkspaceId: (id: string | null) => Promise<void>;
   toggleProjectInWorkspace: (workspaceId: string, repoPath: string) => Promise<void>;
+  removeProjectFromWorkspace: (workspaceId: string, repoPath: string) => Promise<void>;
+  moveProjectToWorkspace: (
+    fromWorkspaceId: string | null,
+    toWorkspaceId: string,
+    repoPath: string
+  ) => Promise<void>;
   createNewProject: (
     parentDir: string,
     name: string,
@@ -156,6 +189,8 @@ interface AppState {
   toggleZenZoom: () => void;
   setFullscreenPaneId: (paneId: string | null) => void;
   setWorkspaceSurface: (surface: WorkspaceSurface) => void;
+  setSystemDrillStack: (stack: SystemDrillCrumb[]) => void;
+  resetSystemToTop: () => void;
   goBack: () => Promise<void>;
   setViewMode: (mode: WorkspaceViewMode) => void;
   setSplitRatio: (ratio: number) => void;
@@ -207,7 +242,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   inspectorOpen: false,
   zenZoom: false,
   fullscreenPaneId: null,
-  workspaceSurface: "project",
+  workspaceSurface: "system",
+  systemDrillStack: [{ kind: "system", label: "System" }],
   viewMode: "code",
   extraPanes: [],
   splitRatio: 0.5,
@@ -237,6 +273,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       projectAppearances: raw.projectAppearances ?? {},
       workspaceGroups: raw.workspaceGroups ?? [],
       activeWorkspaceId: raw.activeWorkspaceId ?? null,
+      hiddenRepos: raw.hiddenRepos ?? [],
     };
     set({ settings });
     if (settings.backdropEffect) {
@@ -244,13 +281,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     const firstRecent = settings.recentRepos[0];
     if (firstRecent && !get().activeRepo) {
-      // Open the last project immediately in parallel with workspace scanning for instant startup.
-      await Promise.all([get().openRepo(firstRecent), get().rescanWorkspaces()]);
+      // Open the last project in parallel with workspace scanning while starting on System level.
+      await Promise.all([
+        get().openRepo(firstRecent, undefined, undefined, { preserveSurface: true }),
+        get().rescanWorkspaces(),
+      ]);
     } else {
       await get().rescanWorkspaces();
       const first = get().workspaces[0]?.path;
       if (first && !get().activeRepo) {
-        await get().openRepo(first);
+        await get().openRepo(first, undefined, undefined, { preserveSurface: true });
       }
     }
   },
@@ -258,15 +298,20 @@ export const useAppStore = create<AppState>((set, get) => ({
   rescanWorkspaces: async () => {
     const { settings } = get();
     const roots = settings.workspaceRoots.length > 0 ? settings.workspaceRoots : ["D:\\development"];
-    const workspaces = await dcosmosBridge.scanWorkspaces(roots, settings.recentRepos);
+    const groupPaths = (settings.workspaceGroups ?? []).flatMap((g) => g.projectPaths);
+    const pinned = dedupePaths([...settings.recentRepos, ...groupPaths], undefined, 200);
+    const workspaces = await dcosmosBridge.scanWorkspaces(roots, pinned);
     set({ workspaces });
   },
 
-  openRepo: async (repoPath, lens, baseRef) => {
+  openRepo: async (repoPath, lens, baseRef, options) => {
     const trimmed = repoPath.trim();
     if (!trimmed) return;
     const useLens = lens ?? get().lens;
     const useBase = baseRef ?? get().baseRef;
+    const nextSurface: WorkspaceSurface = options?.preserveSurface
+      ? get().workspaceSurface
+      : "project";
     set({ loading: true, error: null });
     try {
       const payload = await dcosmosBridge.openWorkspace(
@@ -293,7 +338,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       const prevState = get();
       const prevChanged =
-        prevState.workspaceSurface !== "project" ||
+        prevState.workspaceSurface !== nextSurface ||
         prevState.activeRepo !== payload.repoRoot ||
         prevState.lens !== useLens;
       const nextHistory =
@@ -308,9 +353,16 @@ export const useAppStore = create<AppState>((set, get) => ({
             ]
           : prevState.navHistory;
 
+      const repoChanged =
+        !prevState.activeRepo ||
+        normalizePathKey(prevState.activeRepo) !== normalizePathKey(payload.repoRoot);
+
       set({
         activeRepo: payload.repoRoot,
-        workspaceSurface: "project",
+        workspaceSurface: nextSurface,
+        ...(!options?.preserveSurface && repoChanged
+          ? { systemDrillStack: [{ kind: "system", label: "System" }] }
+          : {}),
         openTabs: tabs,
         lens: useLens,
         baseRef: useBase,
@@ -338,20 +390,51 @@ export const useAppStore = create<AppState>((set, get) => ({
   addExistingProject: async (repoPath) => {
     const trimmed = repoPath.trim();
     if (!trimmed) return;
+    const key = normalizePathKey(trimmed);
+    const curSettings = get().settings;
+    const nextHidden = (curSettings.hiddenRepos ?? []).filter(
+      (p) => normalizePathKey(p) !== key
+    );
+    const activeId = curSettings.activeWorkspaceId;
+    let nextGroups = curSettings.workspaceGroups ?? [];
+    let addedGroupName: string | null = null;
+    if (activeId) {
+      nextGroups = nextGroups.map((g) => {
+        if (g.id !== activeId) return g;
+        addedGroupName = g.name;
+        const exists = g.projectPaths.some((p) => normalizePathKey(p) === key);
+        return exists ? g : { ...g, projectPaths: [...g.projectPaths, trimmed] };
+      });
+    }
+    if (
+      nextHidden.length !== (curSettings.hiddenRepos ?? []).length ||
+      addedGroupName !== null
+    ) {
+      await get().updateSettings({ hiddenRepos: nextHidden, workspaceGroups: nextGroups });
+    }
     await get().openRepo(trimmed);
     if (!get().error) {
       await get().rescanWorkspaces();
       set({ addProjectOpen: false });
       const name = trimmed.split(/[\\/]/).filter(Boolean).pop() || trimmed;
-      get().showToast(`Added project: ${name}`);
+      get().showToast(
+        addedGroupName ? `Added ${name} to "${addedGroupName}"` : `Added project: ${name}`
+      );
     }
   },
 
   removePinnedProject: async (repoPath) => {
     const key = normalizePathKey(repoPath);
     const nextRecent = get().settings.recentRepos.filter((p) => normalizePathKey(p) !== key);
-    await get().updateSettings({ recentRepos: nextRecent });
-    await get().rescanWorkspaces();
+    const nextHidden = dedupePaths(get().settings.hiddenRepos ?? [], repoPath, 200);
+    await get().updateSettings({ recentRepos: nextRecent, hiddenRepos: nextHidden });
+    const name = repoPath.split(/[\\/]/).filter(Boolean).pop() || repoPath;
+    get().showToast(`Removed ${name} from dCosmos (files untouched)`);
+  },
+
+  restoreHiddenProjects: async () => {
+    await get().updateSettings({ hiddenRepos: [] });
+    get().showToast("Restored removed projects");
   },
 
   addWorkspaceRoot: async (folderPath) => {
@@ -384,6 +467,46 @@ export const useAppStore = create<AppState>((set, get) => ({
     return id;
   },
 
+  openMonorepoAsWorkspace: async (parentName, subprojectPaths) => {
+    const clean = parentName.trim() || "Monorepo";
+    const uniquePaths = dedupePaths(subprojectPaths, undefined, 100);
+    const curSettings = get().settings;
+    const subKeys = new Set(uniquePaths.map(normalizePathKey));
+    const nextHidden = (curSettings.hiddenRepos ?? []).filter(
+      (p) => !subKeys.has(normalizePathKey(p))
+    );
+    const existing = (curSettings.workspaceGroups ?? []).find(
+      (g) => g.name.toLowerCase() === clean.toLowerCase()
+    );
+    let targetId: string;
+    let nextGroups: WorkspaceGroup[];
+    if (existing) {
+      targetId = existing.id;
+      const merged = dedupePaths([...existing.projectPaths, ...uniquePaths], undefined, 100);
+      nextGroups = (curSettings.workspaceGroups ?? []).map((g) =>
+        g.id === existing.id ? { ...g, projectPaths: merged } : g
+      );
+    } else {
+      targetId = `ws-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      nextGroups = [
+        ...(curSettings.workspaceGroups ?? []),
+        { id: targetId, name: clean, projectPaths: uniquePaths },
+      ];
+    }
+    await get().updateSettings({
+      hiddenRepos: nextHidden,
+      workspaceGroups: nextGroups,
+      activeWorkspaceId: targetId,
+    });
+    await get().rescanWorkspaces();
+    get().showToast(
+      `Opened "${clean}" workspace with ${uniquePaths.length} subproject${
+        uniquePaths.length === 1 ? "" : "s"
+      }`
+    );
+    return targetId;
+  },
+
   deleteWorkspaceGroup: async (id) => {
     const nextGroups = (get().settings.workspaceGroups ?? []).filter((g) => g.id !== id);
     const nextActive =
@@ -411,10 +534,57 @@ export const useAppStore = create<AppState>((set, get) => ({
     await get().updateSettings({ workspaceGroups: nextGroups });
   },
 
+  removeProjectFromWorkspace: async (workspaceId, repoPath) => {
+    const targetKey = normalizePathKey(repoPath);
+    const group = (get().settings.workspaceGroups ?? []).find((g) => g.id === workspaceId);
+    const nextGroups = (get().settings.workspaceGroups ?? []).map((g) =>
+      g.id === workspaceId
+        ? { ...g, projectPaths: g.projectPaths.filter((p) => normalizePathKey(p) !== targetKey) }
+        : g
+    );
+    await get().updateSettings({ workspaceGroups: nextGroups });
+    const name = repoPath.split(/[\\/]/).filter(Boolean).pop() || repoPath;
+    get().showToast(
+      `Removed ${name} from "${group?.name ?? "workspace"}" (kept in All Projects)`
+    );
+  },
+
+  moveProjectToWorkspace: async (fromWorkspaceId, toWorkspaceId, repoPath) => {
+    const targetKey = normalizePathKey(repoPath);
+    const targetGroup = (get().settings.workspaceGroups ?? []).find((g) => g.id === toWorkspaceId);
+    const nextGroups = (get().settings.workspaceGroups ?? []).map((g) => {
+      if (g.id === fromWorkspaceId && g.id !== toWorkspaceId) {
+        return {
+          ...g,
+          projectPaths: g.projectPaths.filter((p) => normalizePathKey(p) !== targetKey),
+        };
+      }
+      if (g.id === toWorkspaceId) {
+        const exists = g.projectPaths.some((p) => normalizePathKey(p) === targetKey);
+        return exists ? g : { ...g, projectPaths: [...g.projectPaths, repoPath] };
+      }
+      return g;
+    });
+    await get().updateSettings({ workspaceGroups: nextGroups });
+    const name = repoPath.split(/[\\/]/).filter(Boolean).pop() || repoPath;
+    get().showToast(`Moved ${name} → "${targetGroup?.name ?? "workspace"}"`);
+  },
+
   createNewProject: async (parentDir, name, template, initGit) => {
     set({ loading: true, error: null });
     try {
       const createdPath = await dcosmosBridge.createProject(parentDir, name, template, initGit);
+      const curSettings = get().settings;
+      const activeId = curSettings.activeWorkspaceId;
+      if (activeId) {
+        const key = normalizePathKey(createdPath);
+        const nextGroups = (curSettings.workspaceGroups ?? []).map((g) => {
+          if (g.id !== activeId) return g;
+          const exists = g.projectPaths.some((p) => normalizePathKey(p) === key);
+          return exists ? g : { ...g, projectPaths: [...g.projectPaths, createdPath] };
+        });
+        await get().updateSettings({ workspaceGroups: nextGroups });
+      }
       set({ loading: false, addProjectOpen: false });
       await get().openRepo(createdPath);
       await get().rescanWorkspaces();
@@ -562,6 +732,25 @@ export const useAppStore = create<AppState>((set, get) => ({
         ],
       };
     }),
+  setSystemDrillStack: (systemDrillStack) => set({ systemDrillStack }),
+  resetSystemToTop: () =>
+    set((s) => ({
+      workspaceSurface: "system",
+      systemDrillStack: [{ kind: "system", label: "System" }],
+      zenZoom: false,
+      fullscreenPaneId: null,
+      navHistory:
+        s.workspaceSurface !== "system" || s.systemDrillStack.length > 1
+          ? [
+              ...s.navHistory.slice(-24),
+              {
+                workspaceSurface: s.workspaceSurface,
+                repoPath: s.activeRepo,
+                lens: s.lens,
+              },
+            ]
+          : s.navHistory,
+    })),
   goBack: async () => {
     const history = get().navHistory;
     if (history.length === 0) return;

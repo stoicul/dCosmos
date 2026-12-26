@@ -2,6 +2,22 @@
 
 All notable changes to **dCosmos** will be documented in this file.
 
+## [0.3.0] - 2026-12-27
+
+### Added
+- **Dynamic Multi-Depth System View (Beyond C4):**
+  - In-place breadcrumb drill-down: `System` › `<Element Internals>` › `<Handler Logic Flow>` › `<Helper>`.
+  - Instant pure-Rust static logic & runtime bindings extractor (`dcosmos-extract::logic_flow`) supporting Cloudflare Workers (`wrangler.toml`/`json`/`jsonc` KV, D1, R2, Queues, Cron, Email), HTTP routes, Tauri IPC commands, and `if`/`catch`/`await`/I/O control flow.
+  - 2D topological logic flowchart (with diamond decisions and labeled `yes`/`no`/`on error`/`binding` edges) and 3D layered mode at every depth, plus interactive BFS execution path tracing (`Play`/`Pause`/`Step`) and inline source-code peek.
+  - Optional AI logic enrichment (`Explain Logic`) via local subscription CLIs (`codex`, `claude`, `gemini`, `agy`) saved to `docs/flows/<element>.md`.
+- **System-First Navigation & Context Preservation:**
+  - App starts at the **System** level by default, with **System** placed above **C4** in the left lens rail.
+  - Switching between **System**, **C4**, **Sequence**, **ER**, **State**, and **Flow** preserves the active subject and drill context, while the sidebar's **System Architecture** button always returns to the top-level overview.
+- **Canvas Right-Click Context Menu:**
+  - Unified right-click context menu on both the System/Logic Flow canvas and BlueprintCanvas (inspect internals/logic, open in C4, split/pop-out scoped panes, highlight blast radius, trace execution, reveal in Explorer, copy paths).
+- **Branding Everywhere:**
+  - Updated app icons, Windows system tray icon, and SVG favicon to the Observatory `d` mark.
+
 ## [0.1.0] - 2026-12-25
 
 ### Added
