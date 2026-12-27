@@ -3,9 +3,11 @@ use dcosmos_cache::SymbolCache;
 use dcosmos_core::{
     compute_blueprint_diff, evaluate_rules, load_rules_file, merge_diff_into_graph, DiagramLens,
 };
-use dcosmos_docs::{apply_managed_patches, detect_repo_framework, scan_docs};
-use dcosmos_extract::{build_blueprint_graph, extract_file_content, scan_workspace_incremental};
-use dcosmos_git::{install_git_hook, list_changed_files_since, read_file_at_ref};
+use dcosmos_docs::{apply_managed_patches, detect_repo_framework, scan_docs, write_system_digest};
+use dcosmos_extract::{
+    build_blueprint_graph, extract_element_internals, extract_file_content, scan_workspace_incremental,
+};
+use dcosmos_git::{install_git_hook, list_changed_files_since, read_file_at_ref, resolve_head_oid_fast};
 use dcosmos_layout::layout_graph;
 use dcosmos_mermaid::{emit_mermaid, render_svg};
 use std::collections::BTreeMap;
@@ -48,6 +50,13 @@ enum Commands {
         repo: PathBuf,
         #[arg(long)]
         write: bool,
+        #[arg(long)]
+        since_anchored: bool,
+    },
+    /// Generate the compact dual-audience AI digest at .dcosmos/system-digest.md.
+    Digest {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
     },
     /// Export the current architecture lens as Mermaid or standalone SVG.
     Export {
@@ -164,7 +173,7 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Commands::Sync { repo, write } => {
+        Commands::Sync { repo, write, since_anchored } => {
             let mut cache = SymbolCache::load(&repo);
             let scan = scan_workspace_incremental(&repo, &mut cache);
             let docs = scan_docs(&repo, &scan.facts, None);
@@ -193,8 +202,39 @@ fn main() -> ExitCode {
                     println!("managed: {} ({} block(s))", doc.rel_path, doc.managed_block_count);
                 }
             }
+            if write && since_anchored {
+                let name = repo.file_name().and_then(|n| n.to_str()).unwrap_or("project").to_string();
+                let mut commits = BTreeMap::new();
+                if let Some(oid) = resolve_head_oid_fast(&repo) {
+                    commits.insert(name.clone(), oid);
+                }
+                let internals = extract_element_internals(&repo, &name, None);
+                if let Ok(rel) = write_system_digest(&repo, &commits, &[internals], &scan.facts, &chrono::Utc::now().to_rfc3339()) {
+                    println!("updated digest: {rel}");
+                }
+            }
             println!("sync complete: updated_blocks={total} write={write}");
             ExitCode::SUCCESS
+        }
+        Commands::Digest { repo } => {
+            let mut cache = SymbolCache::load(&repo);
+            let scan = scan_workspace_incremental(&repo, &mut cache);
+            let name = repo.file_name().and_then(|n| n.to_str()).unwrap_or("project").to_string();
+            let mut commits = BTreeMap::new();
+            if let Some(oid) = resolve_head_oid_fast(&repo) {
+                commits.insert(name.clone(), oid);
+            }
+            let internals = extract_element_internals(&repo, &name, None);
+            match write_system_digest(&repo, &commits, &[internals], &scan.facts, &chrono::Utc::now().to_rfc3339()) {
+                Ok(rel) => {
+                    println!("wrote {rel}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("digest error: {e}");
+                    ExitCode::from(1)
+                }
+            }
         }
         Commands::Export {
             repo,

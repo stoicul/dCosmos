@@ -62,6 +62,120 @@ pub fn list_dirty_files(repo_root: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Reads the current Git `HEAD` commit OID in `<0.2 ms` directly from `.git/HEAD`
+/// (supporting linked worktree `.git` files, symbolic refs, detached HEAD, and `packed-refs`).
+/// Falls back to `git rev-parse HEAD` only if direct resolution fails.
+pub fn resolve_head_oid_fast(repo_root: &Path) -> Option<String> {
+    if let Some(oid) = resolve_head_oid_from_fs(repo_root) {
+        return Some(oid);
+    }
+    run_git(repo_root, &["rev-parse", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.len() >= 7)
+}
+
+fn resolve_head_oid_from_fs(repo_root: &Path) -> Option<String> {
+    let dot_git = repo_root.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else if dot_git.is_file() {
+        let content = fs::read_to_string(&dot_git).ok()?;
+        let raw = content.trim().strip_prefix("gitdir:")?.trim();
+        let pb = PathBuf::from(raw);
+        if pb.is_absolute() {
+            pb
+        } else {
+            repo_root.join(pb)
+        }
+    } else {
+        return None;
+    };
+
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let trimmed = head.trim();
+    if let Some(ref_name) = trimmed.strip_prefix("ref:") {
+        let ref_rel = ref_name.trim();
+        let loose_ref = git_dir.join(ref_rel);
+        if let Ok(oid) = fs::read_to_string(&loose_ref) {
+            let s = oid.trim();
+            if s.len() >= 7 && s.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Some(s.to_string());
+            }
+        }
+        // Check commondir for linked worktrees pointing to shared packed-refs / refs
+        let common_dir = fs::read_to_string(git_dir.join("commondir"))
+            .ok()
+            .map(|c| {
+                let p = PathBuf::from(c.trim());
+                if p.is_absolute() {
+                    p
+                } else {
+                    git_dir.join(p)
+                }
+            })
+            .unwrap_or_else(|| git_dir.clone());
+        if let Ok(oid) = fs::read_to_string(common_dir.join(ref_rel)) {
+            let s = oid.trim();
+            if s.len() >= 7 && s.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Some(s.to_string());
+            }
+        }
+        if let Ok(packed) = fs::read_to_string(common_dir.join("packed-refs")) {
+            for line in packed.lines() {
+                if line.starts_with('#') || line.starts_with('^') {
+                    continue;
+                }
+                if let Some((oid, name)) = line.split_once(' ') {
+                    if name.trim() == ref_rel && oid.trim().len() >= 7 {
+                        return Some(oid.trim().to_string());
+                    }
+                }
+            }
+        }
+        return None;
+    }
+
+    if trimmed.len() >= 7 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// Counts commits between `base_ref` and `HEAD` (returns 0 if equal or unresolvable).
+pub fn commits_ahead_count(repo_root: &Path, base_ref: &str) -> u32 {
+    if base_ref.trim().is_empty() {
+        return 0;
+    }
+    let range = format!("{base_ref}..HEAD");
+    run_git(repo_root, &["rev-list", "--count", &range])
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+/// Returns a capped unified diff between `base_ref` and working tree for specific impacted files.
+pub fn diff_between_for_files(
+    repo_root: &Path,
+    base_ref: &str,
+    files: &[String],
+    max_chars: usize,
+) -> String {
+    let mut args = vec!["diff", "--unified=2", base_ref, "--"];
+    for f in files.iter().take(12) {
+        args.push(f.as_str());
+    }
+    let out = run_git(repo_root, &args).unwrap_or_default();
+    if out.len() <= max_chars {
+        out
+    } else {
+        let mut cut: String = out.chars().take(max_chars).collect();
+        cut.push_str("\n... (diff truncated)");
+        cut
+    }
+}
+
 pub fn list_changed_files_since(repo_root: &Path, base_ref: &str) -> Vec<String> {
     let Ok(out) = run_git(repo_root, &["diff", "--name-only", base_ref]) else {
         return list_dirty_files(repo_root);
@@ -177,6 +291,18 @@ mod tests {
 
         let hook = install_git_hook(&dir, "pre-push").unwrap();
         assert!(hook.exists());
+
+        // Verify fast HEAD resolution matches git rev-parse HEAD and detects commits ahead
+        let expected_head = run_git(&dir, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let fast_head = resolve_head_oid_fast(&dir).expect("fast HEAD resolution");
+        assert_eq!(fast_head, expected_head);
+
+        fs::write(dir.join("c.rs"), "pub fn next() {}\n").unwrap();
+        run_git(&dir, &["add", "c.rs"]).unwrap();
+        run_git(&dir, &["commit", "-m", "second"]).unwrap();
+        assert_eq!(commits_ahead_count(&dir, &expected_head), 1);
+        let changed = list_changed_files_since(&dir, &expected_head);
+        assert!(changed.iter().any(|p| p == "c.rs"));
 
         let _ = fs::remove_dir_all(&dir);
     }

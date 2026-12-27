@@ -4,6 +4,8 @@ public struct FencedMermaidBlock {
     public let sync: ParsedSyncDirective?
     public let innerStartByte: Int
     public let innerEndByte: Int
+    public let startLine: Int
+    public let endLine: Int
     public let usesCRLF: Bool
     public let innerContent: String
 }
@@ -15,11 +17,14 @@ public enum DocSurgicalSplicer {
         let data = Data(content.utf8)
         var blocks: [FencedMermaidBlock] = []
         var offset = 0
+        var lineNumber = 0
         var inFence = false
         var innerStart = 0
+        var fenceStartLine = 1
         var innerCRLF = false
 
         while offset < data.count {
+            lineNumber += 1
             let lineStart = offset
             while offset < data.count && data[offset] != 0x0A {
                 offset += 1
@@ -34,6 +39,7 @@ public enum DocSurgicalSplicer {
                 if trimmed.hasPrefix("```") && trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("mermaid") {
                     inFence = true
                     innerStart = lineEnd
+                    fenceStartLine = lineNumber + 1
                     innerCRLF = isCRLF
                 }
             } else if trimmed.hasPrefix("```") {
@@ -43,6 +49,8 @@ public enum DocSurgicalSplicer {
                     sync: sync,
                     innerStartByte: innerStart,
                     innerEndByte: lineStart,
+                    startLine: fenceStartLine,
+                    endLine: max(fenceStartLine, lineNumber - 1),
                     usesCRLF: innerCRLF,
                     innerContent: inner
                 ))

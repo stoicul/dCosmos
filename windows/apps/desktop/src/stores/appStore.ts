@@ -8,9 +8,11 @@ import type {
   DebugLogEntry,
   DiagramLens,
   DocTargetSummary,
+  DocsStorageMode,
   DoctorReport,
   ManagedBlockPatch,
   ProjectAppearanceOverride,
+  UpdateStatus,
   WorkspaceEntry,
   WorkspaceGroup,
 } from "../bridge/types";
@@ -84,6 +86,58 @@ function dedupePaths(paths: string[], prepend?: string, max = 20): string[] {
   return out;
 }
 
+export interface ResolvedDocsStorage {
+  mode: DocsStorageMode;
+  docsRepoPath: string | null;
+  isPinned: boolean;
+  scope: "workspace" | "global";
+  workspaceName: string | null;
+}
+
+export function resolveDocsRepoConfig(
+  settings: AppSettings,
+  workspaces: WorkspaceEntry[],
+  activeRepo: string | null
+): ResolvedDocsStorage {
+  const activeGroup = (settings.workspaceGroups ?? []).find(
+    (g) => g.id === settings.activeWorkspaceId
+  );
+  if (activeGroup) {
+    const mode: DocsStorageMode =
+      activeGroup.docsStorageMode ?? settings.docsStorageMode ?? "existingRepo";
+    const pinnedPath =
+      activeGroup.docsRepoPath?.trim() ||
+      (mode === "separateRepo" ? settings.docsRepoPath?.trim() : null) ||
+      null;
+    if (pinnedPath) {
+      return {
+        mode,
+        docsRepoPath: pinnedPath,
+        isPinned: true,
+        scope: "workspace",
+        workspaceName: activeGroup.name,
+      };
+    }
+    return {
+      mode,
+      docsRepoPath: activeRepo ?? activeGroup.projectPaths[0] ?? workspaces[0]?.path ?? null,
+      isPinned: false,
+      scope: "workspace",
+      workspaceName: activeGroup.name,
+    };
+  }
+
+  const mode: DocsStorageMode = settings.docsStorageMode ?? "existingRepo";
+  const pinnedPath = settings.docsRepoPath?.trim() || null;
+  return {
+    mode,
+    docsRepoPath: pinnedPath ?? activeRepo ?? workspaces[0]?.path ?? null,
+    isPinned: Boolean(pinnedPath),
+    scope: "global",
+    workspaceName: null,
+  };
+}
+
 export function getActiveWorkspaceProjects(
   workspaces: WorkspaceEntry[],
   settings: AppSettings
@@ -140,8 +194,14 @@ interface AppState {
   toast: string | null;
   debugConsoleOpen: boolean;
   debugLogs: DebugLogEntry[];
+  appVersion: string;
+  updateStatus: UpdateStatus;
 
   bootstrap: () => Promise<void>;
+  hydrateAppVersion: () => Promise<void>;
+  setUpdateStatus: (status: UpdateStatus) => void;
+  checkForUpdates: (manual?: boolean) => Promise<void>;
+  installAvailableUpdate: () => Promise<void>;
   rescanWorkspaces: () => Promise<void>;
   openRepo: (
     repoPath: string,
@@ -179,6 +239,15 @@ interface AppState {
   syncDoc: (relPath: string) => Promise<void>;
   pinNodePosition: (nodeId: string, x: number, y: number) => Promise<void>;
   updateSettings: (partial: Partial<AppSettings>) => Promise<void>;
+  setDocsStorageConfig: (partial: {
+    docsStorageMode?: DocsStorageMode;
+    docsRepoPath?: string | null;
+  }) => Promise<void>;
+  createSeparateDocsRepo: (
+    parentDir: string,
+    name: string,
+    template: "markdown-docs" | "astro-starlight"
+  ) => Promise<string | null>;
   applyAmbientMode: (mode: AmbientEffect) => Promise<void>;
   setProjectAppearance: (
     projectPath: string,
@@ -264,6 +333,72 @@ export const useAppStore = create<AppState>((set, get) => ({
   toast: null,
   debugConsoleOpen: false,
   debugLogs: [],
+  appVersion: "0.1.0",
+  updateStatus: { state: "idle" },
+
+  hydrateAppVersion: async () => {
+    try {
+      const version = await dcosmosBridge.updaterAppVersion();
+      if (version) set({ appVersion: version });
+    } catch {
+      // keep default version
+    }
+  },
+  setUpdateStatus: (updateStatus) => set({ updateStatus }),
+  checkForUpdates: async (manual = false) => {
+    const current = get().updateStatus;
+    if (current.state === "downloading" || current.state === "installing") return;
+    const priorRelease =
+      current.state === "available" || current.state === "failed"
+        ? current.release
+        : null;
+    if (manual) {
+      set({ updateStatus: { state: "checking" } });
+    }
+    try {
+      const release = await dcosmosBridge.updaterCheck(manual);
+      if (release) {
+        set({ updateStatus: { state: "available", release } });
+        if (manual) {
+          get().showToast(`Update v${release.version} available`);
+        }
+      } else {
+        set({ updateStatus: { state: "upToDate", checkedAt: Date.now() } });
+        if (manual) {
+          get().showToast(`dCosmos is up to date (v${get().appVersion})`);
+        }
+      }
+    } catch (err) {
+      const message = String(err);
+      if (manual || priorRelease === null) {
+        set({
+          updateStatus: { state: "failed", message, release: priorRelease },
+        });
+        if (manual) {
+          get().showToast(`Update check failed: ${message}`);
+        }
+      }
+    }
+  },
+  installAvailableUpdate: async () => {
+    const current = get().updateStatus;
+    const release =
+      current.state === "available" || current.state === "failed"
+        ? current.release
+        : null;
+    if (!release) return;
+    set({ updateStatus: { state: "downloading", release } });
+    try {
+      await dcosmosBridge.updaterInstallAndRestart(release);
+      set({ updateStatus: { state: "installing", release } });
+    } catch (err) {
+      const message = String(err);
+      set({
+        updateStatus: { state: "failed", message, release },
+      });
+      get().showToast(`Auto-update failed: ${message}`);
+    }
+  },
 
   bootstrap: async () => {
     const raw = await dcosmosBridge.loadSettings();
@@ -328,7 +463,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         : [...currentTabs, payload.repoRoot];
 
       const prevRecent = get().settings.recentRepos;
-      const nextRecent = dedupePaths(prevRecent, payload.repoRoot, 20);
+      const nextRecent = options?.preserveSurface
+        ? prevRecent
+        : dedupePaths(prevRecent, payload.repoRoot, 20);
       const recentChanged =
         nextRecent.length !== prevRecent.length ||
         nextRecent.some((p, i) => p !== prevRecent[i]);
@@ -668,6 +805,58 @@ export const useAppStore = create<AppState>((set, get) => ({
     await dcosmosBridge.saveSettings(merged);
     if (partial.backdropEffect !== undefined) {
       await dcosmosBridge.applyBackdropEffect(partial.backdropEffect);
+    }
+  },
+
+  setDocsStorageConfig: async (partial) => {
+    const cur = get().settings;
+    const activeId = cur.activeWorkspaceId;
+    if (activeId && (cur.workspaceGroups ?? []).some((g) => g.id === activeId)) {
+      const nextGroups = (cur.workspaceGroups ?? []).map((g) => {
+        if (g.id !== activeId) return g;
+        return {
+          ...g,
+          ...(partial.docsStorageMode !== undefined
+            ? { docsStorageMode: partial.docsStorageMode }
+            : {}),
+          ...(partial.docsRepoPath !== undefined ? { docsRepoPath: partial.docsRepoPath } : {}),
+        };
+      });
+      await get().updateSettings({ workspaceGroups: nextGroups });
+    } else {
+      await get().updateSettings({
+        ...(partial.docsStorageMode !== undefined
+          ? { docsStorageMode: partial.docsStorageMode }
+          : {}),
+        ...(partial.docsRepoPath !== undefined ? { docsRepoPath: partial.docsRepoPath } : {}),
+      });
+    }
+  },
+
+  createSeparateDocsRepo: async (parentDir, name, template) => {
+    const cleanParent = parentDir.trim();
+    const cleanName = name.trim();
+    if (!cleanParent || !cleanName) return null;
+    try {
+      const createdPath = await dcosmosBridge.createProject(
+        cleanParent,
+        cleanName,
+        template,
+        true
+      );
+      await dcosmosBridge.createSystemMap(createdPath);
+      const nextRoots = dedupePaths(get().settings.workspaceRoots, cleanParent, 20);
+      await get().updateSettings({ workspaceRoots: nextRoots });
+      await get().setDocsStorageConfig({
+        docsStorageMode: "separateRepo",
+        docsRepoPath: createdPath,
+      });
+      await get().rescanWorkspaces();
+      get().showToast(`Created dedicated docs project: ${cleanName}`);
+      return createdPath;
+    } catch (err) {
+      get().showToast(`Failed to create docs project: ${String(err)}`);
+      return null;
     }
   },
 

@@ -669,7 +669,7 @@ dependencies = [
 
 [[package]]
 name = "dcosmos-cache"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "dcosmos-core",
@@ -679,8 +679,9 @@ dependencies = [
 
 [[package]]
 name = "dcosmos-cli"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
+ "chrono",
  "clap",
  "dcosmos-cache",
  "dcosmos-core",
@@ -695,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "dcosmos-core"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "globset",
  "serde",
@@ -706,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "dcosmos-desktop"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "dcosmos-cache",
@@ -727,7 +728,7 @@ dependencies = [
 
 [[package]]
 name = "dcosmos-docs"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "dcosmos-core",
  "dcosmos-mermaid",
@@ -736,7 +737,7 @@ dependencies = [
 
 [[package]]
 name = "dcosmos-extract"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "dcosmos-cache",
@@ -746,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "dcosmos-git"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "dcosmos-core",
  "serde",
@@ -755,20 +756,21 @@ dependencies = [
 
 [[package]]
 name = "dcosmos-layout"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "dcosmos-core",
 ]
 
 [[package]]
 name = "dcosmos-mcp"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "dcosmos-cache",
  "dcosmos-core",
  "dcosmos-docs",
  "dcosmos-extract",
+ "dcosmos-git",
  "dcosmos-layout",
  "dcosmos-mermaid",
  "serde",
@@ -777,7 +779,7 @@ dependencies = [
 
 [[package]]
 name = "dcosmos-mermaid"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "dcosmos-core",
  "dcosmos-layout",
@@ -785,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "dcosmos-watcher"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "dcosmos-core",
  "notify",

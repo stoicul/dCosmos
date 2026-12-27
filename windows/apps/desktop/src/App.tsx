@@ -1,5 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import {
+  AlertTriangle,
+  ArrowDownCircle,
   ArrowLeft,
   Columns2,
   Command,
@@ -112,11 +114,47 @@ export const App: React.FC = () => {
   const setCiHooksOpen = useAppStore((s) => s.setCiHooksOpen);
   const openAddProjectModal = useAppStore((s) => s.openAddProjectModal);
   const refreshActiveRepo = useAppStore((s) => s.refreshActiveRepo);
+  const updateStatus = useAppStore((s) => s.updateStatus);
+  const setUpdateStatus = useAppStore((s) => s.setUpdateStatus);
+  const hydrateAppVersion = useAppStore((s) => s.hydrateAppVersion);
+  const checkForUpdates = useAppStore((s) => s.checkForUpdates);
+  const installAvailableUpdate = useAppStore((s) => s.installAvailableUpdate);
 
   useEffect(() => {
+    void hydrateAppVersion();
     void bootstrap();
     let unlistenDelta: (() => void) | undefined;
     let unlistenLog: (() => void) | undefined;
+    let unlistenUpdater: (() => void) | undefined;
+
+    const initialUpdateTimer = window.setTimeout(() => {
+      void checkForUpdates(false);
+    }, 2000);
+    const intervalUpdateTimer = window.setInterval(() => {
+      void checkForUpdates(false);
+    }, 600_000);
+
+    void dcosmosBridge
+      .onUpdaterProgress((payload) => {
+        const cur = useAppStore.getState().updateStatus;
+        const rel =
+          cur.state === "available" ||
+          cur.state === "downloading" ||
+          cur.state === "installing" ||
+          cur.state === "failed"
+            ? cur.release
+            : null;
+        if (!rel) return;
+        if (payload.stage === "installing") {
+          setUpdateStatus({ state: "installing", release: rel });
+        } else if (payload.stage === "downloading") {
+          setUpdateStatus({ state: "downloading", release: rel });
+        }
+      })
+      .then((fn) => {
+        unlistenUpdater = fn;
+      });
+
     void dcosmosBridge
       .onWorkspaceDelta((payload) => {
         const st = useAppStore.getState();
@@ -144,10 +182,13 @@ export const App: React.FC = () => {
         unlistenLog = fn;
       });
     return () => {
+      window.clearTimeout(initialUpdateTimer);
+      window.clearInterval(intervalUpdateTimer);
+      unlistenUpdater?.();
       unlistenDelta?.();
       unlistenLog?.();
     };
-  }, [bootstrap]);
+  }, [bootstrap, checkForUpdates, hydrateAppVersion, setUpdateStatus]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -309,6 +350,44 @@ export const App: React.FC = () => {
         </div>
 
         <div className="topbar-actions">
+          {updateStatus.state === "available" && (
+            <button
+              className="update-pill available"
+              onClick={() => void installAvailableUpdate()}
+              title={`Click to auto-update to dCosmos v${updateStatus.release.version} and restart\n${updateStatus.release.releaseNotes || ""}`}
+            >
+              <ArrowDownCircle size={13} />
+              <span>Update v{updateStatus.release.version}</span>
+            </button>
+          )}
+          {updateStatus.state === "downloading" && (
+            <div
+              className="update-pill busy"
+              title={`Downloading dCosmos v${updateStatus.release.version}...`}
+            >
+              <RefreshCw size={12} className="spin" />
+              <span>Updating v{updateStatus.release.version}...</span>
+            </div>
+          )}
+          {updateStatus.state === "installing" && (
+            <div
+              className="update-pill installing"
+              title={`Restarting into dCosmos v${updateStatus.release.version}...`}
+            >
+              <RefreshCw size={12} className="spin" />
+              <span>Restarting v{updateStatus.release.version}...</span>
+            </div>
+          )}
+          {updateStatus.state === "failed" && updateStatus.release && (
+            <button
+              className="update-pill failed"
+              onClick={() => void installAvailableUpdate()}
+              title={`Auto-update failed: ${updateStatus.message}\nClick to retry v${updateStatus.release.version}`}
+            >
+              <AlertTriangle size={12} />
+              <span>Retry v{updateStatus.release.version}</span>
+            </button>
+          )}
           <button
             className="primary-sm"
             title="Add or Create Project (Ctrl+N)"

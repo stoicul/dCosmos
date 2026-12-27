@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   Columns2,
   Copy,
   ExternalLink,
@@ -10,12 +11,28 @@ import {
   Minimize2,
   Network,
   RotateCcw,
+  Scan,
   X,
 } from "lucide-react";
 import { dcosmosBridge } from "../../bridge/dcosmosBridge";
-import type { BlueprintGraph, BlueprintNode, DiagramLens, DiffState } from "../../bridge/types";
+import type { BlueprintGraph, BlueprintNode, DiagramLens, DiffState, NodeKind } from "../../bridge/types";
 import { CanvasContextMenu, type ContextMenuItem } from "../../components/CanvasContextMenu";
 import { orbitLensForZoom, useAppStore } from "../../stores/appStore";
+import { resolveTheme } from "../settings/themes";
+import {
+  type Camera2D,
+  computeFitCamera,
+  dampValue,
+  drawArrowHead,
+  drawBlueprintGrid,
+  drawGlassCard,
+  drawPillLabel,
+  drawPolylineComet,
+  drawPortPin,
+  hexAlpha,
+  traceRoundedPolyline,
+  zoomCameraAtPoint,
+} from "./graphGraphics";
 
 export interface BlastRadiusResult {
   active: boolean;
@@ -140,6 +157,31 @@ function diffStrokeColor(state: DiffState, activeAgent: boolean, violates: boole
   }
 }
 
+function nodeKindShortLabel(kind: NodeKind): string {
+  switch (kind) {
+    case "actor":
+      return "ACTOR";
+    case "externalSystem":
+      return "EXT";
+    case "container":
+      return "CONTAINER";
+    case "crateOrPackage":
+      return "CRATE";
+    case "module":
+      return "MODULE";
+    case "routeOrEndpoint":
+      return "ROUTE";
+    case "ipcCommand":
+      return "IPC";
+    case "dbTable":
+      return "TABLE";
+    case "stateNode":
+      return "STATE";
+    case "queueOrTopic":
+      return "QUEUE";
+  }
+}
+
 export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({ pane }) => {
   const storeGraph = useAppStore((s) => s.graph);
   const storeSelectedNodeId = useAppStore((s) => s.selectedNodeId);
@@ -172,11 +214,21 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [camera, setCamera] = useState({ x: 32, y: 24, zoom: 1 });
+  const [hudZoom, setHudZoom] = useState(100);
+  const [liveFlow, setLiveFlow] = useState(true);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0, dpr: 1 });
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; nodeId: string | null } | null>(
     null
   );
+
+  // Spring-damped camera refs + hover blend map for smooth 60fps interaction and 0% idle CPU.
+  const cameraRef = useRef<Camera2D>({ x: 32, y: 24, zoom: 1 });
+  const targetCameraRef = useRef<Camera2D>({ x: 32, y: 24, zoom: 1 });
+  const hoverBlendRef = useRef<Map<string, number>>(new Map());
+  const hoveredNodeIdRef = useRef<string | null>(null);
+  const scheduleDrawRef = useRef<() => void>(() => {});
+
   const dragRef = useRef<{
     mode: "pan" | "node";
     nodeId?: string;
@@ -185,6 +237,37 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
     origX: number;
     origY: number;
   } | null>(null);
+
+  const syncTargetCamera = useCallback((next: Camera2D, immediate = false) => {
+    targetCameraRef.current = next;
+    if (immediate) {
+      cameraRef.current = next;
+    }
+    const pct = Math.round(next.zoom * 100);
+    setHudZoom((prev) => (prev === pct ? prev : pct));
+    scheduleDrawRef.current();
+  }, []);
+
+  const fitGraphToView = useCallback(() => {
+    if (!graph || graph.nodes.length === 0) {
+      syncTargetCamera({ x: 32, y: 24, zoom: 1 });
+      return;
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const n of graph.nodes) {
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + n.width);
+      maxY = Math.max(maxY, n.y + n.height);
+    }
+    const rect = containerRef.current?.getBoundingClientRect();
+    const w = Math.max(320, rect?.width ?? viewport.width ?? 900);
+    const h = Math.max(240, rect?.height ?? viewport.height ?? 600);
+    syncTargetCamera(computeFitCamera({ minX, minY, maxX, maxY }, w, h, 54));
+  }, [graph, syncTargetCamera, viewport.height, viewport.width]);
 
   const hitTestNode = useCallback(
     (worldX: number, worldY: number): BlueprintNode | null => {
@@ -227,13 +310,64 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
     };
   }, [isFullscreen]);
 
-  // Dirty-flag HiDPI 2D Canvas render: 0% CPU when stationary!
+  // Smart HiDPI 2D Canvas renderer: 60fps during motion/pulses, 0% CPU when completely idle.
   useEffect(() => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
     if (!canvas || !container) return;
 
-    const raf = window.requestAnimationFrame(() => {
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const theme = resolveTheme(themeId);
+    const isLight = Boolean(theme.isLight);
+    const accent = accentOverride || theme.accentPrimary;
+
+    let rafId = 0;
+    let lastMs = 0;
+    const startMs = performance.now();
+
+    const drawFrame = (nowMs: number) => {
+      rafId = 0;
+      if (document.hidden) return;
+
+      const dt = lastMs > 0 ? Math.min(0.05, (nowMs - lastMs) / 1000) : 0.016;
+      lastMs = nowMs;
+      const t = (nowMs - startMs) / 1000;
+
+      // Smoothly damp camera toward targetCameraRef
+      const cam = cameraRef.current;
+      const tgt = targetCameraRef.current;
+      const dxCam = Math.abs(tgt.x - cam.x);
+      const dyCam = Math.abs(tgt.y - cam.y);
+      const dzCam = Math.abs(tgt.zoom - cam.zoom);
+      const cameraMoving = dxCam > 0.15 || dyCam > 0.15 || dzCam > 0.001;
+      if (cameraMoving && !reducedMotion) {
+        cam.x = dampValue(cam.x, tgt.x, 15, dt);
+        cam.y = dampValue(cam.y, tgt.y, 15, dt);
+        cam.zoom = dampValue(cam.zoom, tgt.zoom, 15, dt);
+      } else {
+        cam.x = tgt.x;
+        cam.y = tgt.y;
+        cam.zoom = tgt.zoom;
+      }
+
+      // Smoothly damp per-node hover intensities
+      let hoverAnimating = false;
+      const curHovered = hoveredNodeIdRef.current;
+      if (graph) {
+        for (const n of graph.nodes) {
+          const targetVal = n.id === curHovered ? 1 : 0;
+          const prevVal = hoverBlendRef.current.get(n.id) ?? 0;
+          if (Math.abs(targetVal - prevVal) > 0.01 && !reducedMotion) {
+            hoverBlendRef.current.set(n.id, dampValue(prevVal, targetVal, 16, dt));
+            hoverAnimating = true;
+          } else {
+            hoverBlendRef.current.set(n.id, targetVal);
+          }
+        }
+      }
+
       const rect = container.getBoundingClientRect();
       const cssW = Math.max(1, rect.width);
       const cssH = Math.max(1, rect.height);
@@ -247,35 +381,46 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
 
-      const scaleX = targetW / cssW;
-      const scaleY = targetH / cssH;
-      ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
-      const isLight = themeId === "starlight-daylight" || themeId === "classic-paper";
-      const accent = accentOverride || (isLight ? "#4f46e5" : "#818cf8");
+      ctx.setTransform(targetW / cssW, 0, 0, targetH / cssH, 0, 0);
       ctx.clearRect(0, 0, cssW, cssH);
 
-      // Subtle dot grid
+      // Two-tier Unreal drafting grid + radial observatory spotlight
+      drawBlueprintGrid(ctx, cssW, cssH, cam, isLight, accent);
+
+      if (!graph) {
+        if (cameraMoving) rafId = window.requestAnimationFrame(drawFrame);
+        return;
+      }
+
       ctx.save();
-      const gridStep = 28 * camera.zoom;
-      if (gridStep >= 10) {
-        ctx.fillStyle = isLight ? "rgba(15,23,42,0.09)" : "rgba(148,163,184,0.12)";
-        const ox = ((camera.x % gridStep) + gridStep) % gridStep;
-        const oy = ((camera.y % gridStep) + gridStep) % gridStep;
-        for (let gx = ox; gx < cssW; gx += gridStep) {
-          for (let gy = oy; gy < cssH; gy += gridStep) {
-            ctx.fillRect(gx, gy, 1.5, 1.5);
+      ctx.translate(cam.x, cam.y);
+      ctx.scale(cam.zoom, cam.zoom);
+
+      const blast = computeBlastRadius(graph, selectedNodeId, blastMode);
+      const focusAnchorId = !blast.active ? curHovered ?? selectedNodeId : null;
+      const neighborNodeIds = new Set<string>();
+      const neighborEdgeIds = new Set<string>();
+      if (focusAnchorId) {
+        neighborNodeIds.add(focusAnchorId);
+        for (const edge of graph.edges) {
+          if (edge.sourceId === focusAnchorId || edge.targetId === focusAnchorId) {
+            neighborEdgeIds.add(edge.id);
+            neighborNodeIds.add(edge.sourceId);
+            neighborNodeIds.add(edge.targetId);
           }
         }
       }
-      ctx.restore();
 
-      if (!graph) return;
-
-      ctx.save();
-      ctx.translate(camera.x, camera.y);
-      ctx.scale(camera.zoom, camera.zoom);
-
-      const blast = computeBlastRadius(graph, selectedNodeId, blastMode);
+      const hasActiveAgents = graph.nodes.some((n) => n.activeAgentIds.length > 0);
+      const isDynamicLens = graph.lens === "dataflow" || graph.lens === "runtime";
+      const shouldPulse =
+        liveFlow &&
+        !reducedMotion &&
+        (blast.active ||
+          hasActiveAgents ||
+          isDynamicLens ||
+          Boolean(curHovered) ||
+          Boolean(selectedNodeId));
 
       // Sequence lens lifelines
       if (graph.lens === "sequence") {
@@ -298,83 +443,154 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
           const y = 148 + idx * 54;
           const x1 = from.x + from.width * 0.5;
           const x2 = to.x + to.width * 0.5;
-          ctx.strokeStyle = diffStrokeColor(step.diffState, false, false, accent);
+          const stroke = diffStrokeColor(step.diffState, false, false, accent);
+
+          ctx.save();
+          ctx.strokeStyle = hexAlpha(stroke, 0.25);
+          ctx.lineWidth = 6;
+          ctx.beginPath();
+          ctx.moveTo(x1, y);
+          ctx.lineTo(x2, y);
+          ctx.stroke();
+
+          ctx.strokeStyle = stroke;
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.moveTo(x1, y);
           ctx.lineTo(x2, y);
           ctx.stroke();
 
-          ctx.fillStyle = isLight ? "#0f172a" : "#e2e8f0";
-          ctx.font = "11px 'JetBrains Mono', monospace";
-          ctx.textAlign = "center";
-          ctx.fillText(`${step.index}. ${step.message}`, (x1 + x2) * 0.5, y - 6);
+          const angle = x2 >= x1 ? 0 : Math.PI;
+          drawArrowHead(ctx, x2, y, angle, stroke, 7);
+          drawPortPin(ctx, x1, y, 3.2, stroke, true, false, isLight);
+          drawPortPin(ctx, x2, y, 3.2, stroke, true, false, isLight);
+          drawPillLabel(ctx, `${step.index}. ${step.message}`, (x1 + x2) * 0.5, y - 12, stroke, isLight);
+          ctx.restore();
         });
       } else {
-        // Edges
-        for (const edge of graph.edges) {
-          if (edge.points.length < 2) continue;
+        // Blueprint Edges with dual-pass bloom, rounded routing, port pins & curve-locked comets
+        const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
+        graph.edges.forEach((edge, idx) => {
+          if (edge.points.length < 2) return;
+          const srcNode = nodeMap.get(edge.sourceId);
+          const dstNode = nodeMap.get(edge.targetId);
           const isBlastImpacted = blast.active && blast.impactedEdgeIds.has(edge.id);
-          const color = isBlastImpacted
+          const isNeighborEdge = Boolean(focusAnchorId && neighborEdgeIds.has(edge.id));
+          const isAgentEdge = Boolean(
+            (srcNode && srcNode.activeAgentIds.length > 0) ||
+              (dstNode && dstNode.activeAgentIds.length > 0)
+          );
+          const baseColor = isBlastImpacted
             ? "#fb923c"
+            : isAgentEdge
+            ? "#facc15"
             : diffStrokeColor(
                 edge.diffState,
                 false,
                 Boolean(edge.violatesRuleId),
-                isLight ? "#64748b" : "#475569"
+                isNeighborEdge ? accent : isLight ? "#64748b" : "#5b6b88"
               );
+
+          const isHighlighted =
+            isBlastImpacted ||
+            isNeighborEdge ||
+            isAgentEdge ||
+            Boolean(edge.violatesRuleId) ||
+            edge.diffState !== "unchanged";
+
           ctx.save();
           if (blast.active && !isBlastImpacted) {
-            ctx.globalAlpha = 0.16;
+            ctx.globalAlpha = 0.14;
+          } else if (focusAnchorId && !isNeighborEdge) {
+            ctx.globalAlpha = curHovered ? 0.28 : 0.62;
           }
-          ctx.strokeStyle = color;
-          ctx.lineWidth = isBlastImpacted
-            ? 2.6
-            : edge.violatesRuleId || edge.diffState !== "unchanged"
-            ? 2.2
-            : 1.6;
+
+          // Outer conduit bloom pass
+          if (isHighlighted) {
+            traceRoundedPolyline(ctx, edge.points, 14);
+            ctx.strokeStyle = hexAlpha(baseColor, isBlastImpacted || isNeighborEdge ? 0.28 : 0.18);
+            ctx.lineWidth = isBlastImpacted || isNeighborEdge ? 6.5 : 5;
+            ctx.stroke();
+          }
+
+          // Core wire filament
+          traceRoundedPolyline(ctx, edge.points, 14);
+          ctx.strokeStyle = baseColor;
+          ctx.lineWidth = isBlastImpacted || isNeighborEdge ? 2.4 : isHighlighted ? 2.0 : 1.5;
           if (edge.diffState === "removed") {
             ctx.setLineDash([6, 4]);
-          }
-          ctx.beginPath();
-          ctx.moveTo(edge.points[0][0], edge.points[0][1]);
-          for (let i = 1; i < edge.points.length; i++) {
-            ctx.lineTo(edge.points[i][0], edge.points[i][1]);
           }
           ctx.stroke();
           ctx.setLineDash([]);
 
-          // Arrowhead
+          // Port sockets & arrowhead
+          const first = edge.points[0];
           const last = edge.points[edge.points.length - 1];
           const prev = edge.points[edge.points.length - 2];
           const angle = Math.atan2(last[1] - prev[1], last[0] - prev[0]);
-          ctx.fillStyle = color;
-          ctx.beginPath();
-          ctx.moveTo(last[0], last[1]);
-          ctx.lineTo(last[0] - 8 * Math.cos(angle - 0.45), last[1] - 8 * Math.sin(angle - 0.45));
-          ctx.lineTo(last[0] - 8 * Math.cos(angle + 0.45), last[1] - 8 * Math.sin(angle + 0.45));
-          ctx.closePath();
-          ctx.fill();
 
-          if (edge.label && camera.zoom >= 0.55) {
-            const mx = (prev[0] + last[0]) * 0.5;
-            const my = (prev[1] + last[1]) * 0.5 - 5;
-            ctx.fillStyle = isLight ? "#475569" : "#94a3b8";
-            ctx.font = "10px 'JetBrains Mono', monospace";
-            ctx.textAlign = "center";
-            ctx.fillText(edge.violatesRuleId ? `! ${edge.violatesRuleId}` : edge.label, mx, my);
+          drawPortPin(
+            ctx,
+            first[0],
+            first[1],
+            3.1,
+            baseColor,
+            true,
+            isBlastImpacted || isNeighborEdge,
+            isLight
+          );
+          drawArrowHead(ctx, last[0], last[1], angle, baseColor, isHighlighted ? 8.5 : 7.5);
+
+          // Curve-locked comet pulse for active conduits
+          const edgeShouldPulse =
+            shouldPulse &&
+            (isBlastImpacted ||
+              isAgentEdge ||
+              (focusAnchorId && isNeighborEdge) ||
+              (isDynamicLens && !focusAnchorId));
+          if (edgeShouldPulse) {
+            const speed = isBlastImpacted ? 0.72 : isAgentEdge ? 0.62 : 0.45;
+            const phase = (t * speed + idx * 0.17) % 1;
+            drawPolylineComet(
+              ctx,
+              edge.points,
+              phase,
+              isBlastImpacted ? "#fb923c" : isAgentEdge ? "#fde047" : accent,
+              isBlastImpacted || isNeighborEdge ? 3.3 : 2.6
+            );
+          }
+
+          if (edge.label && cam.zoom >= 0.52) {
+            const midPt = edge.points[Math.floor(edge.points.length / 2)];
+            const prevMid = edge.points[Math.max(0, Math.floor(edge.points.length / 2) - 1)];
+            const mx = (prevMid[0] + midPt[0]) * 0.5;
+            const my = (prevMid[1] + midPt[1]) * 0.5;
+            drawPillLabel(
+              ctx,
+              edge.violatesRuleId ? `! ${edge.violatesRuleId}` : edge.label,
+              mx,
+              my,
+              baseColor,
+              isLight
+            );
           }
           ctx.restore();
-        }
+        });
       }
 
-      // Nodes
+      // Smoked-Glass Unreal Blueprint Nodes
       for (const n of graph.nodes) {
         const hasAgent = n.activeAgentIds.length > 0;
         const selected = n.id === selectedNodeId;
+        const hoverAmt = hoverBlendRef.current.get(n.id) ?? 0;
         const isSeed = blast.active && blast.seedIds.has(n.id);
         const isUp = blast.active && blast.upstreamIds.has(n.id);
         const isDown = blast.active && blast.downstreamIds.has(n.id);
+        const isNeighbor = Boolean(focusAnchorId && neighborNodeIds.has(n.id));
+        const dimmed =
+          (blast.active && !isSeed && !isUp && !isDown) ||
+          (Boolean(focusAnchorId) && !isNeighbor && curHovered !== null);
+
         const stroke = isSeed
           ? "#f43f5e"
           : isUp
@@ -385,62 +601,60 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
               n.diffState,
               hasAgent,
               false,
-              selected ? accent : isLight ? "rgba(79,70,229,0.45)" : "rgba(129,140,248,0.45)"
+              selected || hoverAmt > 0.25 ? accent : isLight ? "#4f46e5" : "#818cf8"
             );
 
+        const pulseStrength =
+          isSeed || hasAgent
+            ? 0.45 + 0.4 * (0.5 + 0.5 * Math.sin(t * 3.4))
+            : isUp || isDown
+            ? 0.55
+            : 0;
+
+        drawGlassCard(ctx, {
+          x: n.x,
+          y: n.y,
+          w: n.width,
+          h: n.height,
+          radius: 10,
+          headerHeight: 22,
+          tint: stroke,
+          isLight,
+          selected,
+          hovered: hoverAmt > 0.15,
+          activePulse: Math.max(pulseStrength, hoverAmt * 0.7),
+          dimmed,
+        });
+
         ctx.save();
-        if (blast.active && !isSeed && !isUp && !isDown) {
-          ctx.globalAlpha = 0.2;
+        if (dimmed) {
+          ctx.globalAlpha = 0.24;
         }
 
-        // Blast radius or Starlight Gold agent halo
-        if (isSeed || isUp || isDown) {
-          ctx.save();
-          ctx.strokeStyle = isSeed
-            ? "rgba(244, 63, 94, 0.35)"
-            : isUp
-            ? "rgba(245, 158, 11, 0.32)"
-            : "rgba(56, 189, 248, 0.32)";
-          ctx.lineWidth = 6;
-          roundRect(ctx, n.x - 3, n.y - 3, n.width + 6, n.height + 6, 11);
-          ctx.stroke();
-          ctx.restore();
-        } else if (hasAgent) {
-          ctx.save();
-          ctx.strokeStyle = "rgba(250, 204, 21, 0.35)";
-          ctx.lineWidth = 6;
-          roundRect(ctx, n.x - 3, n.y - 3, n.width + 6, n.height + 6, 11);
-          ctx.stroke();
-          ctx.restore();
+        // Kind micro-tag inside Blueprint header bar
+        if (cam.zoom >= 0.45) {
+          ctx.font = "700 8.5px 'JetBrains Mono', Consolas, monospace";
+          ctx.textAlign = "left";
+          ctx.fillStyle = isLight ? stroke : hexAlpha(stroke, 0.95);
+          ctx.fillText(nodeKindShortLabel(n.kind), n.x + 11, n.y + 14.5);
         }
 
-        ctx.fillStyle = isLight ? "#ffffff" : "#151d30";
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = selected ? 2.4 : 1.5;
-        roundRect(ctx, n.x, n.y, n.width, n.height, 9);
-        ctx.fill();
-        ctx.stroke();
-
-        // Top color bar indicating kind
-        ctx.fillStyle = stroke;
-        roundRect(ctx, n.x + 1, n.y + 1, n.width - 2, 4, 3);
-        ctx.fill();
-
+        // Title + Subtitle
         ctx.textAlign = "left";
         ctx.fillStyle = isLight ? "#0f172a" : "#f8fafc";
         ctx.font = "600 12.5px Inter, 'Segoe UI', system-ui, sans-serif";
-        ctx.fillText(truncate(n.label, 28), n.x + 12, n.y + 26);
+        ctx.fillText(truncate(n.label, 27), n.x + 12, n.y + 39);
 
-        if (n.subtitle && camera.zoom >= 0.45) {
+        if (n.subtitle && cam.zoom >= 0.45) {
           ctx.fillStyle = isLight ? "#475569" : "#94a3b8";
           ctx.font = "10.5px 'JetBrains Mono', Consolas, monospace";
-          ctx.fillText(truncate(n.subtitle, 30), n.x + 12, n.y + 44);
+          ctx.fillText(truncate(n.subtitle, 29), n.x + 12, n.y + 56);
         }
 
         // ER Columns inside card
         const cols = graph.erColumns[n.id];
         if (graph.lens === "entityRelation" && cols && cols.length > 0) {
-          let cy = n.y + 58;
+          let cy = n.y + 70;
           ctx.font = "10px 'JetBrains Mono', monospace";
           for (const c of cols) {
             ctx.fillStyle = c.isPrimary ? "#facc15" : c.isForeignKey ? "#38bdf8" : isLight ? "#334155" : "#cbd5e1";
@@ -468,20 +682,44 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
           const bw = ctx.measureText(b.text).width + 8;
           bx -= bw;
           ctx.fillStyle = b.bg;
-          roundRect(ctx, bx, n.y - 9, bw, 15, 4);
+          ctx.beginPath();
+          ctx.roundRect(bx, n.y - 8, bw, 15, 4);
           ctx.fill();
           ctx.fillStyle = b.fg;
-          ctx.fillText(b.text, bx + bw - 4, n.y + 2);
+          ctx.fillText(b.text, bx + bw - 4, n.y + 2.5);
           bx -= 4;
         }
         ctx.restore();
       }
 
       ctx.restore();
-    });
 
-    return () => window.cancelAnimationFrame(raf);
-  }, [graph, camera, selectedNodeId, themeId, accentOverride, viewport, blastMode]);
+      if (cameraMoving || hoverAnimating || shouldPulse) {
+        rafId = window.requestAnimationFrame(drawFrame);
+      }
+    };
+
+    const scheduleDraw = () => {
+      if (!rafId && !document.hidden) {
+        rafId = window.requestAnimationFrame(drawFrame);
+      }
+    };
+    scheduleDrawRef.current = scheduleDraw;
+    scheduleDraw();
+
+    const onVisibility = () => {
+      if (!document.hidden) {
+        lastMs = 0;
+        scheduleDraw();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [graph, selectedNodeId, themeId, accentOverride, viewport, blastMode, liveFlow, hoveredNodeId]);
 
   const onMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
@@ -489,8 +727,9 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
-    const wx = (sx - camera.x) / camera.zoom;
-    const wy = (sy - camera.y) / camera.zoom;
+    const cam = cameraRef.current;
+    const wx = (sx - cam.x) / cam.zoom;
+    const wy = (sy - cam.y) / cam.zoom;
     const hit = hitTestNode(wx, wy);
     if (hit) {
       selectNode(hit.id);
@@ -508,23 +747,42 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
         mode: "pan",
         startX: sx,
         startY: sy,
-        origX: camera.x,
-        origY: camera.y,
+        origX: cam.x,
+        origY: cam.y,
       };
     }
   };
 
   const onMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const drag = dragRef.current;
-    if (!drag) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
+    const cam = cameraRef.current;
+
+    const drag = dragRef.current;
+    if (!drag) {
+      const wx = (sx - cam.x) / cam.zoom;
+      const wy = (sy - cam.y) / cam.zoom;
+      const hit = hitTestNode(wx, wy);
+      const nextHover = hit?.id ?? null;
+      if (hoveredNodeIdRef.current !== nextHover) {
+        hoveredNodeIdRef.current = nextHover;
+        setHoveredNodeId(nextHover);
+        scheduleDrawRef.current();
+      }
+      return;
+    }
+
     if (drag.mode === "pan") {
-      setCamera((c) => ({ ...c, x: drag.origX + (sx - drag.startX), y: drag.origY + (sy - drag.startY) }));
+      const nextCam = {
+        ...cam,
+        x: drag.origX + (sx - drag.startX),
+        y: drag.origY + (sy - drag.startY),
+      };
+      syncTargetCamera(nextCam, true);
     } else if (drag.nodeId) {
-      const nx = drag.origX + (sx - drag.startX) / camera.zoom;
-      const ny = drag.origY + (sy - drag.startY) / camera.zoom;
+      const nx = drag.origX + (sx - drag.startX) / cam.zoom;
+      const ny = drag.origY + (sy - drag.startY) / cam.zoom;
       void pinNodePosition(drag.nodeId, nx, ny);
     }
   };
@@ -533,17 +791,34 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
     dragRef.current = null;
   };
 
+  const onMouseLeave = () => {
+    dragRef.current = null;
+    if (hoveredNodeIdRef.current !== null) {
+      hoveredNodeIdRef.current = null;
+      setHoveredNodeId(null);
+      scheduleDrawRef.current();
+    }
+  };
+
   const onWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.1 : 0.91;
-    setCamera((c) => {
-      const nextZoom = Math.min(2.6, Math.max(0.25, c.zoom * factor));
-      if (e.ctrlKey && lens.startsWith("c4")) {
-        const target = orbitLensForZoom(nextZoom);
-        if (target !== lens) void setLens(target);
-      }
-      return { ...c, zoom: nextZoom };
-    });
+    const rect = e.currentTarget.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const factor = e.deltaY < 0 ? 1.13 : 0.885;
+    const nextCam = zoomCameraAtPoint(
+      targetCameraRef.current,
+      targetCameraRef.current.zoom * factor,
+      sx,
+      sy,
+      0.22,
+      3.0
+    );
+    if (e.ctrlKey && lens.startsWith("c4")) {
+      const target = orbitLensForZoom(nextCam.zoom);
+      if (target !== lens) void setLens(target);
+    }
+    syncTargetCamera(nextCam);
   };
 
   const selectedNode = graph?.nodes.find((n) => n.id === selectedNodeId) ?? null;
@@ -659,7 +934,13 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
         id: "reset-cam",
         label: "Reset View",
         icon: <RotateCcw size={13} />,
-        onSelect: () => setCamera({ x: 32, y: 24, zoom: 1 }),
+        onSelect: () => syncTargetCamera({ x: 32, y: 24, zoom: 1 }),
+      },
+      {
+        id: "fit-cam",
+        label: "Fit Graph to View",
+        icon: <Scan size={13} />,
+        onSelect: () => fitGraphToView(),
       },
       {
         id: "toggle-blast",
@@ -735,11 +1016,11 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
       <div className="canvas-stage">
         <canvas
           ref={canvasRef}
-          className="blueprint-canvas"
+          className={`blueprint-canvas${hoveredNodeId ? " is-hovering-node" : ""}`}
           onMouseDown={onMouseDown}
           onMouseMove={onMouseMove}
           onMouseUp={onMouseUp}
-          onMouseLeave={onMouseUp}
+          onMouseLeave={onMouseLeave}
           onWheel={onWheel}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -749,8 +1030,9 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
             const rect = e.currentTarget.getBoundingClientRect();
             const sx = e.clientX - rect.left;
             const sy = e.clientY - rect.top;
-            const wx = (sx - camera.x) / camera.zoom;
-            const wy = (sy - camera.y) / camera.zoom;
+            const cam = cameraRef.current;
+            const wx = (sx - cam.x) / cam.zoom;
+            const wy = (sy - cam.y) / cam.zoom;
             const hit = hitTestNode(wx, wy);
             if (hit) {
               selectNode(hit.id);
@@ -775,9 +1057,23 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
         )}
 
         <div className="canvas-hud">
-          <span>{Math.round(camera.zoom * 100)}%</span>
-          <button className="hud-btn" onClick={() => setCamera({ x: 32, y: 24, zoom: 1 })}>
-            Reset View
+          <span>{hudZoom}%</span>
+          <button className="hud-btn" onClick={fitGraphToView} title="Fit all nodes in view">
+            Fit
+          </button>
+          <button
+            className="hud-btn"
+            onClick={() => syncTargetCamera({ x: 32, y: 24, zoom: 1 })}
+          >
+            Reset
+          </button>
+          <button
+            className={`hud-btn hud-btn-icon${liveFlow ? " is-active" : ""}`}
+            onClick={() => setLiveFlow((v) => !v)}
+            title="Toggle dynamic signal pulses on active, hovered, and blast-radius conduits"
+          >
+            <Activity size={12} />
+            <span>Flow</span>
           </button>
           <button
             className="hud-btn hud-btn-icon"
@@ -834,16 +1130,6 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
     </div>
   );
 };
-
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
 
 function truncate(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;

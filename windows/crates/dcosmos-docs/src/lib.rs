@@ -1,6 +1,9 @@
+pub mod digest;
 pub mod drift;
 pub mod frameworks;
 pub mod splicer;
+
+pub use digest::{render_system_digest, write_system_digest};
 
 use dcosmos_core::{
     normalize_rel_path, BlueprintGraph, DocTargetSummary, ExtractedFileFacts, ManagedBlockInfo,

@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
+  ArrowDownCircle,
+  BookOpen,
   FolderGit2,
   FolderPlus,
   Palette,
@@ -12,8 +14,13 @@ import {
   X,
 } from "lucide-react";
 import { dcosmosBridge } from "../../bridge/dcosmosBridge";
-import type { AmbientEffect, AppSettings, BackdropEffect } from "../../bridge/types";
-import { useAppStore, type SettingsTab } from "../../stores/appStore";
+import type { AmbientEffect, AppSettings, BackdropEffect, DocsStorageMode } from "../../bridge/types";
+import {
+  getActiveWorkspaceProjects,
+  resolveDocsRepoConfig,
+  useAppStore,
+  type SettingsTab,
+} from "../../stores/appStore";
 import {
   ACCENT_SWATCHES,
   AMBIENT_EFFECT_MODES,
@@ -38,12 +45,26 @@ export const SettingsModal: React.FC = () => {
   const addWorkspaceRoot = useAppStore((s) => s.addWorkspaceRoot);
   const removeWorkspaceRoot = useAppStore((s) => s.removeWorkspaceRoot);
   const rescanWorkspaces = useAppStore((s) => s.rescanWorkspaces);
+  const appVersion = useAppStore((s) => s.appVersion);
+  const updateStatus = useAppStore((s) => s.updateStatus);
+  const checkForUpdates = useAppStore((s) => s.checkForUpdates);
+  const installAvailableUpdate = useAppStore((s) => s.installAvailableUpdate);
+  const setDocsStorageConfig = useAppStore((s) => s.setDocsStorageConfig);
+  const createSeparateDocsRepo = useAppStore((s) => s.createSeparateDocsRepo);
 
   const [tab, setTab] = useState<SettingsTab>(settingsInitialTab);
   const [selectedProject, setSelectedProject] = useState<string>(
     settingsFocusProject ?? activeRepo ?? workspaces[0]?.path ?? ""
   );
   const [wsDraft, setWsDraft] = useState("");
+  const [creatingDocsRepo, setCreatingDocsRepo] = useState(false);
+  const [newDocsName, setNewDocsName] = useState("");
+  const [newDocsParent, setNewDocsParent] = useState(
+    settings.workspaceRoots[0] ?? "D:\\development"
+  );
+  const [newDocsTemplate, setNewDocsTemplate] = useState<"markdown-docs" | "astro-starlight">(
+    "markdown-docs"
+  );
 
   useEffect(() => {
     setTab(settingsInitialTab);
@@ -307,6 +328,58 @@ export const SettingsModal: React.FC = () => {
                   />
                 </div>
               </div>
+
+              <div className="settings-section">
+                <span className="settings-section-title">Software Updates</span>
+                <div className="update-settings-row">
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                      dCosmos v{appVersion}
+                    </div>
+                    <div className="muted-sm">
+                      {updateStatus.state === "idle" && "Checks GitHub Releases automatically for new builds."}
+                      {updateStatus.state === "checking" && "Checking GitHub Releases..."}
+                      {updateStatus.state === "upToDate" && "You are running the latest release."}
+                      {updateStatus.state === "available" &&
+                        `New version v${updateStatus.release.version} is ready (${updateStatus.release.assetName}).`}
+                      {updateStatus.state === "downloading" &&
+                        `Downloading v${updateStatus.release.version}...`}
+                      {updateStatus.state === "installing" &&
+                        `Applying v${updateStatus.release.version} and restarting...`}
+                      {updateStatus.state === "failed" &&
+                        `Update error: ${updateStatus.message}`}
+                    </div>
+                  </div>
+                  <div className="btn-row">
+                    {(updateStatus.state === "available" ||
+                      (updateStatus.state === "failed" && updateStatus.release)) && (
+                      <button
+                        type="button"
+                        className="primary-sm"
+                        onClick={() => void installAvailableUpdate()}
+                      >
+                        <ArrowDownCircle size={13} /> Install &amp; Restart
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="ghost-btn"
+                      disabled={
+                        updateStatus.state === "checking" ||
+                        updateStatus.state === "downloading" ||
+                        updateStatus.state === "installing"
+                      }
+                      onClick={() => void checkForUpdates(true)}
+                    >
+                      <RefreshCw
+                        size={12}
+                        className={updateStatus.state === "checking" ? "spin" : ""}
+                      />{" "}
+                      {updateStatus.state === "checking" ? "Checking..." : "Check for Updates"}
+                    </button>
+                  </div>
+                </div>
+              </div>
             </>
           )}
 
@@ -496,8 +569,210 @@ export const SettingsModal: React.FC = () => {
             </div>
           )}
 
-          {tab === "docs" && (
+          {tab === "docs" && (() => {
+            const activeWorkspaceProjects = getActiveWorkspaceProjects(workspaces, settings);
+            const docsProjects =
+              activeWorkspaceProjects.length > 0 ? activeWorkspaceProjects : workspaces;
+            const resolvedDocs = resolveDocsRepoConfig(settings, workspaces, activeRepo);
+            const activeGroup = (settings.workspaceGroups ?? []).find(
+              (g) => g.id === settings.activeWorkspaceId
+            );
+            const currentMode: DocsStorageMode = resolvedDocs.mode;
+            const pinnedPath =
+              activeGroup?.docsRepoPath ??
+              (activeGroup ? null : settings.docsRepoPath) ??
+              "";
+
+            return (
             <>
+              <div className="settings-section">
+                <span className="settings-section-title">
+                  Where to Keep Docs, Architecture Maps &amp; Notes
+                  {resolvedDocs.workspaceName
+                    ? ` (Workspace: ${resolvedDocs.workspaceName})`
+                    : " (Global Default)"}
+                </span>
+                <div className="muted-sm">
+                  Choose whether dCosmos stores <code>docs/architecture.md</code>,{" "}
+                  <code>.dcosmos/system-digest.md</code>, <code>.dcosmos/notes/</code>, and{" "}
+                  <code>docs/flows/</code> inside one of your existing project repositories, or in
+                  a dedicated separate docs repository.
+                </div>
+
+                <div className="seg-row">
+                  <button
+                    className={`seg-btn ${currentMode === "existingRepo" ? "active" : ""}`}
+                    onClick={() => void setDocsStorageConfig({ docsStorageMode: "existingRepo" })}
+                  >
+                    <FolderGit2 size={12} /> Existing Project Repository
+                  </button>
+                  <button
+                    className={`seg-btn ${currentMode === "separateRepo" ? "active" : ""}`}
+                    onClick={() => void setDocsStorageConfig({ docsStorageMode: "separateRepo" })}
+                  >
+                    <BookOpen size={12} /> Separate Docs Project
+                  </button>
+                </div>
+
+                {currentMode === "existingRepo" ? (
+                  <div className="field-group">
+                    <label>
+                      {docsProjects.length > 1
+                        ? "Host Repository in Multi-Project Workspace"
+                        : "Target Project Repository"}
+                    </label>
+                    <select
+                      className="text-input"
+                      value={pinnedPath}
+                      onChange={(e) =>
+                        void setDocsStorageConfig({
+                          docsStorageMode: "existingRepo",
+                          docsRepoPath: e.target.value || null,
+                        })
+                      }
+                    >
+                      <option value="">
+                        Follow active project (per-project default)
+                      </option>
+                      {docsProjects.map((w) => (
+                        <option key={w.path} value={w.path}>
+                          {w.name} — {w.path}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="field-group" style={{ gap: 8 }}>
+                    <label>Dedicated Docs Repository Folder</label>
+                    <div className="input-with-btn">
+                      <input
+                        className="text-input"
+                        placeholder="Select or create a dedicated docs project folder..."
+                        value={pinnedPath}
+                        onChange={(e) =>
+                          void setDocsStorageConfig({
+                            docsStorageMode: "separateRepo",
+                            docsRepoPath: e.target.value || null,
+                          })
+                        }
+                      />
+                      <button
+                        className="ghost-btn"
+                        onClick={async () => {
+                          const chosen = await dcosmosBridge.pickFolderDialog(
+                            pinnedPath || settings.workspaceRoots[0],
+                            "Select dedicated docs repository"
+                          );
+                          if (chosen) {
+                            await setDocsStorageConfig({
+                              docsStorageMode: "separateRepo",
+                              docsRepoPath: chosen,
+                            });
+                          }
+                        }}
+                      >
+                        Browse...
+                      </button>
+                      <button
+                        className="primary-sm"
+                        onClick={() => {
+                          if (!newDocsName) {
+                            const base = (resolvedDocs.workspaceName ?? "workspace")
+                              .toLowerCase()
+                              .replace(/[^a-z0-9-]+/g, "-");
+                            setNewDocsName(`${base}-docs`);
+                          }
+                          setCreatingDocsRepo((v) => !v);
+                        }}
+                      >
+                        <FolderPlus size={12} /> Create Docs Repo...
+                      </button>
+                    </div>
+
+                    {creatingDocsRepo && (
+                      <div className="update-settings-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
+                        <div className="field-row">
+                          <div className="field-group">
+                            <label>Docs Repo Name</label>
+                            <input
+                              className="text-input"
+                              value={newDocsName}
+                              onChange={(e) => setNewDocsName(e.target.value)}
+                              placeholder="e.g. familyos-docs"
+                            />
+                          </div>
+                          <div className="field-group">
+                            <label>Template</label>
+                            <select
+                              className="text-input"
+                              value={newDocsTemplate}
+                              onChange={(e) =>
+                                setNewDocsTemplate(
+                                  e.target.value as "markdown-docs" | "astro-starlight"
+                                )
+                              }
+                            >
+                              <option value="markdown-docs">Markdown + System Map</option>
+                              <option value="astro-starlight">Astro Starlight Docs Site</option>
+                            </select>
+                          </div>
+                        </div>
+                        <div className="field-group">
+                          <label>Parent Folder</label>
+                          <div className="input-with-btn">
+                            <input
+                              className="text-input"
+                              value={newDocsParent}
+                              onChange={(e) => setNewDocsParent(e.target.value)}
+                            />
+                            <button
+                              className="ghost-btn"
+                              onClick={async () => {
+                                const dir = await dcosmosBridge.pickFolderDialog(
+                                  newDocsParent,
+                                  "Select parent folder for new docs project"
+                                );
+                                if (dir) setNewDocsParent(dir);
+                              }}
+                            >
+                              Browse...
+                            </button>
+                            <button
+                              className="primary-sm"
+                              disabled={!newDocsName.trim() || !newDocsParent.trim()}
+                              onClick={async () => {
+                                const created = await createSeparateDocsRepo(
+                                  newDocsParent,
+                                  newDocsName,
+                                  newDocsTemplate
+                                );
+                                if (created) setCreatingDocsRepo(false);
+                              }}
+                            >
+                              Create &amp; Link
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="update-settings-row">
+                  <span className="muted-sm">
+                    Active docs root:{" "}
+                    <strong className="mono-xs">
+                      {resolvedDocs.docsRepoPath ?? "None selected"}
+                    </strong>{" "}
+                    {resolvedDocs.isPinned
+                      ? currentMode === "separateRepo"
+                        ? "(dedicated separate docs project)"
+                        : "(pinned workspace host repository)"
+                      : "(follows active project)"}
+                  </span>
+                </div>
+              </div>
+
               <div className="settings-section">
                 <span className="settings-section-title">Documentation &amp; Sync</span>
 
@@ -596,7 +871,8 @@ export const SettingsModal: React.FC = () => {
                 </div>
               </div>
             </>
-          )}
+            );
+          })()}
         </div>
 
         <div className="modal-head" style={{ borderBottom: "none", borderTop: "1px solid var(--border-subtle)", justifyContent: "flex-end" }}>

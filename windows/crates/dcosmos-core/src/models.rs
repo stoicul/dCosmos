@@ -510,6 +510,14 @@ pub struct WorkspaceGroup {
     pub name: String,
     #[serde(default)]
     pub project_paths: Vec<String>,
+    #[serde(default)]
+    pub docs_storage_mode: Option<String>, // "existingRepo" | "separateRepo"
+    #[serde(default)]
+    pub docs_repo_path: Option<String>,
+}
+
+fn default_docs_storage_mode() -> String {
+    "existingRepo".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -538,6 +546,10 @@ pub struct AppSettings {
     pub workspace_roots: Vec<String>,
     pub auto_sync_managed_docs: bool,
     pub anchor_storage: String, // "inline" | "sidecar"
+    #[serde(default = "default_docs_storage_mode")]
+    pub docs_storage_mode: String, // "existingRepo" | "separateRepo"
+    #[serde(default)]
+    pub docs_repo_path: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -559,6 +571,8 @@ impl Default for AppSettings {
             workspace_roots: Vec::new(),
             auto_sync_managed_docs: false,
             anchor_storage: "inline".to_string(),
+            docs_storage_mode: default_docs_storage_mode(),
+            docs_repo_path: None,
         }
     }
 }
@@ -648,6 +662,14 @@ pub enum LogicNodeRole {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LogicParamSpec {
+    pub name: String,
+    pub type_hint: Option<String>,
+    pub default_sample: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LogicFlowNode {
     pub id: String,
     pub role: LogicNodeRole,
@@ -661,6 +683,10 @@ pub struct LogicFlowNode {
     #[serde(default)]
     pub bindings: Vec<String>,
     pub drill_target: Option<String>,
+    #[serde(default)]
+    pub condition_expr: Option<String>,
+    #[serde(default)]
+    pub transform_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -696,6 +722,39 @@ pub struct ElementHandlerSummary {
     pub bindings: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExecutionZone {
+    Edge,
+    Cloud,
+    Local,
+    Ci,
+    External,
+}
+
+impl ExecutionZone {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Edge => "edge",
+            Self::Cloud => "cloud",
+            Self::Local => "local",
+            Self::Ci => "ci",
+            Self::External => "external",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "edge" | "cloudflare" | "worker" | "cdn" => Some(Self::Edge),
+            "cloud" | "prod" | "production" | "server" | "backend" | "data" => Some(Self::Cloud),
+            "local" | "desktop" | "dev" | "cli" => Some(Self::Local),
+            "ci" | "actions" | "pipeline" => Some(Self::Ci),
+            "external" | "saas" | "3rd" | "third-party" => Some(Self::External),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ElementInternals {
@@ -703,6 +762,8 @@ pub struct ElementInternals {
     pub element_name: String,
     pub scope_path: Option<String>,
     pub runtime_kind: String,
+    #[serde(default)]
+    pub zone: Option<ExecutionZone>,
     pub handlers: Vec<ElementHandlerSummary>,
     pub bindings: Vec<RuntimeBinding>,
     pub nodes: Vec<LogicFlowNode>,
@@ -721,8 +782,70 @@ pub struct LogicFlowGraph {
     pub line_start: u32,
     pub line_end: u32,
     pub summary: String,
+    #[serde(default)]
+    pub params: Vec<LogicParamSpec>,
     pub bindings: Vec<RuntimeBinding>,
     pub nodes: Vec<LogicFlowNode>,
     pub edges: Vec<LogicFlowEdge>,
     pub ai_flow_doc_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenMemoryNote {
+    pub screen_key: String,
+    pub title: String,
+    pub mode: String, // "summary" | "logic-flow" | "audit" | "contracts" | "walkthrough" | "manual"
+    pub rel_path: String,
+    #[serde(default)]
+    pub source_files: Vec<String>,
+    pub source_hash: Option<String>,
+    pub current_hash: Option<String>,
+    #[serde(default)]
+    pub anchored_commit: Option<String>,
+    pub is_stale: bool,
+    pub updated_at: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemSearchHit {
+    pub id: String,
+    pub kind: String, // "service" | "zone" | "handler" | "binding" | "table" | "symbol" | "note"
+    pub title: String,
+    pub subtitle: String,
+    pub repo_path: String,
+    pub element_name: String,
+    pub zone: String, // "edge" | "cloud" | "local" | "ci" | "external"
+    pub handler_id: Option<String>,
+    pub file_path: Option<String>,
+    pub line: Option<u32>,
+    pub score: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCommitStatus {
+    pub repo_path: String,
+    pub name: String,
+    pub head_oid: Option<String>,
+    pub anchored_commit: Option<String>,
+    pub commits_ahead: u32,
+    pub dirty_count: u32,
+    pub changed_files: Vec<String>,
+    pub topology_impacted: bool,
+    pub stale_notes: Vec<String>,
+    pub impacted_docs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactedArtifactReport {
+    pub projects: Vec<ProjectCommitStatus>,
+    pub total_commits_ahead: u32,
+    pub total_impacted_artifacts: u32,
+    pub digest_path: Option<String>,
+    pub synced_files: Vec<String>,
+    pub message: String,
 }

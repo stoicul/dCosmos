@@ -211,10 +211,14 @@ export interface ProjectAppearanceOverride {
   ambientEffectIntensity?: number | null;
 }
 
+export type DocsStorageMode = "existingRepo" | "separateRepo";
+
 export interface WorkspaceGroup {
   id: string;
   name: string;
   projectPaths: string[];
+  docsStorageMode?: DocsStorageMode;
+  docsRepoPath?: string | null;
 }
 
 export interface AppSettings {
@@ -234,6 +238,8 @@ export interface AppSettings {
   workspaceRoots: string[];
   autoSyncManagedDocs: boolean;
   anchorStorage: "inline" | "sidecar";
+  docsStorageMode: DocsStorageMode;
+  docsRepoPath: string | null;
 }
 
 export interface OpenWorkspacePayload {
@@ -262,6 +268,12 @@ export interface DebugLogEntry {
 
 export type LogicNodeRole = "trigger" | "decision" | "step" | "io" | "error" | "output";
 
+export interface LogicParamSpec {
+  name: string;
+  typeHint: string | null;
+  defaultSample: string;
+}
+
 export interface LogicFlowNode {
   id: string;
   role: LogicNodeRole;
@@ -274,6 +286,8 @@ export interface LogicFlowNode {
   codeSnippet: string | null;
   bindings: string[];
   drillTarget: string | null;
+  conditionExpr?: string | null;
+  transformHint?: string | null;
 }
 
 export interface LogicFlowEdge {
@@ -302,11 +316,14 @@ export interface ElementHandlerSummary {
   bindings: string[];
 }
 
+export type ExecutionZone = "edge" | "cloud" | "local" | "ci" | "external";
+
 export interface ElementInternals {
   repoRoot: string;
   elementName: string;
   scopePath: string | null;
   runtimeKind: string;
+  zone?: ExecutionZone | null;
   handlers: ElementHandlerSummary[];
   bindings: RuntimeBinding[];
   nodes: LogicFlowNode[];
@@ -323,8 +340,86 @@ export interface LogicFlowGraph {
   lineStart: number;
   lineEnd: number;
   summary: string;
+  params: LogicParamSpec[];
   bindings: RuntimeBinding[];
   nodes: LogicFlowNode[];
   edges: LogicFlowEdge[];
   aiFlowDocPath: string | null;
+}
+
+export type ExplainMode = "summary" | "logic-flow" | "audit" | "contracts" | "walkthrough";
+
+export interface ScreenMemoryNote {
+  screenKey: string;
+  title: string;
+  mode: ExplainMode | "manual" | string;
+  relPath: string;
+  sourceFiles: string[];
+  sourceHash: string | null;
+  currentHash: string | null;
+  anchoredCommit?: string | null;
+  isStale: boolean;
+  updatedAt: string;
+  body: string;
+}
+
+export interface SystemSearchHit {
+  id: string;
+  kind: "service" | "zone" | "handler" | "binding" | "table" | "symbol" | "note" | string;
+  title: string;
+  subtitle: string;
+  repoPath: string;
+  elementName: string;
+  zone: ExecutionZone | string;
+  handlerId: string | null;
+  filePath: string | null;
+  line: number | null;
+  score: number;
+}
+
+export interface ProjectCommitStatus {
+  repoPath: string;
+  name: string;
+  headOid: string | null;
+  anchoredCommit: string | null;
+  commitsAhead: number;
+  dirtyCount: number;
+  changedFiles: string[];
+  topologyImpacted: boolean;
+  staleNotes: string[];
+  impactedDocs: string[];
+}
+
+export interface ImpactedArtifactReport {
+  projects: ProjectCommitStatus[];
+  totalCommitsAhead: number;
+  totalImpactedArtifacts: number;
+  digestPath: string | null;
+  syncedFiles: string[];
+  message: string;
+}
+
+export interface AvailableRelease {
+  version: string;
+  tagName: string;
+  releaseNotes: string;
+  htmlUrl: string;
+  assetName: string;
+  downloadUrl: string;
+  assetSize: number;
+}
+
+export type UpdateStatus =
+  | { state: "idle" }
+  | { state: "checking" }
+  | { state: "upToDate"; checkedAt: number }
+  | { state: "available"; release: AvailableRelease }
+  | { state: "downloading"; release: AvailableRelease }
+  | { state: "installing"; release: AvailableRelease }
+  | { state: "failed"; message: string; release: AvailableRelease | null };
+
+export interface UpdateProgressEvent {
+  stage: string;
+  version: string;
+  message?: string;
 }

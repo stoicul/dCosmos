@@ -18,4 +18,5 @@ dcosmos-docs.workspace = true
 dcosmos-git.workspace = true
 dcosmos-mcp.workspace = true
 clap.workspace = true
+chrono.workspace = true
 serde_json.workspace = true

@@ -4,266 +4,436 @@ import SwiftUI
 
 struct ObservatoryView: View {
     @EnvironmentObject var store: ObservatoryStore
-    @State private var zoom: Double = 1.0
-    @State private var offset: CGSize = .zero
+    @Environment(\.openWindow) private var openWindow
+
+    private let railLenses: [(id: DiagramLens, label: String, icon: String)] = [
+        (.c4Container, "C4", "square.stack.3d.up"),
+        (.sequence, "Sequence", "bolt.horizontal"),
+        (.entityRelation, "ER", "cylinder.split.1x2"),
+        (.stateMachine, "State", "arrow.triangle.2.circlepath"),
+        (.dataflow, "Flow", "point.topleft.down.curvedto.point.bottomright.up"),
+    ]
 
     var body: some View {
+        let theme = store.theme
+        let accent = store.appearance.accentHex
+
         ZStack {
-            VisualEffectBackground()
-            Color(hex: store.theme.bgHex).opacity(0.92)
+            VisualEffectBackground(effect: store.settings.backdropEffect)
+            Color(hex: theme.bgHex)
+                .opacity(store.appearance.surfaceOpacity)
+
             VStack(spacing: 0) {
-                headerBar
-                radarBar
+                if !store.zenZoom {
+                    headerBar(theme: theme, accent: accent)
+                    radarBar(theme: theme, accent: accent)
+                }
+
                 HStack(spacing: 0) {
-                    if !store.zenZoom && store.sidebarOpen {
-                        docsSidebar
+                    if !store.zenZoom {
+                        lensRail(theme: theme, accent: accent)
                     }
-                    blueprintCanvas
+                    if !store.zenZoom && store.sidebarOpen {
+                        ProjectsSidebarView()
+                        Divider()
+                    }
+                    mainSurfaceArea(theme: theme, accent: accent)
                     if !store.zenZoom && store.inspectorOpen {
-                        inspectorPane
+                        Divider()
+                        DocsInspectorView()
                     }
                 }
-                statusBar
+
+                if !store.zenZoom && store.debugConsoleOpen {
+                    DebugConsoleView()
+                }
+                if !store.zenZoom {
+                    statusBar(theme: theme, accent: accent)
+                }
+            }
+
+            if store.settings.ambientEffect == .snowfall {
+                AmbientSnowfallView(intensity: store.appearance.ambientEffectIntensity)
+            }
+
+            if let toast = store.toast {
+                VStack {
+                    Spacer()
+                    Text(toast)
+                        .font(.caption.bold())
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color(hex: theme.elevatedHex))
+                        .foregroundColor(Color(hex: theme.textPrimaryHex))
+                        .cornerRadius(9)
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color(hex: accent).opacity(0.6), lineWidth: 1))
+                        .padding(.bottom, 34)
+                }
+                .transition(.opacity)
             }
         }
-        .sheet(isPresented: $store.settingsOpen) {
-            settingsSheet
-        }
-        .sheet(isPresented: $store.newProjectOpen) {
-            NewProjectSheet(store: store)
-        }
+        .sheet(isPresented: $store.commandPaletteOpen) { CommandPaletteView().environmentObject(store) }
+        .sheet(isPresented: $store.settingsOpen) { SettingsView().environmentObject(store) }
+        .sheet(isPresented: $store.addProjectOpen) { AddProjectView().environmentObject(store) }
+        .sheet(isPresented: $store.doctorOpen) { DocsDoctorView().environmentObject(store) }
+        .sheet(isPresented: $store.ciHooksOpen) { CiHooksView().environmentObject(store) }
         .onAppear {
-            if store.activeRepoURL == nil {
-                store.openRepo(URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+            if store.activeRepo == nil && store.workspaces.isEmpty {
+                store.bootstrap()
             }
         }
     }
 
-    private var headerBar: some View {
-        HStack(spacing: 12) {
-            BrandLogoView(size: 26)
+    // MARK: - Header Bar
+
+    private func headerBar(theme: CosmosTheme, accent: String) -> some View {
+        HStack(spacing: 8) {
+            if !store.sidebarOpen {
+                Button(action: { store.sidebarOpen = true }) {
+                    Image(systemName: "sidebar.left")
+                }
+                .buttonStyle(.plain)
+                .help("Expand Workspaces (⌘B)")
+            }
+
+            BrandLogoView(size: 24)
             Text("dCosmos")
                 .font(.headline)
-            Spacer()
-            Button("New Project…") {
-                store.newProjectOpen = true
+                .foregroundColor(Color(hex: theme.textPrimaryHex))
+
+            Button(action: { store.goBack() }) {
+                Image(systemName: "chevron.left")
             }
-            .keyboardShortcut("n", modifiers: .command)
-            Button("Open Repo…") {
-                let panel = NSOpenPanel()
-                panel.canChooseDirectories = true
-                panel.canChooseFiles = false
-                if panel.runModal() == .OK, let url = panel.url {
-                    store.openRepo(url)
+            .buttonStyle(.plain)
+            .disabled(store.navHistory.isEmpty)
+            .help("Back (⌥←)")
+
+            // Open Project Tabs
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(store.openTabs, id: \.self) { tabPath in
+                        let name = URL(fileURLWithPath: tabPath).lastPathComponent
+                        let active = store.activeRepo.map { normalizeProjectPathKey($0) == normalizeProjectPathKey(tabPath) } ?? false
+                        HStack(spacing: 4) {
+                            Button(name) { store.openRepo(tabPath) }
+                                .buttonStyle(.plain)
+                                .font(.caption)
+                            Button(action: { store.closeTab(tabPath) }) {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8.5))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(active ? Color(hex: accent).opacity(0.22) : Color(hex: theme.elevatedHex))
+                        .cornerRadius(6)
+                    }
                 }
             }
-            .keyboardShortcut("o", modifiers: .command)
+
+            Spacer()
+
+            if store.workspaceSurface == .project {
+                Picker("", selection: $store.viewMode) {
+                    Text("Code").tag(WorkspaceViewMode.code)
+                    Text("Split").tag(WorkspaceViewMode.split)
+                    Text("Docs").tag(WorkspaceViewMode.docs)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 155)
+
+                Button(action: { store.addSplitPane() }) {
+                    Image(systemName: "rectangle.split.2x1")
+                }
+                .buttonStyle(.plain)
+                .help("Add Split Blueprint Pane")
+
+                if let repo = store.activeRepo {
+                    Button(action: {
+                        openWindow(value: DetachedCanvasPayload(repoPath: repo, lens: store.lens, scope: store.scope))
+                    }) {
+                        Image(systemName: "arrow.up.forward.square")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Pop Out Canvas Window")
+                }
+            }
+
+            Button(action: { store.commandPaletteOpen = true }) {
+                Label("Search", systemImage: "command")
+                    .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Omni-Search & Command Palette (⌘K)")
+
+            Button(action: { store.doctorOpen = true }) {
+                Image(systemName: "stethoscope")
+            }
+            .buttonStyle(.plain)
+            .help("Docs Doctor")
+
+            Button(action: { store.ciHooksOpen = true }) {
+                Image(systemName: "gearshape.2")
+            }
+            .buttonStyle(.plain)
+            .help("Git Hooks & CI/CD")
+
+            Button(action: { store.debugConsoleOpen.toggle() }) {
+                Image(systemName: "terminal")
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Debug Console")
+
+            Button(action: { store.inspectorOpen.toggle() }) {
+                Image(systemName: "sidebar.right")
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Docs & Mermaid Studio")
+
             Button(action: { store.zenZoom.toggle() }) {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
             }
-            .keyboardShortcut("z", modifiers: [.command, .shift])
-            Button(action: { store.settingsOpen = true }) {
+            .buttonStyle(.plain)
+            .help("Zen Zoom (⌘⇧Z)")
+
+            Button(action: {
+                store.settingsInitialTab = .appearance
+                store.settingsOpen = true
+            }) {
                 Image(systemName: "gearshape")
             }
-            .keyboardShortcut(",", modifiers: .command)
+            .buttonStyle(.plain)
+            .help("Settings & Themes (⌘,)")
         }
         .padding(.horizontal, 12)
         .frame(height: 44)
-        .background(Color(hex: store.theme.panelHex).opacity(0.9))
+        .background(Color(hex: theme.panelHex).opacity(0.92))
     }
 
-    private var radarBar: some View {
+    // MARK: - Agent Radar Bar
+
+    private func radarBar(theme: CosmosTheme, accent: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "waveform.path.ecg")
-                .foregroundColor(Color(hex: store.theme.goldHex))
+                .foregroundColor(Color(hex: theme.goldHex))
             Text("Agent Radar")
                 .font(.caption.bold())
+                .foregroundColor(Color(hex: theme.textPrimaryHex))
             if store.agents.isEmpty {
                 Text("Idle — zero active file mutations")
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(Color(hex: theme.textMutedHex))
             } else {
-                ForEach(store.agents) { a in
-                    Text("\(a.label) · \(a.declaredIntent ?? "")")
-                        .font(.caption2)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color(hex: store.theme.goldHex).opacity(0.16))
-                        .clipShape(Capsule())
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(store.agents) { a in
+                            Text("\(a.label) · \(a.declaredIntent ?? "")")
+                                .font(.caption2)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color(hex: theme.goldHex).opacity(0.18))
+                                .foregroundColor(Color(hex: theme.goldHex))
+                                .clipShape(Capsule())
+                        }
+                    }
                 }
             }
             Spacer()
+            if store.workspaceSurface == .project {
+                Button(store.blastMode ? "Blast: ON" : "Blast") {
+                    store.toggleBlastMode()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Button(store.showPorts ? "Ports: ON" : "Ports") {
+                    store.toggleShowPorts()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            Button(action: { store.refreshActiveRepo() }) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.caption2)
+            }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 12)
         .frame(height: 30)
-        .background(Color.black.opacity(0.22))
+        .background(Color.black.opacity(theme.isLight ? 0.06 : 0.24))
     }
 
-    private var docsSidebar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("DOCS & BLUEPRINTS")
-                .font(.caption2.bold())
-                .foregroundColor(.secondary)
-                .padding(.horizontal, 10)
-                .padding(.top, 8)
-            List(store.docs) { doc in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(doc.title).font(.caption.bold())
-                    Text("\(doc.framework) · \(doc.managedBlockCount) managed")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
+    // MARK: - Left Lens Rail
+
+    private func lensRail(theme: CosmosTheme, accent: String) -> some View {
+        VStack(spacing: 8) {
+            Button(action: { store.workspaceSurface = .system }) {
+                VStack(spacing: 3) {
+                    Image(systemName: "network")
+                        .font(.system(size: 14))
+                    Text("System")
+                        .font(.system(size: 9.5, weight: .semibold))
                 }
+                .frame(width: 54, height: 46)
+                .background(store.workspaceSurface == .system ? Color(hex: accent).opacity(0.24) : Color.clear)
+                .foregroundColor(store.workspaceSurface == .system ? Color(hex: accent) : Color(hex: theme.textSecondaryHex))
+                .cornerRadius(8)
             }
-            .listStyle(.sidebar)
+            .buttonStyle(.plain)
+            .help("System Architecture & Logic Flow")
+
+            Divider().frame(width: 36)
+
+            ForEach(railLenses, id: \.id) { item in
+                let isActive = store.workspaceSurface == .project &&
+                    (store.lens == item.id || (item.id == .c4Container && store.lens.rawValue.hasPrefix("c4")))
+                Button(action: { store.setLens(item.id) }) {
+                    VStack(spacing: 3) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 14))
+                        Text(item.label)
+                            .font(.system(size: 9.5, weight: .medium))
+                    }
+                    .frame(width: 54, height: 44)
+                    .background(isActive ? Color(hex: accent).opacity(0.24) : Color.clear)
+                    .foregroundColor(isActive ? Color(hex: accent) : Color(hex: theme.textSecondaryHex))
+                    .cornerRadius(8)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Spacer()
         }
-        .frame(width: 220)
+        .padding(.vertical, 10)
+        .frame(width: 62)
+        .background(Color(hex: theme.panelHex).opacity(0.95))
     }
 
-    private var blueprintCanvas: some View {
-        Canvas { ctx, size in
-            var transform = CGAffineTransform.identity
-            transform = transform.translatedBy(x: offset.width, y: offset.height)
-            transform = transform.scaledBy(x: zoom, y: zoom)
-            ctx.concatenate(transform)
+    // MARK: - Main Canvas / System / Split Area
 
-            for e in store.graph.edges where e.points.count >= 2 {
-                var path = Path()
-                path.move(to: CGPoint(x: e.points[0][0], y: e.points[0][1]))
-                for p in e.points.dropFirst() {
-                    path.addLine(to: CGPoint(x: p[0], y: p[1]))
+    @ViewBuilder
+    private func mainSurfaceArea(theme: CosmosTheme, accent: String) -> some View {
+        if store.workspaceSurface == .system {
+            SystemArchitectureView()
+        } else {
+            HStack(spacing: 0) {
+                if store.viewMode != .docs {
+                    BlueprintCanvasView(
+                        graph: store.graph,
+                        selectedNodeId: store.selectedNodeId,
+                        blastMode: store.blastMode,
+                        showPorts: store.showPorts,
+                        theme: theme,
+                        accentHex: accent,
+                        paneId: "primary",
+                        onSelectNode: { store.selectedNodeId = $0 },
+                        onPinNode: { id, x, y in store.pinNodePosition(id: id, x: x, y: y) },
+                        onSwitchLens: { store.setLens($0) },
+                        onInspectInSystem: { node in
+                            store.workspaceSurface = .system
+                            store.systemDrillStack = [
+                                .system(label: "System"),
+                                .internals(label: node.label, repoPath: store.activeRepo ?? store.graph.repoRoot, elementName: node.label, scopePath: node.boundPaths.first)
+                            ]
+                        },
+                        onSplitPane: { l, sc in store.addSplitPane(lens: l, scope: sc) },
+                        onPopOut: { l, sc in
+                            if let repo = store.activeRepo {
+                                openWindow(value: DetachedCanvasPayload(repoPath: repo, lens: l, scope: sc))
+                            }
+                        }
+                    )
                 }
-                ctx.stroke(path, with: .color(.secondary.opacity(0.6)), lineWidth: 1.6)
-            }
 
-            for n in store.graph.nodes {
-                let rect = CGRect(x: n.x, y: n.y, width: n.width, height: n.height)
-                let hasAgent = !n.activeAgentIds.isEmpty
-                let strokeHex = hasAgent ? store.theme.goldHex : store.theme.accentHex
-                let rounded = Path(roundedRect: rect, cornerRadius: 9)
-                ctx.fill(rounded, with: .color(Color(hex: store.theme.panelHex)))
-                ctx.stroke(rounded, with: .color(Color(hex: strokeHex)), lineWidth: hasAgent ? 2.4 : 1.5)
-                ctx.draw(
-                    Text(n.label).font(.system(size: 12.5, weight: .semibold)).foregroundColor(.primary),
-                    at: CGPoint(x: n.x + 14, y: n.y + 20),
-                    anchor: .topLeading
-                )
-                if let sub = n.subtitle {
-                    ctx.draw(
-                        Text(sub).font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary),
-                        at: CGPoint(x: n.x + 14, y: n.y + 40),
-                        anchor: .topLeading
+                ForEach(store.extraPanes) { pane in
+                    Divider()
+                    VStack(spacing: 0) {
+                        HStack {
+                            Picker("Lens", selection: Binding(
+                                get: { pane.lens },
+                                set: { store.setSplitPaneLens(pane.id, lens: $0) }
+                            )) {
+                                ForEach(DiagramLens.allCases) { l in
+                                    Text(l.label).tag(l)
+                                }
+                            }
+                            .labelsHidden()
+                            Spacer()
+                            Button(action: { store.closeSplitPane(pane.id) }) {
+                                Image(systemName: "xmark")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color(hex: theme.panelHex))
+
+                        if let g = pane.graph {
+                            BlueprintCanvasView(
+                                graph: g,
+                                selectedNodeId: pane.selectedNodeId,
+                                blastMode: store.blastMode,
+                                showPorts: store.showPorts,
+                                theme: theme,
+                                accentHex: accent,
+                                paneId: pane.id,
+                                onSelectNode: { _ in },
+                                onPinNode: { _, _, _ in },
+                                onSwitchLens: { store.setSplitPaneLens(pane.id, lens: $0) },
+                                onInspectInSystem: { _ in },
+                                onSplitPane: { l, sc in store.addSplitPane(lens: l, scope: sc) },
+                                onPopOut: { l, sc in
+                                    if let repo = store.activeRepo {
+                                        openWindow(value: DetachedCanvasPayload(repoPath: repo, lens: l, scope: sc))
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+
+                if store.viewMode == .split || store.viewMode == .docs,
+                   let repo = store.activeRepo,
+                   let docPath = store.selectedDocPath ?? store.docs.first?.relPath {
+                    if store.viewMode == .split { Divider() }
+                    DocReaderView(
+                        repoPath: repo,
+                        docRelPath: docPath,
+                        theme: theme,
+                        accentHex: accent,
+                        onOpenPopOut: {
+                            openWindow(value: DetachedDocPayload(repoPath: repo, docRelPath: docPath))
+                        }
                     )
                 }
             }
         }
-        .gesture(
-            DragGesture().onChanged { val in
-                offset = CGSize(width: offset.width + val.translation.width * 0.08, height: offset.height + val.translation.height * 0.08)
-            }
-        )
-        .gesture(
-            MagnificationGesture().onChanged { mag in
-                zoom = min(2.4, max(0.3, mag))
-            }
-        )
     }
 
-    private var inspectorPane: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("LIVE MERMAID (GITHUB / ASTRO)")
-                    .font(.caption2.bold())
-                    .foregroundColor(.secondary)
-                Text(MermaidCodec.emitMermaid(graph: store.graph, syncId: "macos-live"))
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .textSelection(.enabled)
-            }
-            .padding(10)
-        }
-        .frame(width: 280)
-        .background(Color(hex: store.theme.panelHex).opacity(0.85))
-    }
+    // MARK: - Status Bar
 
-    private var statusBar: some View {
-        HStack {
-            Text("Idle 0.0% CPU · FSEvents Kernel Watcher")
+    private func statusBar(theme: CosmosTheme, accent: String) -> some View {
+        HStack(spacing: 10) {
+            Text("FSEvents Kernel Watcher · Pure Swift")
+            if let doc = store.doctor {
+                Text("· Health \(doc.healthScore)%")
+                    .foregroundColor(doc.healthScore >= 85 ? .green : .orange)
+            }
+            if let drift = store.commitDrift, drift.totalCommitsAhead > 0 {
+                Text("· \(drift.totalCommitsAhead) commit(s) ahead")
+                    .foregroundColor(Color(hex: theme.goldHex))
+            }
             Spacer()
             Text("\(store.graph.nodes.count) nodes · \(store.docs.count) docs")
         }
         .font(.caption2)
-        .foregroundColor(.secondary)
+        .foregroundColor(Color(hex: theme.textMutedHex))
         .padding(.horizontal, 12)
         .frame(height: 24)
-        .background(Color(hex: store.theme.panelHex))
-    }
-
-    private var settingsSheet: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Observatory Themes").font(.headline)
-            Picker("Theme", selection: $store.themeId) {
-                ForEach(CosmosTheme.presets) { t in
-                    Text(t.label).tag(t.id)
-                }
-            }
-            HStack {
-                Spacer()
-                Button("Done") { store.settingsOpen = false }
-            }
-        }
-        .padding(20)
-        .frame(width: 420)
-    }
-}
-
-struct NewProjectSheet: View {
-    @ObservedObject var store: ObservatoryStore
-    @State private var name: String = "my-system-docs"
-    @State private var template: String = "markdown-docs"
-    @State private var initGit: Bool = true
-    @State private var parentURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Developer")
-    @State private var errorText: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Create New dCosmos Project").font(.headline)
-            TextField("Project Name", text: $name)
-            HStack {
-                Text(parentURL.path).font(.caption).lineLimit(1).truncationMode(.middle)
-                Spacer()
-                Button("Choose Folder…") {
-                    let panel = NSOpenPanel()
-                    panel.canChooseDirectories = true
-                    panel.canChooseFiles = false
-                    panel.canCreateDirectories = true
-                    if panel.runModal() == .OK, let url = panel.url {
-                        parentURL = url
-                    }
-                }
-            }
-            Picker("Template", selection: $template) {
-                Text("Markdown + ADRs").tag("markdown-docs")
-                Text("Astro Starlight (.mdx)").tag("astro-starlight")
-            }
-            Toggle("Initialize Git repository (git init -b main)", isOn: $initGit)
-            if let errorText = errorText {
-                Text(errorText).font(.caption).foregroundColor(.red)
-            }
-            HStack {
-                Spacer()
-                Button("Cancel") { store.newProjectOpen = false }
-                Button("Create & Open") {
-                    do {
-                        try store.createProject(parentURL: parentURL, name: name, template: template, initGit: initGit)
-                        store.newProjectOpen = false
-                    } catch {
-                        errorText = error.localizedDescription
-                    }
-                }
-                .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(20)
-        .frame(width: 440)
+        .background(Color(hex: theme.panelHex))
     }
 }
 
@@ -295,12 +465,33 @@ struct BrandLogoView: View {
 }
 
 struct VisualEffectBackground: NSViewRepresentable {
+    let effect: BackdropEffect
+
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.blendingMode = .behindWindow
-        view.material = .hudWindow
         view.state = .active
+        applyMaterial(view)
         return view
     }
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        applyMaterial(nsView)
+    }
+
+    private func applyMaterial(_ view: NSVisualEffectView) {
+        switch effect {
+        case .none:
+            view.state = .inactive
+        case .hudWindow:
+            view.state = .active
+            view.material = .hudWindow
+        case .sidebar:
+            view.state = .active
+            view.material = .sidebar
+        case .underWindowBackground:
+            view.state = .active
+            view.material = .underWindowBackground
+        }
+    }
 }

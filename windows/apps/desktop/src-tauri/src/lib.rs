@@ -1,3 +1,5 @@
+mod updater;
+
 use dcosmos_cache::SymbolCache;
 use dcosmos_core::{
     compute_blueprint_diff, evaluate_rules, load_rules_file, merge_diff_into_graph, slug_id,
@@ -1330,6 +1332,7 @@ async fn generate_system_map_with_cli(
     app: AppHandle,
     repo_path: String,
     cli_id: String,
+    workspace_paths: Option<Vec<String>>,
 ) -> Result<String, String> {
     let app_for_log = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1357,8 +1360,27 @@ async fn generate_system_map_with_cli(
         let target_file = root.join("docs").join("architecture.md");
         let before_content = fs::read_to_string(&target_file).ok();
 
+        let extra_projects: Vec<String> = workspace_paths
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| {
+                let pb = PathBuf::from(p);
+                pb.is_dir() && pb != root
+            })
+            .take(12)
+            .collect();
+        let scope_note = if extra_projects.is_empty() {
+            format!("Analyze the repository '{repo_name}' (and any obvious external services, databases, cloud configs, or sibling projects referenced in config/code).")
+        } else {
+            format!(
+                "Analyze this multi-project workspace (projects: {}) and write the unified system map into {}/docs/architecture.md.",
+                extra_projects.join(", "),
+                repo_path
+            )
+        };
+
         let prompt = format!(
-            "Analyze the repository '{repo_name}' (and any obvious external services, databases, cloud configs, or sibling projects referenced in config/code). Create or update docs/architecture.md with YAML frontmatter (title, type: system-map) and a single ```mermaid flowchart LR block showing the high-level cross-project architecture with clear labels for services, databases, queues, and external APIs. Keep surrounding prose concise."
+            "{scope_note} Create or update docs/architecture.md with YAML frontmatter (title, type: system-map) and a single ```mermaid flowchart LR block showing the high-level cross-project architecture with clear labels for services, databases, queues, and external APIs. Group services inside Mermaid `subgraph` blocks by execution zone (Edge, Cloud, Local, External) and add `%% @dcosmos-zone id=\"<subgraphId>\" kind=\"edge|cloud|local|ci|external\" label=\"<label>\"` plus `%% @dcosmos-icon id=\"<nodeId>\" icon=\"<icon>\"` directives (icons: mail, worker, cloud, database, kv, storage, queue, cron, auth, api, web, desktop, mobile, ai, billing, docs, git, cli, service). Keep surrounding prose concise."
         );
 
         let agy_prompt = format!(
@@ -1366,24 +1388,37 @@ async fn generate_system_map_with_cli(
         );
 
         let cli_args: Vec<String> = match cli_id.as_str() {
-            "codex" => vec![
-                "exec".into(),
-                "--approve-for-me".into(),
-                "--skip-git-repo-check".into(),
-                "-C".into(),
-                repo_path.clone(),
-                prompt.clone(),
-            ],
-            "agy" => vec![
-                "--add-dir".into(),
-                repo_path.clone(),
-                "--mode".into(),
-                "accept-edits".into(),
-                "--print-timeout".into(),
-                "180s".into(),
-                "-p".into(),
-                agy_prompt,
-            ],
+            "codex" => {
+                let mut args = vec![
+                    "exec".into(),
+                    "--approve-for-me".into(),
+                    "--skip-git-repo-check".into(),
+                    "-C".into(),
+                    repo_path.clone(),
+                ];
+                for p in &extra_projects {
+                    args.push("--add-dir".into());
+                    args.push(p.clone());
+                }
+                args.push(prompt.clone());
+                args
+            }
+            "agy" => {
+                let mut args = vec!["--add-dir".into(), repo_path.clone()];
+                for p in &extra_projects {
+                    args.push("--add-dir".into());
+                    args.push(p.clone());
+                }
+                args.extend([
+                    "--mode".into(),
+                    "accept-edits".into(),
+                    "--print-timeout".into(),
+                    "180s".into(),
+                    "-p".into(),
+                    agy_prompt,
+                ]);
+                args
+            }
             "claude" | "gemini" => vec!["-p".into(), prompt.clone()],
             _ => {
                 let msg = format!("Unsupported CLI id: {cli_id}");
@@ -1483,6 +1518,11 @@ async fn generate_system_map_with_cli(
         let after_content = fs::read_to_string(&target_file).ok();
         match (before_content.as_deref(), after_content.as_deref()) {
             (None, Some(after)) => {
+                if let Some(oid) = dcosmos_git::resolve_head_oid_fast(&root) {
+                    let mut m = std::collections::BTreeMap::new();
+                    m.insert(repo_name.to_string(), oid);
+                    let _ = stamp_project_commits_in_arch_md(&target_file, &m, &chrono::Utc::now().to_rfc3339());
+                }
                 emit_debug_log(
                     &app_for_log,
                     "agent",
@@ -1495,6 +1535,11 @@ async fn generate_system_map_with_cli(
                 Ok("docs/architecture.md".to_string())
             }
             (Some(before), Some(after)) if before != after => {
+                if let Some(oid) = dcosmos_git::resolve_head_oid_fast(&root) {
+                    let mut m = parse_project_commits_from_arch_md(after);
+                    m.insert(repo_name.to_string(), oid);
+                    let _ = stamp_project_commits_in_arch_md(&target_file, &m, &chrono::Utc::now().to_rfc3339());
+                }
                 emit_debug_log(
                     &app_for_log,
                     "agent",
@@ -1557,6 +1602,7 @@ async fn generate_element_logic_with_cli(
     element_name: String,
     scope_path: Option<String>,
     cli_id: String,
+    docs_repo_path: Option<String>,
 ) -> Result<String, String> {
     let app_for_log = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1565,9 +1611,21 @@ async fn generate_element_logic_with_cli(
         use std::time::Instant;
 
         let started = Instant::now();
-        let root = PathBuf::from(&repo_path);
-        if !root.is_dir() {
+        let code_root = PathBuf::from(&repo_path);
+        if !code_root.is_dir() {
             let msg = format!("Directory does not exist: {repo_path}");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            return Err(msg);
+        }
+        let docs_root_str = docs_repo_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&repo_path)
+            .to_string();
+        let docs_root = PathBuf::from(&docs_root_str);
+        if !docs_root.is_dir() {
+            let msg = format!("Docs repository does not exist: {docs_root_str}");
             emit_debug_log(&app_for_log, "agent", "error", &msg);
             return Err(msg);
         }
@@ -1579,7 +1637,7 @@ async fn generate_element_logic_with_cli(
 
         let slug = dcosmos_core::slug_id(&element_name);
         let rel_target = format!("docs/flows/{slug}.md");
-        let target_file = root.join(&rel_target);
+        let target_file = docs_root.join(&rel_target);
         if let Some(parent) = target_file.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -1588,33 +1646,51 @@ async fn generate_element_logic_with_cli(
             .as_deref()
             .map(|s| format!(" focusing on '{s}'"))
             .unwrap_or_default();
+        let write_dest = if docs_root != code_root {
+            target_file.to_string_lossy().to_string()
+        } else {
+            rel_target.clone()
+        };
 
         let prompt = format!(
-            "Analyze how '{element_name}' works logically inside this repository{scope_hint}. Create or update {rel_target} with YAML frontmatter (title, type: logic-flow, element: {element_name}) and a single ```mermaid flowchart TD block showing the exact step-by-step logical execution flow: triggers/entrypoints (pill `([...])`), decision branches (diamond `{{...}}` with `|yes|` / `|no|` labels), processing steps (`[...]`), external I/O and runtime bindings (`[(...)]`), and error/reject paths. Follow with concise bullet points citing key files and line numbers."
+            "Analyze how '{element_name}' works logically inside this repository ({repo_path}){scope_hint}. Create or update {write_dest} with YAML frontmatter (title, type: logic-flow, element: {element_name}) and a single ```mermaid flowchart TD block showing the exact step-by-step logical execution flow: triggers/entrypoints (pill `([...])`), decision branches (diamond `{{...}}` with `|yes|` / `|no|` labels), processing steps (`[...]`), external I/O and runtime bindings (`[(...)]`), and error/reject paths. Follow with concise bullet points citing key files and line numbers."
         );
         let agy_prompt = format!(
             "{prompt} Use file read/list/write tools directly rather than shell commands so headless mode can complete without permission prompts."
         );
 
         let cli_args: Vec<String> = match cli_id.as_str() {
-            "codex" => vec![
-                "exec".into(),
-                "--approve-for-me".into(),
-                "--skip-git-repo-check".into(),
-                "-C".into(),
-                repo_path.clone(),
-                prompt.clone(),
-            ],
-            "agy" => vec![
-                "--add-dir".into(),
-                repo_path.clone(),
-                "--mode".into(),
-                "accept-edits".into(),
-                "--print-timeout".into(),
-                "180s".into(),
-                "-p".into(),
-                agy_prompt,
-            ],
+            "codex" => {
+                let mut args = vec![
+                    "exec".into(),
+                    "--approve-for-me".into(),
+                    "--skip-git-repo-check".into(),
+                    "-C".into(),
+                    repo_path.clone(),
+                ];
+                if docs_root != code_root {
+                    args.push("--add-dir".into());
+                    args.push(docs_root_str.clone());
+                }
+                args.push(prompt.clone());
+                args
+            }
+            "agy" => {
+                let mut args = vec!["--add-dir".into(), repo_path.clone()];
+                if docs_root != code_root {
+                    args.push("--add-dir".into());
+                    args.push(docs_root_str.clone());
+                }
+                args.extend([
+                    "--mode".into(),
+                    "accept-edits".into(),
+                    "--print-timeout".into(),
+                    "180s".into(),
+                    "-p".into(),
+                    agy_prompt,
+                ]);
+                args
+            }
             "claude" | "gemini" => vec!["-p".into(), prompt.clone()],
             _ => {
                 let msg = format!("Unsupported CLI id: {cli_id}");
@@ -1639,7 +1715,7 @@ async fn generate_element_logic_with_cli(
             c
         };
 
-        cmd.current_dir(&root)
+        cmd.current_dir(&code_root)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1654,7 +1730,7 @@ async fn generate_element_logic_with_cli(
             &app_for_log,
             "agent",
             "info",
-            format!("Explaining logic for '{element_name}' via {cli_id} -> {rel_target}"),
+            format!("Explaining logic for '{element_name}' via {cli_id} -> {}", target_file.display()),
         );
 
         let mut child = cmd.spawn().map_err(|e| {
@@ -1732,6 +1808,911 @@ async fn generate_element_logic_with_cli(
                 Err(msg)
             }
         }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn compute_source_files_hash(root: &Path, source_files: &[String]) -> Option<String> {
+    if source_files.is_empty() {
+        return None;
+    }
+    let mut buf = Vec::new();
+    let mut sorted = source_files.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    let mut found_any = false;
+    for rel in sorted {
+        let p = root.join(&rel);
+        if let Ok(bytes) = fs::read(&p) {
+            found_any = true;
+            buf.extend_from_slice(rel.as_bytes());
+            buf.push(0);
+            buf.extend_from_slice(&bytes);
+            buf.push(0);
+        }
+    }
+    if !found_any {
+        return None;
+    }
+    Some(dcosmos_cache::SymbolCache::hash_bytes(&buf))
+}
+
+fn parse_frontmatter_note(
+    raw: &str,
+    default_screen_key: &str,
+    rel_path: &str,
+    current_hash: Option<String>,
+) -> dcosmos_core::ScreenMemoryNote {
+    let mut screen_key = default_screen_key.to_string();
+    let mut title = default_screen_key.to_string();
+    let mut mode = "summary".to_string();
+    let mut source_files: Vec<String> = Vec::new();
+    let mut source_hash: Option<String> = None;
+    let mut anchored_commit: Option<String> = None;
+    let mut updated_at = String::new();
+    let mut body = raw.to_string();
+
+    if let Some(after_start) = raw.strip_prefix("---\n").or_else(|| raw.strip_prefix("---\r\n")) {
+        if let Some(end_idx) = after_start.find("\n---").or_else(|| after_start.find("\r\n---")) {
+            let fm = &after_start[..end_idx];
+            let rest = &after_start[end_idx..];
+            body = rest
+                .trim_start_matches('\r')
+                .trim_start_matches('\n')
+                .trim_start_matches("---")
+                .trim_start_matches('\r')
+                .trim_start_matches('\n')
+                .to_string();
+            for line in fm.lines() {
+                if let Some((k, v)) = line.split_once(':') {
+                    let key = k.trim();
+                    let val = v.trim().trim_matches('"').trim_matches('\'');
+                    match key {
+                        "screenKey" => screen_key = val.to_string(),
+                        "title" => title = val.to_string(),
+                        "mode" => mode = val.to_string(),
+                        "sourceHash" if !val.is_empty() => source_hash = Some(val.to_string()),
+                        "anchoredCommit" if !val.is_empty() => anchored_commit = Some(val.to_string()),
+                        "updatedAt" => updated_at = val.to_string(),
+                        "sourceFiles" => {
+                            let inner = val.trim_matches(|c| c == '[' || c == ']');
+                            source_files = inner
+                                .split(',')
+                                .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    let is_stale = match (&source_hash, &current_hash) {
+        (Some(saved), Some(cur)) => saved != cur,
+        _ => false,
+    };
+
+    dcosmos_core::ScreenMemoryNote {
+        screen_key,
+        title,
+        mode,
+        rel_path: rel_path.to_string(),
+        source_files,
+        source_hash,
+        current_hash,
+        anchored_commit,
+        is_stale,
+        updated_at,
+        body,
+    }
+}
+
+fn format_frontmatter_note(note: &dcosmos_core::ScreenMemoryNote) -> String {
+    let files_list = note
+        .source_files
+        .iter()
+        .map(|f| format!("\"{}\"", f.replace('"', "\\\"")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let hash_line = note.source_hash.as_deref().unwrap_or("");
+    let commit_line = note.anchored_commit.as_deref().unwrap_or("");
+    format!(
+        "---\nscreenKey: \"{}\"\ntitle: \"{}\"\nmode: \"{}\"\nsourceFiles: [{}]\nsourceHash: \"{}\"\nanchoredCommit: \"{}\"\nupdatedAt: \"{}\"\n---\n\n{}\n",
+        note.screen_key.replace('"', "\\\""),
+        note.title.replace('"', "\\\""),
+        note.mode.replace('"', "\\\""),
+        files_list,
+        hash_line,
+        commit_line,
+        note.updated_at,
+        note.body.trim()
+    )
+}
+
+fn is_topology_manifest(rel_path: &str) -> bool {
+    let low = rel_path.to_ascii_lowercase();
+    low.ends_with("wrangler.toml")
+        || low.ends_with("wrangler.json")
+        || low.ends_with("wrangler.jsonc")
+        || low.ends_with("cargo.toml")
+        || low.ends_with("package.json")
+        || low.ends_with("dockerfile")
+        || low.ends_with("docker-compose.yml")
+        || low.ends_with("fly.toml")
+        || low.ends_with("schema.prisma")
+        || low.ends_with(".sql")
+}
+
+fn parse_project_commits_from_arch_md(raw: &str) -> std::collections::BTreeMap<String, String> {
+    let mut map = std::collections::BTreeMap::new();
+    let Some(after_start) = raw.strip_prefix("---\n").or_else(|| raw.strip_prefix("---\r\n")) else {
+        return map;
+    };
+    let Some(end_idx) = after_start.find("\n---").or_else(|| after_start.find("\r\n---")) else {
+        return map;
+    };
+    let fm = &after_start[..end_idx];
+    let mut in_commits = false;
+    for line in fm.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("projectCommits:") {
+            in_commits = true;
+            continue;
+        }
+        if in_commits {
+            if !line.starts_with(' ') && !line.starts_with('\t') && !trimmed.is_empty() {
+                in_commits = false;
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once(':') {
+                let key = k.trim().trim_matches('"').trim_matches('\'').to_string();
+                let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
+                if !key.is_empty() && val.len() >= 7 && val.chars().all(|c| c.is_ascii_hexdigit()) {
+                    map.insert(key, val);
+                }
+            }
+        } else if let Some((k, v)) = trimmed.split_once(':') {
+            if k.trim() == "anchoredCommit" {
+                let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
+                if val.len() >= 7 && val.chars().all(|c| c.is_ascii_hexdigit()) {
+                    map.insert("*".to_string(), val);
+                }
+            }
+        }
+    }
+    map
+}
+
+fn stamp_project_commits_in_arch_md(
+    arch_path: &Path,
+    commits: &std::collections::BTreeMap<String, String>,
+    now_iso: &str,
+) -> Result<(), String> {
+    if !arch_path.is_file() {
+        return Ok(());
+    }
+    let raw = fs::read_to_string(arch_path).map_err(|e| e.to_string())?;
+    let mut commits_block = String::from("projectCommits:\n");
+    for (k, v) in commits {
+        let short = if v.len() > 12 { &v[..12] } else { v.as_str() };
+        commits_block.push_str(&format!("  \"{}\": \"{}\"\n", k.replace('"', "\\\""), short));
+    }
+
+    let updated = if let Some(after_start) = raw.strip_prefix("---\n").or_else(|| raw.strip_prefix("---\r\n")) {
+        if let Some(end_idx) = after_start.find("\n---").or_else(|| after_start.find("\r\n---")) {
+            let fm = &after_start[..end_idx];
+            let tail = &after_start[end_idx..];
+            let mut kept = Vec::new();
+            let mut skipping_commits = false;
+            for line in fm.lines() {
+                let t = line.trim();
+                if t.starts_with("projectCommits:") {
+                    skipping_commits = true;
+                    continue;
+                }
+                if t.starts_with("anchoredAt:") {
+                    continue;
+                }
+                if skipping_commits {
+                    if !line.starts_with(' ') && !line.starts_with('\t') && !t.is_empty() {
+                        skipping_commits = false;
+                        kept.push(line.to_string());
+                    }
+                    continue;
+                }
+                kept.push(line.to_string());
+            }
+            format!(
+                "---\n{}\nanchoredAt: \"{}\"\n{}{}",
+                kept.join("\n"),
+                now_iso,
+                commits_block,
+                tail.trim_start_matches('\r').trim_start_matches('\n')
+            )
+        } else {
+            raw
+        }
+    } else {
+        format!("---\ntitle: System Architecture\ntype: system-map\nanchoredAt: \"{now_iso}\"\n{commits_block}---\n\n{raw}")
+    };
+    fs::write(arch_path, updated).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn search_system(
+    project_paths: Vec<String>,
+    query: String,
+    kind: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<dcosmos_core::SystemSearchHit>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let max_hits = limit.unwrap_or(24).clamp(1, 100);
+    let mut all_hits = Vec::new();
+    for p in project_paths.iter().take(20) {
+        let root = PathBuf::from(p);
+        if !root.is_dir() {
+            continue;
+        }
+        let mut hits = dcosmos_extract::search_repo_cached(&root, q, kind.as_deref(), max_hits);
+        all_hits.append(&mut hits);
+    }
+    all_hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
+    all_hits.truncate(max_hits);
+    Ok(all_hits)
+}
+
+#[tauri::command]
+fn get_workspace_commit_drift(
+    project_paths: Vec<String>,
+    arch_repo_path: Option<String>,
+) -> Result<dcosmos_core::ImpactedArtifactReport, String> {
+    let arch_root = arch_repo_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .or_else(|| project_paths.first().map(PathBuf::from).filter(|p| p.is_dir()));
+    let anchored_map = arch_root
+        .as_ref()
+        .and_then(|r| fs::read_to_string(r.join("docs/architecture.md")).ok())
+        .map(|s| parse_project_commits_from_arch_md(&s))
+        .unwrap_or_default();
+
+    let mut statuses = Vec::new();
+    let mut total_ahead = 0u32;
+    let mut total_impacted = 0u32;
+
+    for p in project_paths.iter().take(24) {
+        let root = PathBuf::from(p);
+        if !root.is_dir() {
+            continue;
+        }
+        let name = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project")
+            .to_string();
+        let head_oid = dcosmos_git::resolve_head_oid_fast(&root);
+        let dirty = dcosmos_git::list_dirty_files(&root);
+        let anchored_commit = anchored_map
+            .get(&name)
+            .or_else(|| anchored_map.get("*"))
+            .cloned();
+
+        let (commits_ahead, changed_files) = match &anchored_commit {
+            Some(base) => {
+                if head_oid.as_deref().is_some_and(|h| h.starts_with(base.as_str()) || base.starts_with(h)) {
+                    (0, dirty.clone())
+                } else {
+                    (
+                        dcosmos_git::commits_ahead_count(&root, base),
+                        dcosmos_git::list_changed_files_since(&root, base),
+                    )
+                }
+            }
+            None => (0, dirty.clone()),
+        };
+
+        let topology_impacted = changed_files.iter().any(|f| is_topology_manifest(f));
+        let mut stale_notes = Vec::new();
+        let notes_dir = root.join(".dcosmos").join("notes");
+        if let Ok(entries) = fs::read_dir(&notes_dir) {
+            for entry in entries.flatten() {
+                let np = entry.path();
+                if np.extension().and_then(|e| e.to_str()) != Some("md") {
+                    continue;
+                }
+                if let Ok(raw) = fs::read_to_string(&np) {
+                    let note = parse_frontmatter_note(&raw, "", "", None);
+                    let touched = note.source_files.iter().any(|sf| changed_files.contains(sf));
+                    let commit_moved = note
+                        .anchored_commit
+                        .as_deref()
+                        .zip(head_oid.as_deref())
+                        .is_some_and(|(a, h)| !h.starts_with(a) && !a.starts_with(h));
+                    if touched || (commit_moved && !dirty.is_empty()) {
+                        stale_notes.push(format!(
+                            ".dcosmos/notes/{}",
+                            entry.file_name().to_string_lossy()
+                        ));
+                    }
+                }
+            }
+        }
+        let mut impacted_docs = Vec::new();
+        if topology_impacted {
+            impacted_docs.push("docs/architecture.md".to_string());
+        }
+        total_ahead = total_ahead.saturating_add(commits_ahead);
+        total_impacted = total_impacted
+            .saturating_add(stale_notes.len() as u32)
+            .saturating_add(impacted_docs.len() as u32);
+
+        statuses.push(dcosmos_core::ProjectCommitStatus {
+            repo_path: p.clone(),
+            name,
+            head_oid,
+            anchored_commit,
+            commits_ahead,
+            dirty_count: dirty.len() as u32,
+            changed_files,
+            topology_impacted,
+            stale_notes,
+            impacted_docs,
+        });
+    }
+
+    let message = if total_impacted > 0 {
+        format!("{total_impacted} artifact(s) impacted across {total_ahead} commit(s) ahead")
+    } else if total_ahead > 0 {
+        format!("{total_ahead} commit(s) ahead — no topology manifests impacted")
+    } else {
+        "All anchored architecture docs are up to date".to_string()
+    };
+
+    Ok(dcosmos_core::ImpactedArtifactReport {
+        projects: statuses,
+        total_commits_ahead: total_ahead,
+        total_impacted_artifacts: total_impacted,
+        digest_path: arch_root
+            .as_ref()
+            .filter(|r| r.join(".dcosmos/system-digest.md").is_file())
+            .map(|_| ".dcosmos/system-digest.md".to_string()),
+        synced_files: Vec::new(),
+        message,
+    })
+}
+
+#[tauri::command]
+async fn sync_impacted_artifacts(
+    app: AppHandle,
+    project_paths: Vec<String>,
+    arch_repo_path: Option<String>,
+    cli_id: Option<String>,
+) -> Result<dcosmos_core::ImpactedArtifactReport, String> {
+    let app_log = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let now_iso = chrono::Utc::now().to_rfc3339();
+        let mut commits_map = std::collections::BTreeMap::new();
+        let mut elements = Vec::new();
+        let mut all_facts = Vec::new();
+        let mut synced_files = Vec::new();
+        let mut diff_context = String::new();
+
+        for p in project_paths.iter().take(24) {
+            let root = PathBuf::from(p);
+            if !root.is_dir() {
+                continue;
+            }
+            let name = root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("project")
+                .to_string();
+            let head_oid = dcosmos_git::resolve_head_oid_fast(&root);
+            if let Some(oid) = &head_oid {
+                commits_map.insert(name.clone(), oid.clone());
+            }
+            let mut cache = SymbolCache::load(&root);
+            let scan = scan_workspace_incremental(&root, &mut cache);
+            let internals = dcosmos_extract::extract_element_internals(&root, &name, None);
+            elements.push(internals);
+            all_facts.extend(scan.facts.clone());
+
+            // Tier-1 instant Rust sync of @dcosmos-sync Mermaid blocks
+            let docs = dcosmos_docs::scan_docs(&root, &scan.facts, None);
+            for doc in &docs {
+                if doc.managed_block_count == 0 {
+                    continue;
+                }
+                if let Ok(n) = dcosmos_docs::apply_managed_patches(&root, &doc.rel_path, |sync| {
+                    let mut g = build_blueprint_graph(
+                        &root.to_string_lossy(),
+                        &scan.facts,
+                        sync.lens,
+                        sync.scope.as_deref(),
+                    );
+                    layout_graph(&mut g, &std::collections::BTreeMap::new());
+                    g
+                }) {
+                    if n > 0 {
+                        synced_files.push(format!("{name}/{}", doc.rel_path));
+                    }
+                }
+            }
+
+            if cli_id.is_some() {
+                let anchored_base = arch_repo_path
+                    .as_deref()
+                    .map(PathBuf::from)
+                    .and_then(|r| fs::read_to_string(r.join("docs/architecture.md")).ok())
+                    .map(|s| parse_project_commits_from_arch_md(&s))
+                    .and_then(|m| m.get(&name).or_else(|| m.get("*")).cloned());
+                let changed = if let Some(base) = &anchored_base {
+                    dcosmos_git::list_changed_files_since(&root, base)
+                } else {
+                    dcosmos_git::list_dirty_files(&root)
+                };
+                if !changed.is_empty() {
+                    let base_ref = anchored_base.as_deref().unwrap_or("HEAD");
+                    let snippet = dcosmos_git::diff_between_for_files(&root, base_ref, &changed, 2500);
+                    if !snippet.trim().is_empty() {
+                        diff_context.push_str(&format!("\n### {name} (changed: {})\n```diff\n{snippet}\n```\n", changed.join(", ")));
+                    } else {
+                        diff_context.push_str(&format!("\n### {name} (changed files: {})\n", changed.join(", ")));
+                    }
+                }
+            }
+        }
+
+        let target_root = arch_repo_path
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .or_else(|| project_paths.first().map(PathBuf::from).filter(|p| p.is_dir()));
+
+        let mut ai_updated = false;
+        if let (Some(cid), Some(root)) = (cli_id.as_deref(), target_root.as_ref()) {
+            if let Some(exe) = locate_cli_executable(cid) {
+                use std::io::{BufRead, BufReader};
+                use std::process::Stdio;
+                let prompt = format!(
+                    "Incremental architecture update request for docs/architecture.md (and any stale .dcosmos/notes/*.md). Only update sections impacted by the changes below — do NOT rewrite unrelated parts. Preserve Mermaid `subgraph` zones, `%% @dcosmos-zone`, and `%% @dcosmos-icon` directives. Also ensure .dcosmos/system-digest.md remains accurate.\n\nChanges since anchored commit:\n{diff_context}"
+                );
+                let agy_prompt = format!(
+                    "{prompt}\nUse file read/list/write tools directly rather than shell commands so headless mode can complete without permission prompts."
+                );
+                let cli_args: Vec<String> = match cid {
+                    "codex" => vec![
+                        "exec".into(),
+                        "--approve-for-me".into(),
+                        "--skip-git-repo-check".into(),
+                        "-C".into(),
+                        root.to_string_lossy().to_string(),
+                        prompt,
+                    ],
+                    "agy" => vec![
+                        "--add-dir".into(),
+                        root.to_string_lossy().to_string(),
+                        "--mode".into(),
+                        "accept-edits".into(),
+                        "--print-timeout".into(),
+                        "180s".into(),
+                        "-p".into(),
+                        agy_prompt,
+                    ],
+                    "claude" | "gemini" => vec!["-p".into(), prompt],
+                    _ => Vec::new(),
+                };
+                if !cli_args.is_empty() {
+                    let lower_exe = exe.to_ascii_lowercase();
+                    let mut cmd = if cfg!(windows) && (lower_exe.ends_with(".cmd") || lower_exe.ends_with(".bat")) {
+                        let mut c = Command::new("cmd");
+                        c.arg("/C").arg(&exe).args(&cli_args);
+                        c
+                    } else if cfg!(windows) && lower_exe.ends_with(".ps1") {
+                        let mut c = Command::new("powershell");
+                        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &exe])
+                            .args(&cli_args);
+                        c
+                    } else {
+                        let mut c = Command::new(&exe);
+                        c.args(&cli_args);
+                        c
+                    };
+                    cmd.current_dir(root)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped());
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        const CREATE_NO_WINDOW: u32 = 0x08000000;
+                        cmd.creation_flags(CREATE_NO_WINDOW);
+                    }
+                    emit_debug_log(
+                        &app_log,
+                        "agent",
+                        "info",
+                        format!("Running targeted AI delta update via {cid} for impacted docs"),
+                    );
+                    if let Ok(mut child) = cmd.spawn() {
+                        let out_app = app_log.clone();
+                        let h1 = child.stdout.take().map(|out| {
+                            std::thread::spawn(move || {
+                                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                                    if !line.trim().is_empty() {
+                                        emit_debug_log(&out_app, "agent", "stdout", line);
+                                    }
+                                }
+                            })
+                        });
+                        let err_app = app_log.clone();
+                        let h2 = child.stderr.take().map(|err| {
+                            std::thread::spawn(move || {
+                                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                                    if !line.trim().is_empty() {
+                                        emit_debug_log(&err_app, "agent", "stderr", line);
+                                    }
+                                }
+                            })
+                        });
+                        let status = child.wait();
+                        if let Some(h) = h1 { let _ = h.join(); }
+                        if let Some(h) = h2 { let _ = h.join(); }
+                        if status.is_ok_and(|s| s.success()) {
+                            ai_updated = true;
+                            synced_files.push(format!("docs/architecture.md (AI delta via {cid})"));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut digest_path = None;
+        if let Some(root) = &target_root {
+            if let Ok(rel) = dcosmos_docs::write_system_digest(root, &commits_map, &elements, &all_facts, &now_iso) {
+                synced_files.push(rel.clone());
+                digest_path = Some(rel);
+            }
+            let arch_file = root.join("docs/architecture.md");
+            if arch_file.is_file() {
+                let _ = stamp_project_commits_in_arch_md(&arch_file, &commits_map, &now_iso);
+                synced_files.push("docs/architecture.md (commit anchor)".to_string());
+            }
+        }
+
+        emit_debug_log(
+            &app_log,
+            "system",
+            "info",
+            format!(
+                "Incremental sync complete (ai_updated={ai_updated}): {} file(s) updated across {} project(s)",
+                synced_files.len(),
+                commits_map.len()
+            ),
+        );
+
+        let mut report = get_workspace_commit_drift(project_paths, arch_repo_path)?;
+        report.digest_path = digest_path;
+        report.synced_files = synced_files;
+        report.message = if ai_updated {
+            format!("Updated {} artifact(s) with AI delta & stamped commit anchors", report.synced_files.len())
+        } else {
+            format!("Synced {} artifact(s) and updated commit anchors", report.synced_files.len())
+        };
+        Ok(report)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn load_screen_memory(
+    repo_path: String,
+    screen_key: String,
+    source_files: Vec<String>,
+    docs_repo_path: Option<String>,
+) -> Result<Option<dcosmos_core::ScreenMemoryNote>, String> {
+    let code_root = PathBuf::from(&repo_path);
+    if !code_root.is_dir() {
+        return Err(format!("Directory does not exist: {repo_path}"));
+    }
+    let docs_root = docs_repo_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| code_root.clone());
+    if !docs_root.is_dir() {
+        return Ok(None);
+    }
+    let slug = dcosmos_core::slug_id(&screen_key);
+    let rel_path = format!(".dcosmos/notes/{slug}.md");
+    let full = docs_root.join(&rel_path);
+    if !full.is_file() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(&full).map_err(|e| e.to_string())?;
+    let current_hash = compute_source_files_hash(&code_root, &source_files);
+    let mut note = parse_frontmatter_note(&raw, &screen_key, &rel_path, current_hash);
+    if note.source_files.is_empty() && !source_files.is_empty() {
+        note.source_files = source_files;
+    }
+    Ok(Some(note))
+}
+
+#[tauri::command]
+fn save_screen_memory(
+    repo_path: String,
+    screen_key: String,
+    title: String,
+    mode: String,
+    source_files: Vec<String>,
+    body: String,
+    docs_repo_path: Option<String>,
+) -> Result<dcosmos_core::ScreenMemoryNote, String> {
+    let code_root = PathBuf::from(&repo_path);
+    if !code_root.is_dir() {
+        return Err(format!("Directory does not exist: {repo_path}"));
+    }
+    let docs_root = docs_repo_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| code_root.clone());
+    if !docs_root.is_dir() {
+        return Err(format!("Docs repository does not exist: {}", docs_root.display()));
+    }
+    let slug = dcosmos_core::slug_id(&screen_key);
+    let rel_path = format!(".dcosmos/notes/{slug}.md");
+    let full = docs_root.join(&rel_path);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let hash = compute_source_files_hash(&code_root, &source_files);
+    let anchored_commit = dcosmos_git::resolve_head_oid_fast(&code_root);
+    let now = chrono::Utc::now().to_rfc3339();
+    let note = dcosmos_core::ScreenMemoryNote {
+        screen_key,
+        title,
+        mode,
+        rel_path,
+        source_files,
+        source_hash: hash.clone(),
+        current_hash: hash,
+        anchored_commit,
+        is_stale: false,
+        updated_at: now,
+        body: body.trim().to_string(),
+    };
+    fs::write(&full, format_frontmatter_note(&note)).map_err(|e| e.to_string())?;
+    Ok(note)
+}
+
+#[tauri::command]
+async fn explain_screen_with_cli(
+    app: AppHandle,
+    repo_path: String,
+    screen_key: String,
+    element_name: String,
+    scope_path: Option<String>,
+    mode: String,
+    source_files: Vec<String>,
+    cli_id: String,
+    docs_repo_path: Option<String>,
+) -> Result<dcosmos_core::ScreenMemoryNote, String> {
+    let app_for_log = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        use std::time::Instant;
+
+        let started = Instant::now();
+        let root = PathBuf::from(&repo_path);
+        if !root.is_dir() {
+            let msg = format!("Directory does not exist: {repo_path}");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            return Err(msg);
+        }
+        let docs_root_str = docs_repo_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&repo_path)
+            .to_string();
+        let docs_root = PathBuf::from(&docs_root_str);
+        if !docs_root.is_dir() {
+            let msg = format!("Docs repository does not exist: {docs_root_str}");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            return Err(msg);
+        }
+        let exe = locate_cli_executable(&cli_id).ok_or_else(|| {
+            let msg = format!("CLI '{cli_id}' is not installed or not in PATH.");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            msg
+        })?;
+
+        let slug = dcosmos_core::slug_id(&screen_key);
+        let rel_target = format!(".dcosmos/notes/{slug}.md");
+        let target_file = docs_root.join(&rel_target);
+        if let Some(parent) = target_file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let scope_hint = scope_path
+            .as_deref()
+            .map(|s| format!(" focusing on '{s}'"))
+            .unwrap_or_default();
+        let write_dest = if docs_root != root {
+            target_file.to_string_lossy().to_string()
+        } else {
+            rel_target.clone()
+        };
+
+        let mode_instruction = match mode.as_str() {
+            "audit" => "Write a concise Failure & Edge-Case Audit: list what can fail, missing validation/retries, auth/security risks, and how errors/rejects are handled, citing exact files and line numbers.",
+            "contracts" => "Write a concise Data & Contract Map: list input parameters/payloads, runtime bindings (KV/D1/R2/Queue/HTTP/env), and step-by-step payload transformations from entry to output.",
+            "walkthrough" => "Write a concise Guided Onboarding Walkthrough: numbered steps explaining how a developer should read this logic from entry to completion, citing exact file:line anchors.",
+            "logic-flow" => "Include a single ```mermaid flowchart TD block showing triggers (`([...])`), decisions (`{...}` with `|yes|`/`|no|`), processing steps (`[...]`), external I/O (`[(...)]`), and error paths, followed by brief bullets.",
+            _ => "Write a crisp Executive Summary (under 200 words): what this element/handler does, why it exists, key inputs/outputs, and side effects.",
+        };
+
+        let prompt = format!(
+            "Analyze '{element_name}' (context: '{screen_key}') in this repository ({repo_path}){scope_hint}. Write clean Markdown to {write_dest} (no YAML frontmatter needed; dCosmos will stamp frontmatter). {mode_instruction}"
+        );
+        let agy_prompt = format!(
+            "{prompt} Use file read/list/write tools directly rather than shell commands so headless mode can complete without permission prompts."
+        );
+
+        let cli_args: Vec<String> = match cli_id.as_str() {
+            "codex" => {
+                let mut args = vec![
+                    "exec".into(),
+                    "--approve-for-me".into(),
+                    "--skip-git-repo-check".into(),
+                    "-C".into(),
+                    repo_path.clone(),
+                ];
+                if docs_root != root {
+                    args.push("--add-dir".into());
+                    args.push(docs_root_str.clone());
+                }
+                args.push(prompt.clone());
+                args
+            }
+            "agy" => {
+                let mut args = vec!["--add-dir".into(), repo_path.clone()];
+                if docs_root != root {
+                    args.push("--add-dir".into());
+                    args.push(docs_root_str.clone());
+                }
+                args.extend([
+                    "--mode".into(),
+                    "accept-edits".into(),
+                    "--print-timeout".into(),
+                    "180s".into(),
+                    "-p".into(),
+                    agy_prompt,
+                ]);
+                args
+            }
+            "claude" | "gemini" => vec!["-p".into(), prompt.clone()],
+            _ => {
+                let msg = format!("Unsupported CLI id: {cli_id}");
+                emit_debug_log(&app_for_log, "agent", "error", &msg);
+                return Err(msg);
+            }
+        };
+
+        let lower_exe = exe.to_ascii_lowercase();
+        let mut cmd = if cfg!(windows) && (lower_exe.ends_with(".cmd") || lower_exe.ends_with(".bat")) {
+            let mut c = Command::new("cmd");
+            c.arg("/C").arg(&exe).args(&cli_args);
+            c
+        } else if cfg!(windows) && lower_exe.ends_with(".ps1") {
+            let mut c = Command::new("powershell");
+            c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &exe])
+                .args(&cli_args);
+            c
+        } else {
+            let mut c = Command::new(&exe);
+            c.args(&cli_args);
+            c
+        };
+
+        cmd.current_dir(&root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        emit_debug_log(
+            &app_for_log,
+            "agent",
+            "info",
+            format!("Explaining '{element_name}' ({mode}) via {cli_id} -> {rel_target}"),
+        );
+
+        let mut child = cmd.spawn().map_err(|e| {
+            let msg = format!("Failed to spawn {cli_id} ({exe}): {e}");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            msg
+        })?;
+
+        let stdout_app = app_for_log.clone();
+        let stdout_handle = child.stdout.take().map(|out| {
+            std::thread::spawn(move || {
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    if !line.trim().is_empty() {
+                        emit_debug_log(&stdout_app, "agent", "stdout", line);
+                    }
+                }
+            })
+        });
+        let stderr_app = app_for_log.clone();
+        let stderr_handle = child.stderr.take().map(|err| {
+            std::thread::spawn(move || {
+                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    if !line.trim().is_empty() {
+                        emit_debug_log(&stderr_app, "agent", "stderr", line);
+                    }
+                }
+            })
+        });
+
+        let status = child.wait().map_err(|e| e.to_string())?;
+        if let Some(h) = stdout_handle {
+            let _ = h.join();
+        }
+        if let Some(h) = stderr_handle {
+            let _ = h.join();
+        }
+
+        let elapsed = started.elapsed().as_secs_f32();
+        if !status.success() {
+            let msg = format!("{cli_id} exited with {status} after {elapsed:.1}s");
+            emit_debug_log(&app_for_log, "agent", "error", &msg);
+            return Err(msg);
+        }
+
+        let raw = fs::read_to_string(&target_file).map_err(|_| {
+            format!("{cli_id} finished in {elapsed:.1}s but did not write {rel_target}")
+        })?;
+        let current_hash = compute_source_files_hash(&root, &source_files);
+        let anchored_commit = dcosmos_git::resolve_head_oid_fast(&root);
+        let parsed = parse_frontmatter_note(&raw, &screen_key, &rel_target, current_hash.clone());
+        let note = dcosmos_core::ScreenMemoryNote {
+            screen_key,
+            title: element_name,
+            mode,
+            rel_path: rel_target,
+            source_files,
+            source_hash: current_hash.clone(),
+            current_hash,
+            anchored_commit,
+            is_stale: false,
+            updated_at: chrono::Utc::now().to_rfc3339(),
+            body: parsed.body.trim().to_string(),
+        };
+        fs::write(&target_file, format_frontmatter_note(&note)).map_err(|e| e.to_string())?;
+        emit_debug_log(
+            &app_for_log,
+            "agent",
+            "info",
+            format!("Saved memory note {} in {elapsed:.1}s", note.rel_path),
+        );
+        Ok(note)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1918,6 +2899,7 @@ fn apply_backdrop_effect(window: tauri::WebviewWindow, effect: String) -> Result
 pub fn run() {
     tauri::Builder::default()
         .manage(ObservatoryState::default())
+        .manage(updater::UpdaterState::default())
         .setup(|app| {
             let show_i = MenuItem::with_id(app, "show", "Open dCosmos", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit dCosmos", true, None::<&str>)?;
@@ -1984,6 +2966,15 @@ pub fn run() {
             inspect_element_internals,
             inspect_element_logic,
             generate_element_logic_with_cli,
+            load_screen_memory,
+            save_screen_memory,
+            explain_screen_with_cli,
+            search_system,
+            get_workspace_commit_drift,
+            sync_impacted_artifacts,
+            updater::updater_app_version,
+            updater::updater_check,
+            updater::updater_install_and_restart,
         ])
         .run(tauri::generate_context!())
         .expect("error while running dCosmos");

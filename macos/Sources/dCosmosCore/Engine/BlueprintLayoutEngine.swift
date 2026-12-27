@@ -1,6 +1,6 @@
 import Foundation
 
-public struct AnchorCoordinate {
+public struct AnchorCoordinate: Codable, Equatable {
     public var x: Double
     public var y: Double
     public var pinned: Bool
@@ -12,10 +12,33 @@ public struct AnchorCoordinate {
     }
 }
 
-/// Pure-Swift Incremental Anchored Sugiyama layout with orthogonal edge routing.
+/// Pure-Swift Incremental Anchored Sugiyama layout with ER/Sequence sizing and orthogonal edge routing.
 public enum BlueprintLayoutEngine {
     public static func layout(graph: inout BlueprintGraph, anchors: [String: AnchorCoordinate] = [:]) {
         guard !graph.nodes.isEmpty else { return }
+
+        // Size nodes deterministically based on text & lens
+        for i in graph.nodes.indices {
+            let labelLen = Double(graph.nodes[i].label.count)
+            let subLen = Double(graph.nodes[i].subtitle?.count ?? 0)
+            let baseW = max(180.0, min(320.0, max(labelLen * 8.2, subLen * 6.6) + 42.0))
+            graph.nodes[i].width = baseW
+            if graph.lens == .entityRelation, let cols = graph.erColumns[graph.nodes[i].id] {
+                graph.nodes[i].height = Double(max(72, 46 + min(10, cols.count) * 18))
+            } else {
+                graph.nodes[i].height = 66.0
+            }
+        }
+
+        if graph.lens == .sequence {
+            var xCursor = 64.0
+            for i in graph.nodes.indices {
+                graph.nodes[i].x = xCursor
+                graph.nodes[i].y = 64.0
+                xCursor += graph.nodes[i].width + 72.0
+            }
+            return
+        }
 
         var rank: [String: Int] = [:]
         for n in graph.nodes { rank[n.id] = 0 }
@@ -45,7 +68,7 @@ public enum BlueprintLayoutEngine {
         for layer in layers where !layer.isEmpty {
             let sorted = layer.sorted { graph.nodes[$0].id < graph.nodes[$1].id }
             var yCursor = 64.0
-            var colW = 180.0
+            var colW = 190.0
             for idx in sorted {
                 colW = max(colW, graph.nodes[idx].width)
                 let id = graph.nodes[idx].id
@@ -62,12 +85,11 @@ public enum BlueprintLayoutEngine {
                     graph.nodes[idx].x = xCursor
                     graph.nodes[idx].y = yCursor
                 }
-                yCursor += graph.nodes[idx].height + 40.0
+                yCursor += graph.nodes[idx].height + 42.0
             }
-            xCursor += colW + 110.0
+            xCursor += colW + 115.0
         }
 
-        // Route orthogonal edges
         var nodeMap: [String: BlueprintNode] = [:]
         for n in graph.nodes { nodeMap[n.id] = n }
         for i in graph.edges.indices {

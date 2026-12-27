@@ -1,7 +1,11 @@
 use dcosmos_cache::SymbolCache;
 use dcosmos_core::{slug_id, DiagramLens};
 use dcosmos_docs::{apply_managed_patches, scan_docs};
-use dcosmos_extract::{build_blueprint_graph, scan_workspace_incremental};
+use dcosmos_extract::{
+    build_blueprint_graph, extract_element_internals, extract_handler_logic_flow,
+    scan_workspace_incremental, search_repo_cached,
+};
+use dcosmos_git::{commits_ahead_count, list_changed_files_since, list_dirty_files, resolve_head_oid_fast};
 use dcosmos_layout::layout_graph;
 use dcosmos_mermaid::emit_mermaid;
 use serde_json::{json, Value};
@@ -91,6 +95,42 @@ pub fn handle_mcp_request(repo_root: &Path, raw_json: &str) -> Option<String> {
                             "title": { "type": "string" },
                             "mermaid": { "type": "string" },
                             "summary": { "type": "string" }
+                        }
+                    }
+                },
+                {
+                    "name": "query_system_context",
+                    "description": "Zero-scan read of execution zone, runtime bindings, handler logic flow, and saved .dcosmos/notes memories for an element or handler.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "element": { "type": "string" },
+                            "handlerId": { "type": "string" },
+                            "depth": { "type": "string", "enum": ["overview", "internals", "logic"] },
+                            "includeMemories": { "type": "boolean" }
+                        }
+                    }
+                },
+                {
+                    "name": "search_system",
+                    "description": "Fast ranked search across cached services, handlers, runtime bindings (KV/D1/Queue/env), tables, symbols, and screen memory notes.",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["query"],
+                        "properties": {
+                            "query": { "type": "string" },
+                            "kind": { "type": "string" },
+                            "limit": { "type": "integer" }
+                        }
+                    }
+                },
+                {
+                    "name": "get_architecture_drift_since_commit",
+                    "description": "Checks current Git HEAD and dirty files against anchoredCommit in docs/architecture.md and .dcosmos/notes/*.md to list only impacted artifacts.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "relPath": { "type": "string" }
                         }
                     }
                 }
@@ -332,6 +372,159 @@ fn execute_tool(repo_root: &Path, tool: &str, args: &Value) -> Value {
                 }),
             }
         }
+        "query_system_context" => {
+            let default_el = repo_root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("project");
+            let element = args
+                .get("element")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(default_el);
+            let handler_id = args.get("handlerId").and_then(|v| v.as_str());
+            let depth = args
+                .get("depth")
+                .and_then(|v| v.as_str())
+                .unwrap_or(if handler_id.is_some() { "logic" } else { "internals" });
+            let include_memories = args
+                .get("includeMemories")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+
+            let internals = extract_element_internals(repo_root, element, None);
+            let logic = if depth == "logic" {
+                handler_id
+                    .and_then(|hid| extract_handler_logic_flow(repo_root, element, hid).ok())
+                    .or_else(|| {
+                        internals
+                            .handlers
+                            .first()
+                            .and_then(|h| extract_handler_logic_flow(repo_root, element, &h.id).ok())
+                    })
+            } else {
+                None
+            };
+            let memories: Vec<Value> = if include_memories {
+                let notes_dir = repo_root.join(".dcosmos").join("notes");
+                fs::read_dir(&notes_dir)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("md"))
+                    .filter_map(|e| {
+                        let raw = fs::read_to_string(e.path()).ok()?;
+                        let name = e.file_name().to_string_lossy().to_string();
+                        Some(json!({ "relPath": format!(".dcosmos/notes/{name}"), "preview": raw.chars().take(1200).collect::<String>() }))
+                    })
+                    .take(8)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let head_oid = resolve_head_oid_fast(repo_root);
+            let payload = json!({
+                "element": element,
+                "depth": depth,
+                "headCommit": head_oid,
+                "zone": internals.zone.map(|z| z.as_str()),
+                "runtimeKind": internals.runtime_kind,
+                "bindings": internals.bindings,
+                "handlers": internals.handlers,
+                "logicFlow": logic,
+                "memories": memories
+            });
+            json!({
+                "content": [{ "type": "text", "text": serde_json::to_string_pretty(&payload).unwrap_or_default() }]
+            })
+        }
+        "search_system" => {
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let kind = args.get("kind").and_then(|v| v.as_str());
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+            let hits = search_repo_cached(repo_root, query, kind, limit);
+            json!({
+                "content": [{ "type": "text", "text": serde_json::to_string_pretty(&hits).unwrap_or_default() }]
+            })
+        }
+        "get_architecture_drift_since_commit" => {
+            let rel = args
+                .get("relPath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("docs/architecture.md");
+            let head_oid = resolve_head_oid_fast(repo_root);
+            let dirty = list_dirty_files(repo_root);
+            let mut anchored: Option<String> = None;
+            if let Ok(arch_md) = fs::read_to_string(repo_root.join(rel)) {
+                let repo_name = repo_root
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("");
+                for line in arch_md.lines().take(32) {
+                    let t = line.trim();
+                    if let Some((k, v)) = t.split_once(':') {
+                        let key = k.trim().trim_matches('"');
+                        let val = v.trim().trim_matches('"').trim_matches('\'');
+                        if key == "anchoredCommit" && !val.is_empty() {
+                            anchored = Some(val.to_string());
+                        } else if !repo_name.is_empty() && (key == repo_name || key.ends_with(&format!("/{repo_name}"))) && val.len() >= 7 && val.chars().all(|c| c.is_ascii_hexdigit()) {
+                            anchored = Some(val.to_string());
+                        }
+                    }
+                }
+            }
+            let (commits_ahead, changed_files) = match &anchored {
+                Some(base) => (
+                    commits_ahead_count(repo_root, base),
+                    list_changed_files_since(repo_root, base),
+                ),
+                None => (0, dirty.clone()),
+            };
+            let topology_impacted = changed_files.iter().any(|p| {
+                let low = p.to_ascii_lowercase();
+                low.ends_with("wrangler.toml")
+                    || low.ends_with("wrangler.json")
+                    || low.ends_with("wrangler.jsonc")
+                    || low.ends_with("cargo.toml")
+                    || low.ends_with("package.json")
+                    || low.ends_with("dockerfile")
+                    || low.ends_with("docker-compose.yml")
+                    || low.ends_with("schema.prisma")
+                    || low.ends_with(".sql")
+            });
+            let mut stale_notes = Vec::new();
+            let notes_dir = repo_root.join(".dcosmos").join("notes");
+            if let Ok(entries) = fs::read_dir(&notes_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.extension().and_then(|x| x.to_str()) != Some("md") {
+                        continue;
+                    }
+                    if let Ok(raw) = fs::read_to_string(&p) {
+                        if changed_files.iter().any(|cf| raw.contains(cf)) {
+                            stale_notes.push(format!(
+                                ".dcosmos/notes/{}",
+                                entry.file_name().to_string_lossy()
+                            ));
+                        }
+                    }
+                }
+            }
+            json!({
+                "content": [{
+                    "type": "text",
+                    "text": serde_json::to_string_pretty(&json!({
+                        "headCommit": head_oid,
+                        "anchoredCommit": anchored,
+                        "commitsAhead": commits_ahead,
+                        "dirtyCount": dirty.len(),
+                        "changedFiles": changed_files,
+                        "topologyImpacted": topology_impacted,
+                        "staleNotes": stale_notes
+                    })).unwrap_or_default()
+                }]
+            })
+        }
         _ => json!({ "isError": true, "content": [{ "type": "text", "text": format!("Unknown tool: {tool}") }] }),
     }
 }
@@ -370,6 +563,35 @@ mod tests {
         .unwrap();
         assert!(list_resp.contains("get_system_blueprint"));
         assert!(list_resp.contains("report_agent_focus"));
+        assert!(list_resp.contains("query_system_context"));
+        assert!(list_resp.contains("search_system"));
+        assert!(list_resp.contains("get_architecture_drift_since_commit"));
+
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("wrangler.toml"),
+            "name = \"email-worker\"\n[[kv_namespaces]]\nbinding = \"ALLOWLIST_KV\"\nid = \"1\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/index.ts"),
+            "export default {\n  async email(message: any, env: any) {\n    return env.ALLOWLIST_KV.get(message.from);\n  }\n};\n",
+        )
+        .unwrap();
+        let ctx_resp = handle_mcp_request(
+            &dir,
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"query_system_context","arguments":{"depth":"logic"}}}"#,
+        )
+        .unwrap();
+        assert!(ctx_resp.contains("edge"));
+        assert!(ctx_resp.contains("ALLOWLIST_KV"));
+
+        let search_resp = handle_mcp_request(
+            &dir,
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"search_system","arguments":{"query":"ALLOWLIST_KV"}}}"#,
+        )
+        .unwrap();
+        assert!(search_resp.contains("ALLOWLIST_KV"));
 
         let focus_resp = handle_mcp_request(
             &dir,

@@ -2,6 +2,24 @@
 
 All notable changes to **dCosmos** will be documented in this file.
 
+## [0.4.0] - 2026-12-27
+
+### Added
+- **System View v2 — Execution Zones & Multi-Hop Portion Slicing:**
+  - Deterministic & directive-driven Execution Zones (`edge`, `cloud`, `local`, `ci`, `external`) with `subgraph` and `%% @dcosmos-zone` / `%% @dcosmos-icon` support in 2D and 3D views.
+  - Multi-hop System Slice isolation (`1 hop`, `2 hops`, `Full Chain` + `Shift+Click` multi-select) with a Slice Brief card summarizing crossed zones, triggers, and stores.
+- **Dual-Audience AI Digest, Screen Memories & Commit-Anchored Drift Sync:**
+  - Deterministic `.dcosmos/system-digest.md` generator (`dcosmos-docs::digest`) and `.dcosmos/notes/*.md` Screen Memories with source-file hash and Git `HEAD` commit anchoring.
+  - Zero-spawn `.git/HEAD` OID reader (`dcosmos-git`) and one-click `Sync Impacted & Digest` across workspace projects.
+  - Extended `dcosmos-mcp` with `query_system_context`, `search_system`, and `get_architecture_drift_since_commit`.
+- **Instant System & Logic Omni-Search:**
+  - Ranked pure-Rust search (`dcosmos-extract::search`) across services, handlers, runtime bindings, tables, symbols, and Screen Memories wired into `CommandPalette` (`Ctrl+K`) and in-canvas quick filter (`/`).
+- **Interactive Logic Trace Simulator & In-App Windows Updater:**
+  - Input-driven branch evaluation (`traceSimulator.ts`) with editable handler parameters and step-by-step input/output state deltas.
+  - Built-in GitHub Releases updater (`updater.rs`) with check, download, and one-click install/restart.
+- **macOS Native Edition (`macos/`) Full Parity:**
+  - Pure Swift 5.9+ / SwiftUI / AppKit (`macOS 13+`) implementations for System View (`L0 → L1 → L2`), Execution Zones, System Slice, Trace Simulator, Omni-Search (`⌘K`), `.dcosmos/system-digest.md`, Screen Memories, Commit Drift, 9-tool MCP stdio server, Split/Detached pop-out windows, Docs Doctor, CI/Hooks, Debug Console, and CLI modes.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

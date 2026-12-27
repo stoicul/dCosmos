@@ -1,6 +1,6 @@
 use dcosmos_core::{
-    normalize_rel_path, slug_id, ElementHandlerSummary, ElementInternals, LogicFlowEdge,
-    LogicFlowGraph, LogicFlowNode, LogicNodeRole, RuntimeBinding,
+    normalize_rel_path, slug_id, ElementHandlerSummary, ElementInternals, ExecutionZone,
+    LogicFlowEdge, LogicFlowGraph, LogicFlowNode, LogicNodeRole, LogicParamSpec, RuntimeBinding,
 };
 use ignore::WalkBuilder;
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,6 +66,8 @@ pub fn extract_element_internals(
                 code_snippet: None,
                 bindings: Vec::new(),
                 drill_target: None,
+                condition_expr: None,
+                transform_hint: None,
             });
         }
 
@@ -86,6 +88,8 @@ pub fn extract_element_internals(
             code_snippet: snippet,
             bindings: h.bindings.clone(),
             drill_target: Some(h.id.clone()),
+            condition_expr: None,
+            transform_hint: None,
         });
 
         edges.push(LogicFlowEdge {
@@ -117,6 +121,8 @@ pub fn extract_element_internals(
                     code_snippet: None,
                     bindings: vec![bname.clone()],
                     drill_target: None,
+                    condition_expr: None,
+                    transform_hint: None,
                 });
             }
             edges.push(LogicFlowEdge {
@@ -146,17 +152,21 @@ pub fn extract_element_internals(
                 code_snippet: None,
                 bindings: vec![b.name.clone()],
                 drill_target: None,
+                condition_expr: None,
+                transform_hint: None,
             });
         }
     }
 
     let ai_flow_doc_path = find_ai_flow_doc(repo_root, element_name);
+    let zone = infer_execution_zone(&scan_root, element_name, &runtime_kind, &bindings);
 
     ElementInternals {
         repo_root: repo_root.to_string_lossy().to_string(),
         element_name: element_name.to_string(),
         scope_path: scope_path.map(|s| s.to_string()),
         runtime_kind,
+        zone: Some(zone),
         handlers,
         bindings,
         nodes,
@@ -223,6 +233,8 @@ pub fn extract_handler_logic_flow(
         )),
         bindings: Vec::new(),
         drill_target: None,
+        condition_expr: None,
+        transform_hint: None,
     });
 
     let mut prev_main_id = trigger_id.clone();
@@ -283,6 +295,8 @@ pub fn extract_handler_logic_flow(
                 )),
                 bindings: extract_line_bindings(&catch_body, &manifest_bindings, &mut discovered_bindings),
                 drill_target: None,
+                condition_expr: None,
+                transform_hint: Some("error = caught exception".to_string()),
             });
             edges.push(LogicFlowEdge {
                 id: format!("{}->{}", prev_main_id, nid),
@@ -321,6 +335,8 @@ pub fn extract_handler_logic_flow(
                 )),
                 bindings: line_bindings.clone(),
                 drill_target: None,
+                condition_expr: Some(cond.clone()),
+                transform_hint: None,
             });
 
             let (edge_label, edge_kind) = pending_main_edge_label
@@ -368,6 +384,8 @@ pub fn extract_handler_logic_flow(
                     code_snippet: Some(extract_snippet(&content, line_no, (block_end + 1) as u32)),
                     bindings: line_bindings,
                     drill_target: None,
+                    condition_expr: None,
+                    transform_hint: Some(if is_err { "rejected = true".into() } else { "returned = true".into() }),
                 });
                 edges.push(LogicFlowEdge {
                     id: format!("{}->{}", nid, branch_id),
@@ -410,6 +428,8 @@ pub fn extract_handler_logic_flow(
                 code_snippet: Some(extract_snippet(&content, line_no, (line_no + 2).min((end_idx + 1) as u32))),
                 bindings: Vec::new(),
                 drill_target: None,
+                condition_expr: None,
+                transform_hint: Some("rejected = true".to_string()),
             });
             let (edge_label, _) = pending_main_edge_label
                 .take()
@@ -446,6 +466,8 @@ pub fn extract_handler_logic_flow(
                 code_snippet: Some(extract_snippet(&content, line_no, (line_no + 3).min((end_idx + 1) as u32))),
                 bindings: line_bindings,
                 drill_target: None,
+                condition_expr: None,
+                transform_hint: extract_assignment_target(trimmed),
             });
             let (edge_label, edge_kind) = pending_main_edge_label
                 .take()
@@ -478,6 +500,8 @@ pub fn extract_handler_logic_flow(
                 code_snippet: Some(extract_snippet(&content, line_no, (line_no + 2).min((end_idx + 1) as u32))),
                 bindings: Vec::new(),
                 drill_target: None,
+                condition_expr: None,
+                transform_hint: Some(format!("output = {}", summarize_return_statement(trimmed))),
             });
             let (edge_label, edge_kind) = pending_main_edge_label
                 .take()
@@ -519,6 +543,8 @@ pub fn extract_handler_logic_flow(
                 code_snippet: Some(extract_snippet(&content, line_no, (line_no + 2).min((end_idx + 1) as u32))),
                 bindings: line_bindings,
                 drill_target,
+                condition_expr: None,
+                transform_hint: extract_assignment_target(trimmed),
             });
             let (edge_label, edge_kind) = pending_main_edge_label
                 .take()
@@ -555,6 +581,8 @@ pub fn extract_handler_logic_flow(
             code_snippet: None,
             bindings: Vec::new(),
             drill_target: None,
+            condition_expr: None,
+            transform_hint: Some("completed = true".to_string()),
         });
         edges.push(LogicFlowEdge {
             id: format!("{}->{}", prev_main_id, done_id),
@@ -573,6 +601,22 @@ pub fn extract_handler_logic_flow(
         error_count
     );
 
+    let mut params = extract_signature_params(sig_line);
+    let mut param_names: BTreeSet<String> = params.iter().map(|p| p.name.clone()).collect();
+    for n in &nodes {
+        if let Some(cond) = &n.condition_expr {
+            for ident in extract_condition_identifiers(cond) {
+                if param_names.insert(ident.clone()) {
+                    params.push(LogicParamSpec {
+                        name: ident.clone(),
+                        type_hint: Some("inferred".to_string()),
+                        default_sample: default_sample_for_param(&ident, None),
+                    });
+                }
+            }
+        }
+    }
+
     Ok(LogicFlowGraph {
         repo_root: repo_root.to_string_lossy().to_string(),
         element_name: element_name.to_string(),
@@ -582,11 +626,123 @@ pub fn extract_handler_logic_flow(
         line_start: (start_idx + 1) as u32,
         line_end: (end_idx + 1) as u32,
         summary,
+        params,
         bindings: discovered_bindings.into_values().collect(),
         nodes,
         edges,
         ai_flow_doc_path: find_ai_flow_doc(repo_root, element_name),
     })
+}
+
+fn extract_signature_params(sig_line: &str) -> Vec<LogicParamSpec> {
+    let Some(open) = sig_line.find('(') else {
+        return Vec::new();
+    };
+    let Some(close) = sig_line[open + 1..].find(')') else {
+        return Vec::new();
+    };
+    let inner = sig_line[open + 1..open + 1 + close].trim();
+    if inner.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for part in inner.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() || trimmed == "self" || trimmed == "&self" || trimmed == "&mut self" {
+            continue;
+        }
+        let (raw_name, type_hint) = if let Some((n, t)) = trimmed.split_once(':') {
+            (n.trim(), Some(t.trim().to_string()))
+        } else {
+            (trimmed, None)
+        };
+        let name = raw_name
+            .trim_start_matches("mut ")
+            .trim_end_matches('?')
+            .trim()
+            .to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let default_sample = default_sample_for_param(&name, type_hint.as_deref());
+        out.push(LogicParamSpec {
+            name,
+            type_hint,
+            default_sample,
+        });
+    }
+    out
+}
+
+fn default_sample_for_param(name: &str, type_hint: Option<&str>) -> String {
+    let low = name.to_ascii_lowercase();
+    let tlow = type_hint.unwrap_or("").to_ascii_lowercase();
+    if low == "message" || low.contains("email") {
+        return "{\"from\":\"alice@example.com\",\"to\":\"inbox@example.com\"}".to_string();
+    }
+    if low == "env" {
+        return "{\"ALLOWLIST_KV\":\"ready\"}".to_string();
+    }
+    if low == "ctx" || low == "context" {
+        return "{\"waitUntil\":true}".to_string();
+    }
+    if low.starts_with("is_") || low.starts_with("has_") || low == "allowed" || tlow == "bool" || tlow == "boolean" {
+        return "true".to_string();
+    }
+    if low.contains("count") || low.contains("score") || low.contains("port") || tlow == "number" || tlow.starts_with("u") || tlow.starts_with("i") {
+        return "1".to_string();
+    }
+    if low.contains("req") || low.contains("request") {
+        return "{\"method\":\"POST\",\"url\":\"/api\"}".to_string();
+    }
+    format!("\"{name}_sample\"")
+}
+
+fn extract_condition_identifiers(cond: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in cond.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            cur.push(ch);
+        } else {
+            if !cur.is_empty() {
+                if !matches!(cur.as_str(), "true" | "false" | "null" | "undefined" | "None" | "Some" | "Ok" | "Err")
+                    && !cur.chars().all(|c| c.is_ascii_digit())
+                    && !out.contains(&cur)
+                {
+                    out.push(cur.clone());
+                }
+                cur.clear();
+            }
+        }
+    }
+    if !cur.is_empty()
+        && !matches!(cur.as_str(), "true" | "false" | "null" | "undefined" | "None" | "Some" | "Ok" | "Err")
+        && !cur.chars().all(|c| c.is_ascii_digit())
+        && !out.contains(&cur)
+    {
+        out.push(cur);
+    }
+    out.truncate(4);
+    out
+}
+
+fn extract_assignment_target(trimmed: &str) -> Option<String> {
+    if let Some((lhs, rhs)) = trimmed.split_once('=') {
+        if !lhs.contains("==") && !lhs.contains("!=") {
+            let var = lhs
+                .replace("const ", "")
+                .replace("let ", "")
+                .replace("mut ", "")
+                .replace("var ", "")
+                .trim()
+                .to_string();
+            if !var.is_empty() && var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Some(format!("{var} = {}", truncate_label(rhs.trim().trim_end_matches(';'), 32)));
+            }
+        }
+    }
+    Some(truncate_label(trimmed.trim_end_matches(';'), 38))
 }
 
 fn resolve_scan_root(repo_root: &Path, element_name: &str, scope_path: Option<&str>) -> PathBuf {
@@ -651,6 +807,74 @@ fn detect_runtime_kind(scan_root: &Path, bindings: &[RuntimeBinding]) -> String 
         return "Go Service".to_string();
     }
     "Workspace Element".to_string()
+}
+
+/// Deterministically infers the execution zone (`edge`, `cloud`, `local`, `ci`, `external`)
+/// from repo manifests, runtime kind, bindings, and element name without requiring AI.
+pub fn infer_execution_zone(
+    scan_root: &Path,
+    element_name: &str,
+    runtime_kind: &str,
+    bindings: &[RuntimeBinding],
+) -> ExecutionZone {
+    let low_name = element_name.to_ascii_lowercase();
+    let low_rt = runtime_kind.to_ascii_lowercase();
+
+    if scan_root.join("wrangler.toml").is_file()
+        || scan_root.join("wrangler.json").is_file()
+        || scan_root.join("wrangler.jsonc").is_file()
+        || low_rt.contains("cloudflare")
+        || low_name.contains("worker")
+        || low_name.contains("edge")
+    {
+        return ExecutionZone::Edge;
+    }
+
+    if scan_root.join("src-tauri").is_dir()
+        || scan_root.join("Package.swift").is_file()
+        || low_rt.contains("tauri")
+        || low_rt.contains("desktop")
+        || low_name.contains("cli")
+        || low_name.contains("desktop")
+        || low_name.contains("macos")
+        || low_name.contains("windows")
+    {
+        return ExecutionZone::Local;
+    }
+
+    if low_name.contains("github-actions")
+        || low_name.contains("workflow")
+        || (low_name.contains("ci") && scan_root.join(".github").join("workflows").is_dir())
+    {
+        return ExecutionZone::Ci;
+    }
+
+    if scan_root.join("Dockerfile").is_file()
+        || scan_root.join("docker-compose.yml").is_file()
+        || scan_root.join("fly.toml").is_file()
+        || scan_root.join("railway.json").is_file()
+        || scan_root.join("render.yaml").is_file()
+        || scan_root.join("prisma").is_dir()
+        || bindings.iter().any(|b| matches!(b.kind.as_str(), "d1" | "kv" | "r2" | "queue" | "db"))
+        || low_name.contains("backend")
+        || low_name.contains("server")
+        || low_name.contains("api")
+        || low_name.contains("database")
+        || low_name.contains("postgres")
+    {
+        return ExecutionZone::Cloud;
+    }
+
+    if low_name.contains("stripe")
+        || low_name.contains("resend")
+        || low_name.contains("openai")
+        || low_name.contains("external")
+        || low_name.contains("saas")
+    {
+        return ExecutionZone::External;
+    }
+
+    ExecutionZone::Local
 }
 
 fn extract_manifest_bindings(scan_root: &Path, repo_root: &Path) -> Vec<RuntimeBinding> {

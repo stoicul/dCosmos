@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { computeBlastRadius } from "../features/canvas/BlueprintCanvas";
-import { orbitLensForZoom, getActiveWorkspaceProjects, useAppStore } from "./appStore";
+import {
+  orbitLensForZoom,
+  getActiveWorkspaceProjects,
+  resolveDocsRepoConfig,
+  useAppStore,
+} from "./appStore";
 
 describe("dCosmos appStore & semantic zoom", () => {
   it("maps zoom thresholds to C4 semantic zoom orbits", () => {
@@ -215,5 +220,72 @@ describe("dCosmos appStore & semantic zoom", () => {
     useAppStore.getState().resetSystemToTop();
     expect(useAppStore.getState().workspaceSurface).toBe("system");
     expect(useAppStore.getState().systemDrillStack.length).toBe(1);
+  });
+
+  it("tracks software update check and available release state", async () => {
+    await useAppStore.getState().checkForUpdates(true);
+    expect(useAppStore.getState().updateStatus.state).toBe("upToDate");
+
+    useAppStore.getState().setUpdateStatus({
+      state: "available",
+      release: {
+        version: "0.4.0",
+        tagName: "v0.4.0",
+        releaseNotes: "Visual upgrades",
+        htmlUrl: "https://github.com/stoicul/dCosmos/releases/tag/v0.4.0",
+        assetName: "dcosmos-desktop.exe",
+        downloadUrl: "https://example.com/dcosmos-desktop.exe",
+        assetSize: 1024,
+      },
+    });
+    expect(useAppStore.getState().updateStatus.state).toBe("available");
+  });
+
+  it("configures docs storage in an existing host repo or a separate dedicated docs project", async () => {
+    const wsId = await useAppStore
+      .getState()
+      .createWorkspaceGroup("MultiProj", [
+        "D:\\development\\familyOS\\backend",
+        "D:\\development\\familyOS\\admin",
+      ]);
+
+    // Default follows activeRepo when not pinned
+    let resolved = resolveDocsRepoConfig(
+      useAppStore.getState().settings,
+      useAppStore.getState().workspaces,
+      "D:\\development\\familyOS\\admin"
+    );
+    expect(resolved.mode).toBe("existingRepo");
+    expect(resolved.isPinned).toBe(false);
+    expect(resolved.docsRepoPath).toBe("D:\\development\\familyOS\\admin");
+
+    // Pin to an existing project repository in the multi-project workspace
+    await useAppStore.getState().setDocsStorageConfig({
+      docsStorageMode: "existingRepo",
+      docsRepoPath: "D:\\development\\familyOS\\backend",
+    });
+    resolved = resolveDocsRepoConfig(
+      useAppStore.getState().settings,
+      useAppStore.getState().workspaces,
+      "D:\\development\\familyOS\\admin"
+    );
+    expect(resolved.isPinned).toBe(true);
+    expect(resolved.docsRepoPath).toBe("D:\\development\\familyOS\\backend");
+
+    // Switch to a separate dedicated docs project
+    const createdDocs = await useAppStore
+      .getState()
+      .createSeparateDocsRepo("D:\\development", "familyos-docs", "markdown-docs");
+    expect(createdDocs).toBe("D:\\development\\familyos-docs");
+    resolved = resolveDocsRepoConfig(
+      useAppStore.getState().settings,
+      useAppStore.getState().workspaces,
+      "D:\\development\\familyOS\\admin"
+    );
+    expect(resolved.mode).toBe("separateRepo");
+    expect(resolved.isPinned).toBe(true);
+    expect(resolved.docsRepoPath).toBe("D:\\development\\familyos-docs");
+
+    await useAppStore.getState().deleteWorkspaceGroup(wsId);
   });
 });

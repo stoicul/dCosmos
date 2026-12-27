@@ -2,12 +2,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppSettings,
+  AvailableRelease,
   DiagramLens,
   ElementInternals,
+  ExplainMode,
+  ImpactedArtifactReport,
   LocalAiCli,
   LogicFlowGraph,
   ManagedBlockPatch,
   OpenWorkspacePayload,
+  ScreenMemoryNote,
+  SystemSearchHit,
+  UpdateProgressEvent,
   WorkspaceEntry,
 } from "./types";
 
@@ -32,6 +38,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   workspaceRoots: [],
   autoSyncManagedDocs: false,
   anchorStorage: "inline",
+  docsStorageMode: "existingRepo",
+  docsRepoPath: null,
 };
 
 function makeMockPayload(repoPath: string, lens: DiagramLens): OpenWorkspacePayload {
@@ -448,11 +456,19 @@ export const dcosmosBridge = {
     return invoke<LocalAiCli[]>("detect_local_ai_clis");
   },
 
-  async generateSystemMapWithCli(repoPath: string, cliId: string): Promise<string> {
+  async generateSystemMapWithCli(
+    repoPath: string,
+    cliId: string,
+    workspacePaths?: string[]
+  ): Promise<string> {
     if (!isTauriRuntime()) {
       return "docs/architecture.md";
     }
-    return invoke<string>("generate_system_map_with_cli", { repoPath, cliId });
+    return invoke<string>("generate_system_map_with_cli", {
+      repoPath,
+      cliId,
+      workspacePaths: workspacePaths ?? null,
+    });
   },
 
   async inspectElementInternals(
@@ -466,6 +482,7 @@ export const dcosmosBridge = {
         elementName,
         scopePath: scopePath ?? null,
         runtimeKind: "Cloudflare Email Worker",
+        zone: "edge",
         handlers: [
           {
             id: "src/index.ts::email::6",
@@ -567,6 +584,23 @@ export const dcosmosBridge = {
         lineStart: 6,
         lineEnd: 24,
         summary: "7 steps · 1 decision · 3 I/O · 2 error paths",
+        params: [
+          {
+            name: "message",
+            typeHint: "ForwardableEmailMessage",
+            defaultSample: '{"from":"alice@example.com","to":"inbox@example.com"}',
+          },
+          {
+            name: "env",
+            typeHint: "Env",
+            defaultSample: '{"ALLOWLIST_KV":"ready"}',
+          },
+          {
+            name: "allowed",
+            typeHint: "inferred",
+            defaultSample: "true",
+          },
+        ],
         bindings: [
           { name: "ALLOWLIST_KV", kind: "kv", detail: "KV namespace", sourcePath: "wrangler.toml" },
           { name: "MAIL_DB", kind: "d1", detail: "D1 database", sourcePath: "wrangler.toml" },
@@ -672,7 +706,8 @@ export const dcosmosBridge = {
     repoPath: string,
     elementName: string,
     scopePath: string | null,
-    cliId: string
+    cliId: string,
+    docsRepoPath?: string | null
   ): Promise<string> {
     if (!isTauriRuntime()) {
       return `docs/flows/${elementName.toLowerCase().replace(/[^a-z0-9]+/g, "_")}.md`;
@@ -682,6 +717,199 @@ export const dcosmosBridge = {
       elementName,
       scopePath,
       cliId,
+      docsRepoPath: docsRepoPath ?? null,
+    });
+  },
+
+  async loadScreenMemory(
+    repoPath: string,
+    screenKey: string,
+    sourceFiles: string[],
+    docsRepoPath?: string | null
+  ): Promise<ScreenMemoryNote | null> {
+    if (!isTauriRuntime()) {
+      try {
+        const storageKey = `dcosmos:mem:${docsRepoPath ?? repoPath}:${screenKey}`;
+        const raw = window.localStorage.getItem(storageKey);
+        return raw ? (JSON.parse(raw) as ScreenMemoryNote) : null;
+      } catch {
+        return null;
+      }
+    }
+    return invoke<ScreenMemoryNote | null>("load_screen_memory", {
+      repoPath,
+      screenKey,
+      sourceFiles,
+      docsRepoPath: docsRepoPath ?? null,
+    });
+  },
+
+  async saveScreenMemory(
+    repoPath: string,
+    screenKey: string,
+    title: string,
+    mode: string,
+    sourceFiles: string[],
+    body: string,
+    docsRepoPath?: string | null
+  ): Promise<ScreenMemoryNote> {
+    if (!isTauriRuntime()) {
+      const note: ScreenMemoryNote = {
+        screenKey,
+        title,
+        mode,
+        relPath: `.dcosmos/notes/${screenKey.toLowerCase().replace(/[^a-z0-9]+/g, "_")}.md`,
+        sourceFiles,
+        sourceHash: "mock-hash",
+        currentHash: "mock-hash",
+        isStale: false,
+        updatedAt: new Date().toISOString(),
+        body,
+      };
+      try {
+        window.localStorage.setItem(
+          `dcosmos:mem:${docsRepoPath ?? repoPath}:${screenKey}`,
+          JSON.stringify(note)
+        );
+      } catch {
+        // ignore storage quota errors in preview
+      }
+      return note;
+    }
+    return invoke<ScreenMemoryNote>("save_screen_memory", {
+      repoPath,
+      screenKey,
+      title,
+      mode,
+      sourceFiles,
+      body,
+      docsRepoPath: docsRepoPath ?? null,
+    });
+  },
+
+  async explainScreenWithCli(
+    repoPath: string,
+    screenKey: string,
+    elementName: string,
+    scopePath: string | null,
+    mode: ExplainMode,
+    sourceFiles: string[],
+    cliId: string,
+    docsRepoPath?: string | null
+  ): Promise<ScreenMemoryNote> {
+    if (!isTauriRuntime()) {
+      const mockBody = `### ${elementName} (${mode})\n\n- **Context:** \`${screenKey}\`\n- **Mode:** \`${mode}\`\n- Generated preview note for browser dev mode.`;
+      return this.saveScreenMemory(
+        repoPath,
+        screenKey,
+        elementName,
+        mode,
+        sourceFiles,
+        mockBody,
+        docsRepoPath
+      );
+    }
+    return invoke<ScreenMemoryNote>("explain_screen_with_cli", {
+      repoPath,
+      screenKey,
+      elementName,
+      scopePath,
+      mode,
+      sourceFiles,
+      cliId,
+      docsRepoPath: docsRepoPath ?? null,
+    });
+  },
+
+  async searchSystem(
+    projectPaths: string[],
+    query: string,
+    kind?: string | null,
+    limit = 24
+  ): Promise<SystemSearchHit[]> {
+    if (!isTauriRuntime()) {
+      const q = query.trim().toLowerCase();
+      if (!q) return [];
+      const repo = projectPaths[0] ?? "D:\\development\\dCosmos";
+      const demo: SystemSearchHit[] = [
+        {
+          id: "demo_email",
+          kind: "handler",
+          title: "email()",
+          subtitle: "email · src/index.ts:6",
+          repoPath: repo,
+          elementName: "cloudflare-email-worker",
+          zone: "edge",
+          handlerId: "src/index.ts::email::6",
+          filePath: "src/index.ts",
+          line: 6,
+          score: 90,
+        },
+        {
+          id: "demo_kv",
+          kind: "binding",
+          title: "ALLOWLIST_KV",
+          subtitle: "KV · wrangler.toml",
+          repoPath: repo,
+          elementName: "cloudflare-email-worker",
+          zone: "edge",
+          handlerId: null,
+          filePath: "wrangler.toml",
+          line: null,
+          score: 85,
+        },
+      ];
+      return demo.filter(
+        (h) => h.title.toLowerCase().includes(q) || h.subtitle.toLowerCase().includes(q)
+      );
+    }
+    return invoke<SystemSearchHit[]>("search_system", {
+      projectPaths,
+      query,
+      kind: kind ?? null,
+      limit,
+    });
+  },
+
+  async getWorkspaceCommitDrift(
+    projectPaths: string[],
+    archRepoPath?: string | null
+  ): Promise<ImpactedArtifactReport> {
+    if (!isTauriRuntime()) {
+      return {
+        projects: [],
+        totalCommitsAhead: 0,
+        totalImpactedArtifacts: 0,
+        digestPath: null,
+        syncedFiles: [],
+        message: "All anchored architecture docs are up to date",
+      };
+    }
+    return invoke<ImpactedArtifactReport>("get_workspace_commit_drift", {
+      projectPaths,
+      archRepoPath: archRepoPath ?? null,
+    });
+  },
+
+  async syncImpactedArtifacts(
+    projectPaths: string[],
+    archRepoPath?: string | null,
+    cliId?: string | null
+  ): Promise<ImpactedArtifactReport> {
+    if (!isTauriRuntime()) {
+      return {
+        projects: [],
+        totalCommitsAhead: 0,
+        totalImpactedArtifacts: 0,
+        digestPath: ".dcosmos/system-digest.md",
+        syncedFiles: [".dcosmos/system-digest.md"],
+        message: "Synced .dcosmos/system-digest.md",
+      };
+    }
+    return invoke<ImpactedArtifactReport>("sync_impacted_artifacts", {
+      projectPaths,
+      archRepoPath: archRepoPath ?? null,
+      cliId: cliId ?? null,
     });
   },
 
@@ -744,6 +972,38 @@ export const dcosmosBridge = {
       lens,
       scope: scope ?? null,
       title: title ?? null,
+    });
+  },
+
+  async updaterAppVersion(): Promise<string> {
+    if (!isTauriRuntime()) {
+      return "0.1.0";
+    }
+    return invoke<string>("updater_app_version");
+  },
+
+  async updaterCheck(force = false): Promise<AvailableRelease | null> {
+    if (!isTauriRuntime()) {
+      return null;
+    }
+    return invoke<AvailableRelease | null>("updater_check", { force });
+  },
+
+  async updaterInstallAndRestart(release: AvailableRelease): Promise<void> {
+    if (!isTauriRuntime()) {
+      throw new Error("Auto-update requires the desktop Tauri runtime.");
+    }
+    return invoke<void>("updater_install_and_restart", { release });
+  },
+
+  async onUpdaterProgress(
+    cb: (payload: UpdateProgressEvent) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen<UpdateProgressEvent>("updater-progress", (ev) => {
+      cb(ev.payload);
     });
   },
 
