@@ -189,6 +189,7 @@ pub fn read_mcp_agent_intents(repo_root: &Path) -> Vec<AgentStreamOverlay> {
             declared_intent: Some(ev.task_summary),
             touched_node_ids: ev.target_paths,
             dirty_file_count: 0,
+            dirty_files: Vec::new(),
             last_activity_at_ms: ev.timestamp_ms,
         })
         .collect()

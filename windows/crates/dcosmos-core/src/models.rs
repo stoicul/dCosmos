@@ -296,6 +296,8 @@ pub struct AgentStreamOverlay {
     pub declared_intent: Option<String>,
     pub touched_node_ids: Vec<String>,
     pub dirty_file_count: u32,
+    #[serde(default)]
+    pub dirty_files: Vec<String>,
     pub last_activity_at_ms: i64,
 }
 

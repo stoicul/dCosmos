@@ -119,6 +119,7 @@ export interface AgentStreamOverlay {
   declaredIntent: string | null;
   touchedNodeIds: string[];
   dirtyFileCount: number;
+  dirtyFiles?: string[];
   lastActivityAtMs: number;
 }
 

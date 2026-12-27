@@ -14,7 +14,7 @@ use dcosmos_extract::{
     scan_workspace_incremental, ScanResult,
 };
 use dcosmos_git::{
-    current_branch, install_git_hook, is_git_repo, list_changed_files_since, list_dirty_files,
+    current_branch, install_git_hook, is_git_repo, list_changed_files_since, list_dirty_files_split,
     list_worktrees, read_file_at_ref, run_git,
 };
 use dcosmos_layout::{layout_graph, NodeAnchor};
@@ -112,6 +112,20 @@ fn build_agents(repo_root: &Path, graph: &mut BlueprintGraph) -> Vec<AgentStream
             }
         }
         if !wt.dirty_paths.is_empty() || wt.is_primary {
+            let mod_count = wt.modified_paths.len();
+            let unt_count = wt.untracked_paths.len();
+            let intent = match (mod_count, unt_count) {
+                (0, 0) => "Clean working tree".to_string(),
+                (m, 0) => format!("{m} modified file(s)"),
+                (0, u) => format!("{u} untracked file(s)"),
+                (m, u) => format!("{m} modified · {u} untracked"),
+            };
+            let mut labeled_files: Vec<String> = wt
+                .modified_paths
+                .iter()
+                .map(|p| format!("M {p}"))
+                .collect();
+            labeled_files.extend(wt.untracked_paths.iter().map(|p| format!("?? {p}")));
             agents.push(AgentStreamOverlay {
                 agent_id,
                 label: wt
@@ -122,13 +136,10 @@ fn build_agents(repo_root: &Path, graph: &mut BlueprintGraph) -> Vec<AgentStream
                 source: "worktree".to_string(),
                 worktree_path: wt.path,
                 branch_name: wt.branch,
-                declared_intent: if wt.dirty_paths.is_empty() {
-                    Some("Clean working tree".to_string())
-                } else {
-                    Some(format!("{} modified file(s)", wt.dirty_paths.len()))
-                },
+                declared_intent: Some(intent),
                 touched_node_ids: touched,
-                dirty_file_count: wt.dirty_paths.len() as u32,
+                dirty_file_count: mod_count as u32,
+                dirty_files: labeled_files,
                 last_activity_at_ms: now_ms,
             });
         }
@@ -716,7 +727,7 @@ fn make_workspace_entry(p: &Path) -> Option<WorkspaceEntry> {
         .unwrap_or_else(|| p.to_string_lossy().to_string());
     let has_git = p.join(".git").exists();
     // Avoid spawning `git worktree list` (which re-runs `git status` per worktree) during workspace scan.
-    let dirty = if has_git { list_dirty_files(p).len() as u32 } else { 0 };
+    let dirty = if has_git { list_dirty_files_split(p).0.len() as u32 } else { 0 };
     let wts = if has_git {
         fs::read_dir(p.join(".git").join("worktrees"))
             .map(|rd| 1 + rd.flatten().count() as u32)
@@ -2367,7 +2378,7 @@ fn get_workspace_commit_drift_blocking(
             .unwrap_or("project")
             .to_string();
         let head_oid = dcosmos_git::resolve_head_oid_fast(&root);
-        let dirty = dcosmos_git::list_dirty_files(&root);
+        let (dirty, _) = dcosmos_git::list_dirty_files_split(&root);
         let anchored_commit = anchored_map
             .get(&name)
             .or_else(|| anchored_map.get("*"))
@@ -2599,7 +2610,7 @@ fn preview_working_tree_impact_blocking(
             .and_then(|n| n.to_str())
             .unwrap_or("project")
             .to_string();
-        let dirty = dcosmos_git::list_dirty_files(&root);
+        let (dirty, _) = dcosmos_git::list_dirty_files_split(&root);
         if dirty.is_empty() {
             continue;
         }
@@ -2751,7 +2762,7 @@ async fn explain_wip_with_cli(
         if !root.is_dir() || !is_git_repo(&root) {
             return Err("Not a valid Git repository".to_string());
         }
-        let dirty = dcosmos_git::list_dirty_files(&root);
+        let (dirty, _) = dcosmos_git::list_dirty_files_split(&root);
         if dirty.is_empty() {
             return Err("Working tree is clean — no uncommitted diff to explain.".to_string());
         }

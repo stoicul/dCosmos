@@ -13,6 +13,10 @@ pub struct WorktreeEntry {
     pub branch: Option<String>,
     pub is_primary: bool,
     pub dirty_paths: Vec<String>,
+    #[serde(default)]
+    pub modified_paths: Vec<String>,
+    #[serde(default)]
+    pub untracked_paths: Vec<String>,
 }
 
 /// Safe arg-array `git` runner (never invokes shell interpolation).
@@ -75,21 +79,48 @@ pub fn current_branch_fast(repo_root: &Path) -> Option<String> {
     None
 }
 
-pub fn list_dirty_files(repo_root: &Path) -> Vec<String> {
-    // Use `-unormal` instead of `-uall` so massive untracked folders don't stall git status.
+/// Returns true for generated `.dcosmos/` metadata/cache paths that shouldn't
+/// inflate working-tree "modified file(s)" counts.
+fn is_dcosmos_metadata_path(norm_path: &str) -> bool {
+    let low = norm_path.trim_matches('/').to_ascii_lowercase();
+    low == ".dcosmos"
+        || low.starts_with(".dcosmos/")
+        || low.contains("/.dcosmos/")
+        || low.ends_with("/.dcosmos")
+}
+
+/// Splits `git status --porcelain=v1 -unormal` into `(modified_tracked, untracked)`,
+/// excluding generated `.dcosmos/` metadata directories.
+pub fn list_dirty_files_split(repo_root: &Path) -> (Vec<String>, Vec<String>) {
     let Ok(out) = run_git(repo_root, &["status", "--porcelain=v1", "-unormal"]) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
-    out.lines()
-        .filter_map(|line| {
-            if line.len() < 4 {
-                return None;
-            }
-            let raw = line[3..].trim();
-            let path = raw.split(" -> ").last().unwrap_or(raw).trim_matches('"');
-            Some(normalize_rel_path(path))
-        })
-        .collect()
+    let mut modified = Vec::new();
+    let mut untracked = Vec::new();
+    for line in out.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let status = &line[..2];
+        let raw = line[3..].trim();
+        let path = raw.split(" -> ").last().unwrap_or(raw).trim_matches('"');
+        let norm = normalize_rel_path(path);
+        if is_dcosmos_metadata_path(&norm) {
+            continue;
+        }
+        if status == "??" {
+            untracked.push(norm);
+        } else {
+            modified.push(norm);
+        }
+    }
+    (modified, untracked)
+}
+
+pub fn list_dirty_files(repo_root: &Path) -> Vec<String> {
+    let (mut modified, untracked) = list_dirty_files_split(repo_root);
+    modified.extend(untracked);
+    modified
 }
 
 /// Reads the current Git `HEAD` commit OID in `<0.2 ms` directly from `.git/HEAD`
@@ -252,12 +283,17 @@ pub fn read_file_at_ref(repo_root: &Path, git_ref: &str, rel_path: &str) -> Opti
 /// Discovers the primary repository and all linked `git worktree` checkouts.
 pub fn list_worktrees(repo_root: &Path) -> Vec<WorktreeEntry> {
     let Ok(out) = run_git(repo_root, &["worktree", "list", "--porcelain"]) else {
+        let (modified_paths, untracked_paths) = list_dirty_files_split(repo_root);
+        let mut dirty_paths = modified_paths.clone();
+        dirty_paths.extend(untracked_paths.iter().cloned());
         return vec![WorktreeEntry {
             path: repo_root.to_string_lossy().to_string(),
             head_oid: String::new(),
             branch: current_branch(repo_root),
             is_primary: true,
-            dirty_paths: list_dirty_files(repo_root),
+            dirty_paths,
+            modified_paths,
+            untracked_paths,
         }];
     };
 
@@ -272,14 +308,18 @@ pub fn list_worktrees(repo_root: &Path) -> Vec<WorktreeEntry> {
                  branch: Option<String>| {
         if let Some(p) = path {
             let pb = PathBuf::from(&p);
-            let dirty = list_dirty_files(&pb);
+            let (modified_paths, untracked_paths) = list_dirty_files_split(&pb);
+            let mut dirty_paths = modified_paths.clone();
+            dirty_paths.extend(untracked_paths.iter().cloned());
             let is_primary = entries.is_empty();
             entries.push(WorktreeEntry {
                 path: p,
                 head_oid: head,
                 branch,
                 is_primary,
-                dirty_paths: dirty,
+                dirty_paths,
+                modified_paths,
+                untracked_paths,
             });
         }
     };
@@ -470,6 +510,16 @@ pub fn diff_file_line_hunks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filters_nested_dcosmos_metadata_paths() {
+        assert!(is_dcosmos_metadata_path(".dcosmos/"));
+        assert!(is_dcosmos_metadata_path(".dcosmos/notes/foo.md"));
+        assert!(is_dcosmos_metadata_path("admin/.dcosmos/"));
+        assert!(is_dcosmos_metadata_path("frontend/web/.dcosmos/cache.bin"));
+        assert!(!is_dcosmos_metadata_path("docs/architecture.md"));
+        assert!(!is_dcosmos_metadata_path("src/app.ts"));
+    }
 
     #[test]
     fn parses_unified_diff_hunks_accurately() {

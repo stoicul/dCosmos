@@ -717,10 +717,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     const inScoped =
       activeRepo != null &&
       scoped.some((w) => normalizePathKey(w.path) === normalizePathKey(activeRepo));
-    if (id && scoped.length > 0 && !inScoped) {
-      await get().openRepo(scoped[0].path, undefined, undefined, { preserveSurface: true });
-    } else if (!id && scoped.length > 0 && !activeRepo) {
-      await get().openRepo(scoped[0].path, undefined, undefined, { preserveSurface: true });
+    // Never auto-select the first project when switching workspaces; clear stale selection instead.
+    if (prevId !== id && !inScoped) {
+      set({
+        activeRepo: null,
+        selectedNodeId: null,
+        selectedDocPath: null,
+        graph: null,
+        docs: [],
+        agents: [],
+        doctor: null,
+        mermaidPreview: "",
+      });
     }
   },
 

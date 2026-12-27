@@ -1,5 +1,5 @@
-import React from "react";
-import { Activity, Eye, FolderOpen, GitBranch } from "lucide-react";
+import React, { useState } from "react";
+import { Activity, Eye, FolderOpen, GitBranch, X } from "lucide-react";
 import { dcosmosBridge } from "../../bridge/dcosmosBridge";
 import { useAppStore } from "../../stores/appStore";
 
@@ -10,9 +10,12 @@ export const AgentRadarBar: React.FC = () => {
   const activeRepo = useAppStore((s) => s.activeRepo);
   const followLiveChanges = useAppStore((s) => s.followLiveChanges);
   const toggleFollowLiveChanges = useAppStore((s) => s.toggleFollowLiveChanges);
+  const [openAgentId, setOpenAgentId] = useState<string | null>(null);
+
+  const openAgent = agents.find((a) => a.agentId === openAgentId) ?? null;
 
   return (
-    <div className="radar-bar">
+    <div className="radar-bar" style={{ position: "relative" }}>
       <div className="radar-label">
         <Activity size={13} className="pulse-gold" />
         <span>Changes Radar</span>
@@ -24,9 +27,13 @@ export const AgentRadarBar: React.FC = () => {
           agents.map((a) => (
             <button
               key={a.agentId}
-              className={`agent-pill ${a.source === "mcp" ? "mcp" : ""}`}
-              title={`${a.label}: ${a.declaredIntent ?? ""}`}
-              onClick={() => void dcosmosBridge.openExternalApp(a.worktreePath, "explorer")}
+              className={`agent-pill ${a.source === "mcp" ? "mcp" : ""}${
+                openAgentId === a.agentId ? " active" : ""
+              }`}
+              title={`${a.label}: ${a.declaredIntent ?? ""} (click to list files)`}
+              onClick={() =>
+                setOpenAgentId((cur) => (cur === a.agentId ? null : a.agentId))
+              }
             >
               <span className="agent-dot" />
               <strong>{a.label}</strong>
@@ -35,6 +42,56 @@ export const AgentRadarBar: React.FC = () => {
           ))
         )}
       </div>
+
+      {openAgent && (
+        <div className="radar-files-popover" role="dialog" aria-label="Changed files">
+          <div className="radar-popover-head">
+            <strong>
+              {openAgent.label}
+              {openAgent.declaredIntent ? ` · ${openAgent.declaredIntent}` : ""}
+            </strong>
+            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <button
+                className="ghost-btn"
+                style={{ padding: "2px 7px", fontSize: 10.5 }}
+                onClick={() =>
+                  void dcosmosBridge.openExternalApp(openAgent.worktreePath, "explorer")
+                }
+              >
+                <FolderOpen size={11} /> Folder
+              </button>
+              <button
+                className="icon-btn"
+                title="Close"
+                onClick={() => setOpenAgentId(null)}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          </div>
+          <div className="radar-popover-list">
+            {(openAgent.dirtyFiles ?? []).length === 0 ? (
+              <div className="muted-sm" style={{ padding: "6px 2px" }}>
+                Clean working tree (no modified or untracked source files).
+              </div>
+            ) : (
+              (openAgent.dirtyFiles ?? []).map((entry) => {
+                const isUntracked = entry.startsWith("?? ");
+                const file = isUntracked ? entry.slice(3) : entry.replace(/^M\s+/, "");
+                return (
+                  <div key={entry} className="radar-file-row">
+                    <span className={`radar-file-tag ${isUntracked ? "is-new" : "is-mod"}`}>
+                      {isUntracked ? "??" : "M"}
+                    </span>
+                    <span className="radar-file-path">{file}</span>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="radar-right">
         <button
           type="button"
