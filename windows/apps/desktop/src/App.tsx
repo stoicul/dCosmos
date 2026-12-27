@@ -33,6 +33,7 @@ import { DetachedDocApp } from "./features/docs-studio/DocReaderView";
 import { DebugConsoleDrawer } from "./features/diagnostics/DebugConsoleDrawer";
 import { DocsDoctorModal } from "./features/diagnostics/DocsDoctorModal";
 import { DetachedSystemApp, SystemArchitectureView } from "./features/system/SystemArchitectureView";
+import { DetachedJourneyApp } from "./features/system/DetachedJourneyApp";
 import { DocsInspectorPane } from "./features/docs-studio/DocsInspectorPane";
 import { LensRail } from "./features/lenses/LensRail";
 import { CommandPalette } from "./features/palette/CommandPalette";
@@ -167,7 +168,22 @@ export const App: React.FC = () => {
         if (!st.activeRepo || st.loading) return;
         const norm = (p: string) => p.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
         if (norm(payload.repoRoot) !== norm(st.activeRepo)) return;
-        void st.refreshActiveRepo();
+        void st.refreshActiveRepo().then(() => {
+          const after = useAppStore.getState();
+          if (!after.followLiveChanges || !after.graph) return;
+          const firstChanged = payload.changedPaths[0]?.replace(/\\/g, "/");
+          if (!firstChanged) return;
+          const matchedNode = after.graph.nodes.find((n) =>
+            n.boundPaths.some(
+              (bp) =>
+                firstChanged.includes(bp.replace(/\\/g, "/")) ||
+                bp.replace(/\\/g, "/").includes(firstChanged)
+            )
+          );
+          if (matchedNode) {
+            after.selectNode(matchedNode.id);
+          }
+        });
       })
       .then((fn) => {
         unlistenDelta = fn;
@@ -271,7 +287,43 @@ export const App: React.FC = () => {
     if (injectedSystem?.detachedSystem) {
       return <DetachedSystemApp repoPath={injectedSystem.repo} />;
     }
+    const injectedJourney = (
+      window as unknown as {
+        __DCOSMOS_DETACHED_JOURNEY__?: {
+          detachedJourney?: boolean;
+          repo?: string | null;
+          workspacePaths?: string[];
+          entryNodeId?: string | null;
+          entryHandlerId?: string | null;
+          initialTab?: "impacted" | "routes" | "system" | "saved" | null;
+          diffScope?: "wip" | "head" | "branch" | null;
+        };
+      }
+    ).__DCOSMOS_DETACHED_JOURNEY__;
+    if (injectedJourney?.detachedJourney) {
+      return (
+        <DetachedJourneyApp
+          repoPath={injectedJourney.repo}
+          workspacePaths={injectedJourney.workspacePaths}
+          entryNodeId={injectedJourney.entryNodeId}
+          entryHandlerId={injectedJourney.entryHandlerId}
+          initialTab={injectedJourney.initialTab}
+          initialDiffScope={injectedJourney.diffScope}
+        />
+      );
+    }
     const params = new URLSearchParams(window.location.search);
+    if (params.get("detachedJourney") === "1") {
+      return (
+        <DetachedJourneyApp
+          repoPath={params.get("repo")}
+          entryNodeId={params.get("entryNode")}
+          entryHandlerId={params.get("entryHandler")}
+          initialTab={(params.get("tab") as "impacted" | "routes" | "system" | "saved" | null) ?? null}
+          initialDiffScope={(params.get("scope") as "wip" | "head" | "branch" | null) ?? null}
+        />
+      );
+    }
     if (params.get("detachedSystem") === "1") {
       return <DetachedSystemApp repoPath={params.get("repo")} />;
     }
@@ -540,6 +592,7 @@ export const App: React.FC = () => {
                                 scope: null,
                                 graph,
                                 selectedNodeId,
+                                loading,
                                 isFullscreen: zenZoom,
                                 onToggleFullscreen: toggleZenZoom,
                                 onSelectNode: selectNode,
@@ -570,6 +623,7 @@ export const App: React.FC = () => {
                             scope: p.scope,
                             graph: p.graph,
                             selectedNodeId: p.selectedNodeId,
+                            loading: p.loading,
                             isFullscreen: fullscreenPaneId === p.id,
                             onToggleFullscreen: () =>
                               setFullscreenPaneId(fullscreenPaneId === p.id ? null : p.id),
@@ -641,7 +695,20 @@ export const App: React.FC = () => {
         <span style={{ marginLeft: 8 }}>MCP ready (`dcosmos-cli mcp`)</span>
       </footer>
 
-      {toast && <div className="toast-banner">{toast}</div>}
+      {toast &&
+        (updateStatus.state === "available" && toast.startsWith("Update v") ? (
+          <button
+            type="button"
+            className="toast-banner toast-action-update"
+            onClick={() => void installAvailableUpdate()}
+            title="Click to download, install, and restart dCosmos"
+          >
+            <ArrowDownCircle size={14} />
+            <span>{toast}</span>
+          </button>
+        ) : (
+          <div className="toast-banner">{toast}</div>
+        ))}
 
       <AddProjectModal />
       <CommandPalette />

@@ -103,6 +103,13 @@ struct dCosmosApp: App {
                 Button("Git Hooks & CI/CD") { store.ciHooksOpen = true }
                 Button("Debug & Agent Console") { store.debugConsoleOpen.toggle() }
                 Divider()
+                Button("Check for Updates…") { Task { await store.checkForUpdates(manual: true) } }
+                if let rel = store.updateStatus.availableRelease {
+                    Button("Install Update v\(rel.version) & Restart") {
+                        Task { await store.installAvailableUpdate() }
+                    }
+                }
+                Divider()
                 Button("Settings & Themes…") { store.settingsOpen = true }
                     .keyboardShortcut(",", modifiers: .command)
             }
@@ -143,6 +150,15 @@ struct dCosmosApp: App {
             Divider()
             Button("Refresh Active Workspace") { store.refreshActiveRepo() }
             Button("Sync Impacted & System Digest") { store.syncImpactedArtifacts() }
+            if let rel = store.updateStatus.availableRelease {
+                Button("Update to v\(rel.version) & Restart") {
+                    Task { await store.installAvailableUpdate() }
+                }
+            } else {
+                Button("Check for Updates…") {
+                    Task { await store.checkForUpdates(manual: true) }
+                }
+            }
             Divider()
             Button("Quit") { NSApplication.shared.terminate(nil) }
         }

@@ -8,6 +8,8 @@ describe("serviceIcons", () => {
     expect(inferServiceIcon("MAIL_DB", "postgres", "database")).toBe("database");
     expect(inferServiceIcon("auth-gateway", "oauth2", "service")).toBe("auth");
     expect(inferServiceIcon("dcosmos-desktop", "tauri", "service")).toBe("desktop");
+    expect(inferServiceIcon("macOS dCosmos executable (check, sync, MCP)", "stdio", "cli")).toBe("cli");
+    expect(inferServiceIcon("business-rules", "service", "service")).toBe("service");
   });
 
   it("parses %% @dcosmos-icon directives from AI-generated Mermaid blocks", () => {

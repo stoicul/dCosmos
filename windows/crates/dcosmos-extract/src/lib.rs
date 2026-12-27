@@ -5,7 +5,10 @@ pub mod schema_sql_prisma;
 pub mod search;
 pub mod ts_js_lang;
 
-pub use logic_flow::{extract_element_internals, extract_handler_logic_flow, infer_execution_zone};
+pub use logic_flow::{
+    extract_element_internals, extract_handler_logic_flow, infer_execution_zone,
+    list_impacted_journeys_for_repo, list_workspace_endpoints,
+};
 pub use search::{search_repo_cached, search_system_index};
 
 use dcosmos_cache::SymbolCache;

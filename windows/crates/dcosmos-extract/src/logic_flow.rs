@@ -1,6 +1,8 @@
 use dcosmos_core::{
     normalize_rel_path, slug_id, ElementHandlerSummary, ElementInternals, ExecutionZone,
-    LogicFlowEdge, LogicFlowGraph, LogicFlowNode, LogicNodeRole, LogicParamSpec, RuntimeBinding,
+    ImpactedJourneySummary, LogicFlowEdge, LogicFlowGraph, LogicFlowNode, LogicNodeRole,
+    LogicParamSpec, ModifiedLineHunk, ModifiedLogicNodeHit, RuntimeBinding,
+    WorkspaceEndpointSummary,
 };
 use ignore::WalkBuilder;
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,6 +10,461 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::is_ignored_dir_name;
+
+/// Lists ranked entrypoints/routes across multiple workspace repositories for the Journey Launcher.
+pub fn list_workspace_endpoints(
+    repo_roots: &[PathBuf],
+    query: Option<&str>,
+) -> Vec<WorkspaceEndpointSummary> {
+    let q = query
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    for root in repo_roots.iter().take(24) {
+        if !root.is_dir() {
+            continue;
+        }
+        let el_name = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project")
+            .to_string();
+        let internals = extract_element_internals(root, &el_name, None);
+        let root_str = root.to_string_lossy().to_string();
+        for h in internals.handlers {
+            let key = format!("{}::{}", root_str.to_ascii_lowercase(), h.id);
+            if !seen.insert(key) {
+                continue;
+            }
+            if let Some(ref needle) = q {
+                let hay = format!(
+                    "{} {} {} {} {} {}",
+                    el_name,
+                    h.name,
+                    h.trigger_kind,
+                    h.file_path,
+                    h.summary,
+                    h.bindings.join(" ")
+                )
+                .to_ascii_lowercase();
+                if !hay.contains(needle) {
+                    continue;
+                }
+            }
+            out.push(WorkspaceEndpointSummary {
+                id: slug_id(&format!("ep_{el_name}_{}", h.id)),
+                repo_path: root_str.clone(),
+                element_name: el_name.clone(),
+                handler_id: h.id,
+                name: h.name,
+                trigger_kind: h.trigger_kind,
+                file_path: h.file_path,
+                line_start: h.line_start,
+                line_end: h.line_end,
+                summary: h.summary,
+                bindings: h.bindings,
+                zone: internals.zone.clone().unwrap_or(ExecutionZone::Local),
+            });
+        }
+    }
+
+    out.sort_by(|a, b| {
+        trigger_priority(&a.trigger_kind)
+            .cmp(&trigger_priority(&b.trigger_kind))
+            .then_with(|| a.element_name.cmp(&b.element_name))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out.truncate(120);
+    out
+}
+
+fn hunk_overlaps(h: &ModifiedLineHunk, start: u32, end: u32) -> bool {
+    let h_lo = h.new_start.max(1);
+    let h_hi = if h.new_lines == 0 {
+        h_lo
+    } else {
+        h_lo.saturating_add(h.new_lines.saturating_sub(1))
+    };
+    let r_lo = start.max(1);
+    let r_hi = end.max(r_lo);
+    h_lo <= r_hi && h_hi >= r_lo
+}
+
+fn solve_branches_to_targets(
+    nodes: &[LogicFlowNode],
+    edges: &[LogicFlowEdge],
+    start_id: &str,
+    targets: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
+    let mut choices = BTreeMap::new();
+    if targets.is_empty() {
+        return choices;
+    }
+    let out_map: BTreeMap<&str, Vec<&LogicFlowEdge>> = {
+        let mut m: BTreeMap<&str, Vec<&LogicFlowEdge>> = BTreeMap::new();
+        for e in edges {
+            m.entry(e.from.as_str()).or_default().push(e);
+        }
+        m
+    };
+    let _ = nodes;
+
+    fn dfs<'a>(
+        cur: &'a str,
+        out_map: &BTreeMap<&'a str, Vec<&'a LogicFlowEdge>>,
+        targets: &BTreeSet<String>,
+        visited: &mut BTreeSet<&'a str>,
+        path: &mut Vec<(&'a str, &'a str)>,
+        best_score: &mut usize,
+        best_path: &mut Vec<(&'a str, &'a str)>,
+        score: usize,
+        budget: &mut usize,
+    ) {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        let next_score = score + usize::from(targets.contains(cur));
+        if next_score > *best_score || (next_score == *best_score && path.len() < best_path.len()) {
+            *best_score = next_score;
+            *best_path = path.clone();
+        }
+        if let Some(outs) = out_map.get(cur) {
+            for e in outs {
+                if !visited.contains(e.to.as_str()) {
+                    visited.insert(e.to.as_str());
+                    path.push((cur, e.id.as_str()));
+                    dfs(
+                        e.to.as_str(),
+                        out_map,
+                        targets,
+                        visited,
+                        path,
+                        best_score,
+                        best_path,
+                        next_score,
+                        budget,
+                    );
+                    path.pop();
+                    visited.remove(e.to.as_str());
+                }
+            }
+        }
+    }
+
+    let mut visited = BTreeSet::new();
+    visited.insert(start_id);
+    let mut path = Vec::new();
+    let mut best_score = 0usize;
+    let mut best_path = Vec::new();
+    let mut budget = 600usize;
+    dfs(
+        start_id,
+        &out_map,
+        targets,
+        &mut visited,
+        &mut path,
+        &mut best_score,
+        &mut best_path,
+        0,
+        &mut budget,
+    );
+    for (from_id, edge_id) in best_path {
+        if out_map.get(from_id).is_some_and(|v| v.len() > 1) {
+            choices.insert(from_id.to_string(), edge_id.to_string());
+        }
+    }
+    choices
+}
+
+fn collect_downstream_bindings(
+    nodes: &[LogicFlowNode],
+    edges: &[LogicFlowEdge],
+    start_ids: &[String],
+) -> Vec<String> {
+    let node_map: BTreeMap<&str, &LogicFlowNode> =
+        nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let mut out_map: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for e in edges {
+        out_map.entry(e.from.as_str()).or_default().push(e.to.as_str());
+    }
+    let mut queue: Vec<&str> = start_ids.iter().map(|s| s.as_str()).collect();
+    let mut seen: BTreeSet<&str> = queue.iter().copied().collect();
+    let mut bindings = Vec::new();
+    while let Some(cur) = queue.pop() {
+        if let Some(n) = node_map.get(cur) {
+            for b in &n.bindings {
+                if !bindings.contains(b) {
+                    bindings.push(b.clone());
+                }
+            }
+        }
+        if let Some(nexts) = out_map.get(cur) {
+            for nxt in nexts {
+                if seen.insert(nxt) {
+                    queue.push(nxt);
+                }
+            }
+        }
+    }
+    bindings
+}
+
+/// Maps per-file Git line hunks onto L1 handlers and L2 logic nodes (direct or via
+/// 1-hop imported helper files), returning pre-solved Impacted Journeys.
+pub fn list_impacted_journeys_for_repo(
+    repo_root: &Path,
+    diff_scope: &str,
+    hunks_by_file: &BTreeMap<String, Vec<ModifiedLineHunk>>,
+) -> Vec<ImpactedJourneySummary> {
+    if !repo_root.is_dir() || hunks_by_file.is_empty() {
+        return Vec::new();
+    }
+    let el_name = repo_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("project")
+        .to_string();
+    let root_str = repo_root.to_string_lossy().to_string();
+    let internals = extract_element_internals(repo_root, &el_name, None);
+    let zone = internals.zone.clone().unwrap_or(ExecutionZone::Local);
+
+    // Precompute stem tokens for modified files to detect 1-hop helper imports.
+    let modified_stems: Vec<(String, String)> = hunks_by_file
+        .keys()
+        .filter_map(|p| {
+            let file = Path::new(p).file_stem()?.to_str()?;
+            if file.len() < 3 || matches!(file, "index" | "main" | "mod" | "lib" | "app") {
+                return None;
+            }
+            Some((p.clone(), file.to_ascii_lowercase()))
+        })
+        .collect();
+
+    let mut out = Vec::new();
+    for h in internals.handlers {
+        let handler_norm = normalize_rel_path(&h.file_path);
+        let direct_hunks = hunks_by_file.get(&handler_norm);
+        let mut matched_helper_files: Vec<String> = Vec::new();
+
+        if direct_hunks.is_none() {
+            let abs = repo_root.join(&handler_norm);
+            if let Ok(content) = fs::read_to_string(&abs) {
+                let low = content.to_ascii_lowercase();
+                for (mod_file, stem) in &modified_stems {
+                    if mod_file != &handler_norm && low.contains(stem) {
+                        matched_helper_files.push(mod_file.clone());
+                    }
+                }
+            }
+        }
+
+        let overlaps_handler = direct_hunks.is_some_and(|hs| {
+            hs.iter().any(|hk| {
+                hunk_overlaps(hk, h.line_start.saturating_sub(2), h.line_end.saturating_add(2))
+            })
+        });
+        if !overlaps_handler && matched_helper_files.is_empty() {
+            continue;
+        }
+
+        let Ok(flow) = extract_handler_logic_flow(repo_root, &el_name, &h.id) else {
+            continue;
+        };
+
+        let mut modified_nodes: Vec<ModifiedLogicNodeHit> = Vec::new();
+        let mut total_added = 0u32;
+        let mut total_removed = 0u32;
+        let mut changed_files = Vec::new();
+
+        if let Some(hs) = direct_hunks.filter(|_| overlaps_handler) {
+            changed_files.push(handler_norm.clone());
+            for hk in hs {
+                if hunk_overlaps(hk, h.line_start.saturating_sub(2), h.line_end.saturating_add(2)) {
+                    total_added = total_added.saturating_add(hk.added);
+                    total_removed = total_removed.saturating_add(hk.removed);
+                }
+            }
+            for n in &flow.nodes {
+                let ns = n.line_start.unwrap_or(h.line_start);
+                let ne = n.line_end.unwrap_or(ns);
+                let matching: Vec<&ModifiedLineHunk> =
+                    hs.iter().filter(|hk| hunk_overlaps(hk, ns, ne)).collect();
+                if !matching.is_empty() {
+                    let added_lines: u32 = matching.iter().map(|hk| hk.added).sum();
+                    let removed_lines: u32 = matching.iter().map(|hk| hk.removed).sum();
+                    let patch_snippet = matching
+                        .iter()
+                        .map(|hk| hk.preview_patch.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let state = if matching.iter().all(|hk| hk.old_lines == 0 && hk.removed == 0) {
+                        "added"
+                    } else {
+                        "modified"
+                    };
+                    modified_nodes.push(ModifiedLogicNodeHit {
+                        node_id: n.id.clone(),
+                        node_label: n.label.clone(),
+                        role: format!("{:?}", n.role).to_ascii_lowercase(),
+                        state: state.to_string(),
+                        added_lines,
+                        removed_lines,
+                        patch_snippet,
+                        attribution: "direct".to_string(),
+                    });
+                }
+            }
+            // If the hunk overlapped the handler bounds but no single inner node matched, flag the trigger/first step.
+            if modified_nodes.is_empty() {
+                if let Some(first) = flow.nodes.first() {
+                    let patch_snippet = hs
+                        .iter()
+                        .filter(|hk| {
+                            hunk_overlaps(
+                                hk,
+                                h.line_start.saturating_sub(2),
+                                h.line_end.saturating_add(2),
+                            )
+                        })
+                        .map(|hk| hk.preview_patch.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    modified_nodes.push(ModifiedLogicNodeHit {
+                        node_id: first.id.clone(),
+                        node_label: first.label.clone(),
+                        role: format!("{:?}", first.role).to_ascii_lowercase(),
+                        state: "modified".to_string(),
+                        added_lines: total_added,
+                        removed_lines: total_removed,
+                        patch_snippet,
+                        attribution: "direct".to_string(),
+                    });
+                }
+            }
+        } else {
+            for hf in &matched_helper_files {
+                changed_files.push(hf.clone());
+                if let Some(hs) = hunks_by_file.get(hf) {
+                    for hk in hs {
+                        total_added = total_added.saturating_add(hk.added);
+                        total_removed = total_removed.saturating_add(hk.removed);
+                    }
+                    let stem = Path::new(hf)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let patch_snippet = hs
+                        .iter()
+                        .take(2)
+                        .map(|hk| hk.preview_patch.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if let Some(n) = flow.nodes.iter().find(|n| {
+                        n.label.to_ascii_lowercase().contains(&stem)
+                            || n.detail.to_ascii_lowercase().contains(&stem)
+                    }) {
+                        modified_nodes.push(ModifiedLogicNodeHit {
+                            node_id: n.id.clone(),
+                            node_label: n.label.clone(),
+                            role: format!("{:?}", n.role).to_ascii_lowercase(),
+                            state: "modified".to_string(),
+                            added_lines: total_added,
+                            removed_lines: total_removed,
+                            patch_snippet,
+                            attribution: "imported-helper".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        if modified_nodes.is_empty() && changed_files.is_empty() {
+            continue;
+        }
+
+        let start_id = flow
+            .nodes
+            .iter()
+            .find(|n| n.role == LogicNodeRole::Trigger)
+            .or_else(|| flow.nodes.first())
+            .map(|n| n.id.clone())
+            .unwrap_or_default();
+
+        // Split mutually exclusive branch hits (e.g. error/guard vs normal path) into separate scenarios.
+        let err_hits: Vec<ModifiedLogicNodeHit> = modified_nodes
+            .iter()
+            .filter(|m| m.role == "error")
+            .cloned()
+            .collect();
+        let norm_hits: Vec<ModifiedLogicNodeHit> = modified_nodes
+            .iter()
+            .filter(|m| m.role != "error")
+            .cloned()
+            .collect();
+
+        let scenarios: Vec<(Option<String>, Vec<ModifiedLogicNodeHit>)> =
+            if !err_hits.is_empty() && !norm_hits.is_empty() {
+                vec![
+                    (Some("Happy Path".to_string()), norm_hits),
+                    (Some("Guard / Error Branch".to_string()), err_hits),
+                ]
+            } else if !err_hits.is_empty() {
+                vec![(Some("Guard / Error Branch".to_string()), err_hits)]
+            } else {
+                vec![(None, modified_nodes)]
+            };
+
+        for (variant, hits) in scenarios {
+            let target_ids: BTreeSet<String> = hits.iter().map(|m| m.node_id.clone()).collect();
+            let hit_vec: Vec<String> = target_ids.iter().cloned().collect();
+            let precomputed_branch_choices =
+                solve_branches_to_targets(&flow.nodes, &flow.edges, &start_id, &target_ids);
+            let downstream_bindings_after_edit =
+                collect_downstream_bindings(&flow.nodes, &flow.edges, &hit_vec);
+            let v_suffix = variant
+                .as_deref()
+                .map(|v| format!(" — {v}"))
+                .unwrap_or_default();
+            let id_slug = slug_id(&format!(
+                "imp_{diff_scope}_{el_name}_{}_{}",
+                h.id,
+                variant.as_deref().unwrap_or("main")
+            ));
+
+            out.push(ImpactedJourneySummary {
+                id: id_slug,
+                title: format!("{el_name} › {}{v_suffix}", h.name),
+                diff_scope: diff_scope.to_string(),
+                repo_path: root_str.clone(),
+                element_name: el_name.clone(),
+                handler_id: h.id.clone(),
+                handler_name: h.name.clone(),
+                trigger_kind: h.trigger_kind.clone(),
+                file_path: h.file_path.clone(),
+                zone: zone.clone(),
+                changed_files: changed_files.clone(),
+                total_added,
+                total_removed,
+                modified_nodes: hits,
+                precomputed_branch_choices,
+                downstream_bindings_after_edit,
+                scenario_variant: variant,
+            });
+        }
+    }
+
+    out.sort_by(|a, b| {
+        (b.total_added + b.total_removed)
+            .cmp(&(a.total_added + a.total_removed))
+            .then_with(|| a.title.cmp(&b.title))
+    });
+    out.truncate(80);
+    out
+}
 
 /// Extracts L1 Element Internals (triggers, handlers, runtime bindings, and internal wiring)
 /// for a repository or scoped subdirectory without requiring AI.
@@ -1041,9 +1498,11 @@ fn file_entrypoint_score(rel_path: &str) -> u8 {
     let name = lower.rsplit('/').next().unwrap_or(&lower);
     if name.starts_with("index.") || name.starts_with("worker.") || name.starts_with("main.") {
         0
+    } else if name.ends_with(".controller.ts") || name.ends_with(".controller.js") {
+        0
     } else if name.starts_with("server.") || name.starts_with("app.") || name == "lib.rs" {
         1
-    } else if lower.contains("handler") || lower.contains("route") || lower.contains("email") {
+    } else if lower.contains("handler") || lower.contains("route") || lower.contains("email") || lower.contains("controller") {
         2
     } else {
         3
@@ -1108,6 +1567,8 @@ fn discover_handlers_in_file(
     let is_py = rel_path.ends_with(".py");
     let mut out = Vec::new();
     let mut next_is_tauri_cmd = false;
+    let mut controller_prefix = String::new();
+    let mut pending_http_route: Option<(String, String)> = None;
 
     for (idx, raw) in lines.iter().enumerate() {
         let trimmed = raw.trim();
@@ -1118,8 +1579,58 @@ fn discover_handlers_in_file(
             continue;
         }
 
+        // NestJS / decorator-based controller prefix: `@Controller('v1/auth')`
+        if let Some(rest) = trimmed.strip_prefix("@Controller(") {
+            if let Some(prefix) = extract_quoted(rest) {
+                let clean = prefix.trim().trim_matches('/');
+                controller_prefix = if clean.is_empty() {
+                    String::new()
+                } else {
+                    format!("/{clean}")
+                };
+            }
+            continue;
+        }
+
+        // NestJS HTTP method decorators: `@Get('users')`, `@Post('login')`, etc.
+        let mut matched_decorator = false;
+        for (dec, verb) in [
+            ("@Get(", "GET"),
+            ("@Post(", "POST"),
+            ("@Put(", "PUT"),
+            ("@Patch(", "PATCH"),
+            ("@Delete(", "DELETE"),
+        ] {
+            if let Some(rest) = trimmed.strip_prefix(dec) {
+                let sub = extract_quoted(rest).unwrap_or_default();
+                let clean_sub = sub.trim().trim_matches('/');
+                let full_route = match (controller_prefix.is_empty(), clean_sub.is_empty()) {
+                    (true, true) => "/".to_string(),
+                    (true, false) => format!("/{clean_sub}"),
+                    (false, true) => controller_prefix.clone(),
+                    (false, false) => format!("{controller_prefix}/{clean_sub}"),
+                };
+                pending_http_route = Some((verb.to_string(), full_route));
+                matched_decorator = true;
+                break;
+            }
+        }
+        if matched_decorator {
+            continue;
+        }
+        // Skip other decorators between `@Get(...)` and the method signature.
+        if pending_http_route.is_some() && trimmed.starts_with('@') {
+            continue;
+        }
+
         // 1. Cloudflare Worker handlers: `async email(`, `async fetch(`, `async scheduled(`, `async queue(`
         let mut matched: Option<(String, String)> = None;
+        if let Some((verb, full_route)) = pending_http_route.take() {
+            if !trimmed.is_empty() && !trimmed.starts_with("//") && trimmed.contains('(') {
+                matched = Some((format!("{verb} {full_route}"), "http".to_string()));
+            }
+        }
+        if matched.is_none() {
         for (hname, tkind) in [
             ("email", "email"),
             ("fetch", "http"),
@@ -1136,6 +1647,7 @@ fn discover_handlers_in_file(
                 matched = Some((hname.to_string(), tkind.to_string()));
                 break;
             }
+        }
         }
 
         // 2. HTTP route definitions (Express / Hono / Fastify)
@@ -1744,6 +2256,76 @@ export default {
         assert!(flow.nodes.iter().any(|n| n.role == LogicNodeRole::Error));
         assert!(flow.nodes.iter().any(|n| n.drill_target.as_deref().is_some_and(|t| t.contains("parseMime"))));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extracts_nestjs_http_controller_routes() {
+        let mut bindings = Vec::new();
+        let mut names = BTreeSet::new();
+        let src = r#"
+@Controller('v1/auth')
+export class AuthController {
+  @Post('login')
+  @HttpCode(200)
+  async login(dto: LoginDto) {
+    if (!dto.email) throw new Error('missing email');
+    return await this.authService.signIn(dto);
+  }
+
+  @Get('me')
+  async me() {
+    return await this.authService.currentUser();
+  }
+}
+"#;
+        let handlers = discover_handlers_in_file(
+            "src/modules/auth/auth.controller.ts",
+            src,
+            &mut bindings,
+            &mut names,
+        );
+        assert!(handlers.iter().any(|h| h.name == "POST /v1/auth/login" && h.trigger_kind == "http"));
+        assert!(handlers.iter().any(|h| h.name == "GET /v1/auth/me" && h.trigger_kind == "http"));
+    }
+
+    #[test]
+    fn lists_workspace_endpoints_with_filter() {
+        let dir = make_temp_worker_repo();
+        let all = list_workspace_endpoints(&[dir.clone()], None);
+        assert!(!all.is_empty());
+        let filtered = list_workspace_endpoints(&[dir.clone()], Some("email"));
+        assert!(filtered.iter().any(|e| e.name == "email" && e.trigger_kind == "email"));
+        let empty = list_workspace_endpoints(&[dir.clone()], Some("zzzz_nonexistent_token"));
+        assert!(empty.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maps_line_hunks_to_impacted_journeys_and_branch_choices() {
+        let dir = make_temp_worker_repo();
+        let mut hunks = BTreeMap::new();
+        hunks.insert(
+            "src/index.ts".to_string(),
+            vec![ModifiedLineHunk {
+                old_start: 10,
+                old_lines: 1,
+                new_start: 11,
+                new_lines: 2,
+                added: 2,
+                removed: 1,
+                preview_patch: "@@ -10,1 +11,2 @@\n- message.setReject(\"old\");\n+ message.setReject(\"Sender not allowed\");".to_string(),
+            }],
+        );
+        let impacted = list_impacted_journeys_for_repo(&dir, "wip", &hunks);
+        assert!(!impacted.is_empty());
+        let email_imp = impacted
+            .iter()
+            .find(|j| j.handler_name == "email")
+            .expect("email handler should be impacted");
+        assert_eq!(email_imp.total_added, 2);
+        assert_eq!(email_imp.total_removed, 1);
+        assert!(!email_imp.modified_nodes.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }

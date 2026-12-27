@@ -118,6 +118,145 @@ export function evaluateCondition(expr: string, ctx: Record<string, unknown>): b
   return true;
 }
 
+export interface ConditionEvalResult {
+  matched: boolean;
+  confident: boolean;
+  matchedKeys: string[];
+}
+
+function resolveFuzzyPath(
+  ctx: Record<string, unknown>,
+  path: string
+): { found: boolean; value: unknown; key?: string } {
+  const cleaned = path.trim();
+  const exact = resolvePath(ctx, cleaned);
+  if (exact !== undefined) {
+    return { found: true, value: exact, key: cleaned };
+  }
+  const parts = cleaned.split(".");
+  const leaf = parts[parts.length - 1];
+  if (leaf && leaf in ctx) {
+    return { found: true, value: ctx[leaf], key: leaf };
+  }
+  // Search one level inside nested object params (e.g. params.dto = { email: "..." }).
+  for (const [topKey, topVal] of Object.entries(ctx)) {
+    if (topVal && typeof topVal === "object" && !Array.isArray(topVal)) {
+      const obj = topVal as Record<string, unknown>;
+      if (leaf && leaf in obj) {
+        return { found: true, value: obj[leaf], key: `${topKey}.${leaf}` };
+      }
+    }
+  }
+  return { found: false, value: undefined };
+}
+
+/**
+ * Confidence-aware condition evaluator supporting `&&`, `||`, `!`, comparisons,
+ * `.length`, exact dotted paths, and fuzzy suffix matching against sample inputs.
+ * When `confident` is false, callers should NOT falsely branch into an error guard.
+ */
+export function evaluateConditionWithConfidence(
+  expr: string,
+  ctx: Record<string, unknown>
+): ConditionEvalResult {
+  const cleaned = expr.trim();
+  if (!cleaned) return { matched: true, confident: false, matchedKeys: [] };
+
+  if (cleaned.includes("||")) {
+    const parts = cleaned.split("||").map((p) => evaluateConditionWithConfidence(p, ctx));
+    const confident = parts.some((p) => p.confident);
+    return {
+      matched: parts.some((p) => p.confident && p.matched) || (!confident && parts.some((p) => p.matched)),
+      confident,
+      matchedKeys: parts.flatMap((p) => p.matchedKeys),
+    };
+  }
+  if (cleaned.includes("&&")) {
+    const parts = cleaned.split("&&").map((p) => evaluateConditionWithConfidence(p, ctx));
+    const confident = parts.some((p) => p.confident);
+    return {
+      matched: parts.every((p) => p.matched),
+      confident,
+      matchedKeys: parts.flatMap((p) => p.matchedKeys),
+    };
+  }
+
+  if (cleaned.startsWith("!") && !cleaned.startsWith("!=")) {
+    const inner = evaluateConditionWithConfidence(cleaned.slice(1), ctx);
+    return {
+      matched: inner.confident ? !inner.matched : false,
+      confident: inner.confident,
+      matchedKeys: inner.matchedKeys,
+    };
+  }
+
+  const cmpMatch = /^([a-zA-Z0-9_.]+)\s*(===|!==|==|!=|>=|<=|>|<)\s*(.+)$/.exec(cleaned);
+  if (cmpMatch) {
+    const [, lhsPath, op, rhsRaw] = cmpMatch;
+    let resolved = resolveFuzzyPath(ctx, lhsPath);
+    if (!resolved.found && lhsPath.endsWith(".length")) {
+      const base = resolveFuzzyPath(ctx, lhsPath.slice(0, -".length".length));
+      if (base.found) {
+        const len =
+          typeof base.value === "string" || Array.isArray(base.value) ? base.value.length : 0;
+        resolved = { found: true, value: len, key: lhsPath };
+      }
+    }
+    if (!resolved.found) {
+      return { matched: false, confident: false, matchedKeys: [] };
+    }
+    const lhs = resolved.value;
+    const rhs = parseParamValue(rhsRaw);
+    let ok = false;
+    switch (op) {
+      case "===":
+      case "==":
+        ok = lhs === rhs;
+        break;
+      case "!==":
+      case "!=":
+        ok = lhs !== rhs;
+        break;
+      case ">":
+        ok = Number(lhs) > Number(rhs);
+        break;
+      case "<":
+        ok = Number(lhs) < Number(rhs);
+        break;
+      case ">=":
+        ok = Number(lhs) >= Number(rhs);
+        break;
+      case "<=":
+        ok = Number(lhs) <= Number(rhs);
+        break;
+    }
+    return { matched: ok, confident: true, matchedKeys: resolved.key ? [resolved.key] : [] };
+  }
+
+  if (/^[a-zA-Z0-9_.]+$/.test(cleaned)) {
+    const res = resolveFuzzyPath(ctx, cleaned);
+    if (!res.found) {
+      return { matched: false, confident: false, matchedKeys: [] };
+    }
+    return {
+      matched: Boolean(res.value),
+      confident: true,
+      matchedKeys: res.key ? [res.key] : [],
+    };
+  }
+
+  for (const [k, v] of Object.entries(ctx)) {
+    if (cleaned.includes(k)) {
+      return {
+        matched: !(v === false || v === null || v === ""),
+        confident: true,
+        matchedKeys: [k],
+      };
+    }
+  }
+  return { matched: false, confident: false, matchedKeys: [] };
+}
+
 function cloneObj(obj: Record<string, unknown>): Record<string, unknown> {
   return JSON.parse(JSON.stringify(obj)) as Record<string, unknown>;
 }

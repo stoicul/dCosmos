@@ -1,5 +1,5 @@
-import React from "react";
-import { GitCommitHorizontal, Workflow, X } from "lucide-react";
+import React, { useState } from "react";
+import { GitCommitHorizontal, RefreshCw, Workflow, X } from "lucide-react";
 import { dcosmosBridge } from "../../bridge/dcosmosBridge";
 import { useAppStore } from "../../stores/appStore";
 
@@ -8,17 +8,32 @@ export const CiHooksModal: React.FC = () => {
   const setOpen = useAppStore((s) => s.setCiHooksOpen);
   const activeRepo = useAppStore((s) => s.activeRepo);
   const showToast = useAppStore((s) => s.showToast);
+  const [busyAction, setBusyAction] = useState<"pre-push" | "post-commit" | "ci" | null>(null);
 
   if (!open || !activeRepo) return null;
 
   const installHook = async (mode: "pre-push" | "post-commit") => {
-    const path = await dcosmosBridge.installRepoHook(activeRepo, mode);
-    showToast(`Installed hook: ${path}`);
+    setBusyAction(mode);
+    try {
+      const path = await dcosmosBridge.installRepoHook(activeRepo, mode);
+      showToast(`Installed hook: ${path}`);
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const generateCi = async () => {
-    const path = await dcosmosBridge.generateCiWorkflow(activeRepo);
-    showToast(`Generated GitHub Actions workflow: ${path}`);
+    setBusyAction("ci");
+    try {
+      const path = await dcosmosBridge.generateCiWorkflow(activeRepo);
+      showToast(`Generated GitHub Actions workflow: ${path}`);
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   return (
@@ -44,11 +59,21 @@ export const CiHooksModal: React.FC = () => {
               <p className="muted-sm">Run fast deterministic blueprint &amp; rule checks locally.</p>
             </div>
             <div className="btn-row">
-              <button className="primary-sm" onClick={() => void installHook("pre-push")}>
-                Install pre-push
+              <button
+                className="primary-sm"
+                disabled={busyAction !== null}
+                onClick={() => void installHook("pre-push")}
+              >
+                {busyAction === "pre-push" && <RefreshCw size={12} className="spin" />}{" "}
+                {busyAction === "pre-push" ? "Installing…" : "Install pre-push"}
               </button>
-              <button className="ghost-btn" onClick={() => void installHook("post-commit")}>
-                Install post-commit
+              <button
+                className="ghost-btn"
+                disabled={busyAction !== null}
+                onClick={() => void installHook("post-commit")}
+              >
+                {busyAction === "post-commit" && <RefreshCw size={12} className="spin" />}{" "}
+                {busyAction === "post-commit" ? "Installing…" : "Install post-commit"}
               </button>
             </div>
           </div>
@@ -63,8 +88,13 @@ export const CiHooksModal: React.FC = () => {
                 push-to-main surgical Mermaid sync.
               </p>
             </div>
-            <button className="primary-sm" onClick={() => void generateCi()}>
-              Generate Workflow
+            <button
+              className="primary-sm"
+              disabled={busyAction !== null}
+              onClick={() => void generateCi()}
+            >
+              {busyAction === "ci" && <RefreshCw size={12} className="spin" />}{" "}
+              {busyAction === "ci" ? "Generating…" : "Generate Workflow"}
             </button>
           </div>
         </div>

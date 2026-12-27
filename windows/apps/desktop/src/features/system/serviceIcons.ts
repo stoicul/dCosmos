@@ -59,61 +59,68 @@ export function parseIconDirectives(mermaidBlock: string): Map<string, ServiceIc
 /** Deterministically infers a contextual icon from label, subtitle, and role (zero AI needed). */
 export function inferServiceIcon(label: string, subtitle: string, role: string): ServiceIconKind {
   const text = `${label} ${subtitle}`.toLowerCase();
-  if (role === "database" || text.includes("_db") || text.includes("database") || text.includes("postgres") || text.includes("mysql") || text.includes("sqlite") || text.includes("d1") || text.includes("prisma")) {
+  if (
+    role === "database" ||
+    /_db(?:$|[^a-z0-9])/.test(text) ||
+    /(?:^|[^a-z0-9])(?:database|postgres(?:ql)?|mysql|sqlite|d1|prisma)(?:$|[^a-z0-9])/.test(text)
+  ) {
     return "database";
   }
-  if (text.includes("kv") || text.includes("redis") || text.includes("cache")) {
+  if (/(?:^|[^a-z0-9])(?:kv|redis|cache|symbol-cache)(?:$|[^a-z0-9])/.test(text)) {
     return "kv";
   }
-  if (text.includes("queue") || text.includes("kafka") || text.includes("pubsub") || text.includes("rabbit") || text.includes("bus")) {
+  if (
+    /(?:^|[^a-z0-9])(?:queue|queues|kafka|pubsub|pub\/sub|rabbitmq|sqs|nats|bullmq|broker)(?:$|[^a-z0-9])/.test(text) ||
+    /\b(?:event|message)[\s_-]?bus\b/.test(text)
+  ) {
     return "queue";
   }
-  if (text.includes("r2") || text.includes("s3") || text.includes("bucket") || text.includes("blob") || text.includes("storage")) {
+  if (/(?:^|[^a-z0-9])(?:r2|s3|bucket|blob|storage)(?:$|[^a-z0-9])/.test(text)) {
     return "storage";
   }
-  if (text.includes("email") || text.includes("mail") || text.includes("smtp") || text.includes("inbox")) {
+  if (/(?:^|[^a-z0-9])(?:email|mail|smtp|inbox|resend|sendgrid)(?:$|[^a-z0-9])/.test(text)) {
     return "mail";
   }
-  if (text.includes("auth") || text.includes("login") || text.includes("oauth") || text.includes("jwt") || text.includes("iam") || text.includes("guard")) {
+  if (/(?:^|[^a-z0-9])(?:auth|oauth|oidc|login|jwt|iam|guard)(?:$|[^a-z0-9])/.test(text)) {
     return "auth";
   }
-  if (text.includes("stripe") || text.includes("billing") || text.includes("pay") || text.includes("invoice")) {
+  if (/(?:^|[^a-z0-9])(?:stripe|billing|payment|invoice)(?:$|[^a-z0-9])/.test(text)) {
     return "billing";
   }
-  if (text.includes("cron") || text.includes("schedul") || text.includes("timer")) {
+  if (/(?:^|[^a-z0-9])(?:cron|scheduler|scheduled|timer)(?:$|[^a-z0-9])/.test(text)) {
     return "cron";
   }
-  if (text.includes("db")) {
+  if (/(?:^|[^a-z0-9])db(?:$|[^a-z0-9])/.test(text)) {
     return "database";
   }
-  if (text.includes("worker") || text.includes("cloudflare") || text.includes("edge") || text.includes("lambda")) {
+  if (/\b(?:worker|workers|cloudflare|wrangler|lambda|deno deploy)\b/.test(text)) {
     return "worker";
   }
-  if (text.includes("ai") || text.includes("llm") || text.includes("agent") || text.includes("mcp") || text.includes("gemini") || text.includes("claude")) {
-    return "ai";
-  }
-  if (text.includes("tauri") || text.includes("desktop") || text.includes("electron") || text.includes("macos") || text.includes("windows")) {
-    return "desktop";
-  }
-  if (text.includes("ios") || text.includes("android") || text.includes("mobile")) {
-    return "mobile";
-  }
-  if (text.includes("web") || text.includes("frontend") || text.includes("admin") || text.includes("astro") || text.includes("next") || text.includes("react") || role === "client") {
-    return "web";
-  }
-  if (text.includes("doc") || text.includes("markdown") || text.includes("mdx") || text.includes("wiki") || role === "docs") {
-    return "docs";
-  }
-  if (text.includes("git") || text.includes("repo")) {
-    return "git";
-  }
-  if (text.includes("cli") || text.includes("terminal") || text.includes("shell")) {
+  if (/\b(?:executable|cli|terminal|shell|stdio)\b/.test(text)) {
     return "cli";
   }
-  if (text.includes("api") || text.includes("http") || text.includes("fetch") || text.includes("gateway") || text.includes("backend")) {
+  if (/\b(?:llm|codex|gemini|claude|openai|anthropic|agent)\b/.test(text) || /\bai\b/.test(text)) {
+    return "ai";
+  }
+  if (/\b(?:tauri|desktop|electron|macos|windows|swiftui|appkit)\b/.test(text)) {
+    return "desktop";
+  }
+  if (/\b(?:ios|android|mobile|flutter)\b/.test(text)) {
+    return "mobile";
+  }
+  if (/\b(?:web|frontend|admin|astro|next\.?js|react|vue|svelte)\b/.test(text) || role === "client") {
+    return "web";
+  }
+  if (/\b(?:docs?|markdown|mdx|wiki|mermaid)\b/.test(text) || role === "docs") {
+    return "docs";
+  }
+  if (/\b(?:git|worktrees?|repo(?:sitory)?)\b/.test(text)) {
+    return "git";
+  }
+  if (/\b(?:api|http|rest|fetch|gateway|backend)\b/.test(text)) {
     return "api";
   }
-  if (text.includes("cloud") || text.includes("aws") || text.includes("gcp") || text.includes("azure") || role === "cloud") {
+  if (/\b(?:cloud|aws|gcp|azure)\b/.test(text) || role === "cloud") {
     return "cloud";
   }
   return "service";

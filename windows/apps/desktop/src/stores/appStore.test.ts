@@ -286,6 +286,26 @@ describe("dCosmos appStore & semantic zoom", () => {
     expect(resolved.isPinned).toBe(true);
     expect(resolved.docsRepoPath).toBe("D:\\development\\familyos-docs");
 
+    // Switching to another workspace group must not leak the previous workspace's activeRepo into docsRepoPath
+    const famRepo = resolveDocsRepoConfig(
+      {
+        ...useAppStore.getState().settings,
+        docsStorageMode: "existingRepo",
+        docsRepoPath: null,
+        workspaceGroups: [
+          {
+            id: "ws-fam",
+            name: "familyOS",
+            projectPaths: ["D:\\development\\familyOS\\backend"],
+          },
+        ],
+        activeWorkspaceId: "ws-fam",
+      },
+      useAppStore.getState().workspaces,
+      "D:\\development\\dCosmos"
+    );
+    expect(famRepo.docsRepoPath).toBe("D:\\development\\familyOS\\backend");
+
     await useAppStore.getState().deleteWorkspaceGroup(wsId);
   });
 });

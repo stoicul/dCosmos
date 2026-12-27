@@ -5,7 +5,10 @@ use dcosmos_extract::{
     build_blueprint_graph, extract_element_internals, extract_handler_logic_flow,
     scan_workspace_incremental, search_repo_cached,
 };
-use dcosmos_git::{commits_ahead_count, list_changed_files_since, list_dirty_files, resolve_head_oid_fast};
+use dcosmos_git::{
+    commits_ahead_count, list_committed_changed_files_between, list_dirty_files,
+    resolve_head_oid_fast,
+};
 use dcosmos_layout::layout_graph;
 use dcosmos_mermaid::emit_mermaid;
 use serde_json::{json, Value};
@@ -473,14 +476,23 @@ fn execute_tool(repo_root: &Path, tool: &str, args: &Value) -> Value {
                     }
                 }
             }
-            let (commits_ahead, changed_files) = match &anchored {
-                Some(base) => (
-                    commits_ahead_count(repo_root, base),
-                    list_changed_files_since(repo_root, base),
-                ),
-                None => (0, dirty.clone()),
+            let (commits_ahead, committed_changed) = match &anchored {
+                Some(base) => {
+                    if head_oid
+                        .as_deref()
+                        .is_some_and(|h| h.starts_with(base.as_str()) || base.starts_with(h))
+                    {
+                        (0, Vec::new())
+                    } else {
+                        (
+                            commits_ahead_count(repo_root, base),
+                            list_committed_changed_files_between(repo_root, base, "HEAD"),
+                        )
+                    }
+                }
+                None => (0, Vec::new()),
             };
-            let topology_impacted = changed_files.iter().any(|p| {
+            let topology_impacted = committed_changed.iter().any(|p| {
                 let low = p.to_ascii_lowercase();
                 low.ends_with("wrangler.toml")
                     || low.ends_with("wrangler.json")
@@ -494,18 +506,20 @@ fn execute_tool(repo_root: &Path, tool: &str, args: &Value) -> Value {
             });
             let mut stale_notes = Vec::new();
             let notes_dir = repo_root.join(".dcosmos").join("notes");
-            if let Ok(entries) = fs::read_dir(&notes_dir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.extension().and_then(|x| x.to_str()) != Some("md") {
-                        continue;
-                    }
-                    if let Ok(raw) = fs::read_to_string(&p) {
-                        if changed_files.iter().any(|cf| raw.contains(cf)) {
-                            stale_notes.push(format!(
-                                ".dcosmos/notes/{}",
-                                entry.file_name().to_string_lossy()
-                            ));
+            if commits_ahead > 0 {
+                if let Ok(entries) = fs::read_dir(&notes_dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.extension().and_then(|x| x.to_str()) != Some("md") {
+                            continue;
+                        }
+                        if let Ok(raw) = fs::read_to_string(&p) {
+                            if committed_changed.iter().any(|cf| raw.contains(cf)) {
+                                stale_notes.push(format!(
+                                    ".dcosmos/notes/{}",
+                                    entry.file_name().to_string_lossy()
+                                ));
+                            }
                         }
                     }
                 }
@@ -518,7 +532,8 @@ fn execute_tool(repo_root: &Path, tool: &str, args: &Value) -> Value {
                         "anchoredCommit": anchored,
                         "commitsAhead": commits_ahead,
                         "dirtyCount": dirty.len(),
-                        "changedFiles": changed_files,
+                        "dirtyFiles": dirty,
+                        "changedFiles": committed_changed,
                         "topologyImpacted": topology_impacted,
                         "staleNotes": stale_notes
                     })).unwrap_or_default()

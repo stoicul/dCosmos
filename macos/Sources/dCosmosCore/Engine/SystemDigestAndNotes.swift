@@ -443,6 +443,7 @@ public enum SystemDigestAndNotes {
 
         var statuses: [ProjectCommitStatus] = []
         var totalAhead = 0
+        var totalDirty = 0
         var totalImpacted = 0
 
         for path in projectPaths {
@@ -451,40 +452,198 @@ public enum SystemDigestAndNotes {
             let headOid = GitWorktreeReader.resolveHeadOidFast(at: url)
             let dirty = GitWorktreeReader.dirtyFiles(at: url)
             let anchored = anchoredMap[name] ?? anchoredMap.first(where: { $0.key.hasSuffix("/\(name)") })?.value
-            let ahead = anchored.map { GitWorktreeReader.commitsAheadCount(at: url, sinceCommit: $0) } ?? 0
-            let changed = anchored.map { GitWorktreeReader.listChangedFilesSince(at: url, sinceCommit: $0) } ?? dirty
-            let topologyImpacted = changed.contains { isTopologyManifest($0) }
 
+            let commitsAhead: Int
+            let committedChanged: [String]
+            if let base = anchored {
+                if let h = headOid, (h.hasPrefix(base) || base.hasPrefix(h)) {
+                    commitsAhead = 0
+                    committedChanged = []
+                } else {
+                    commitsAhead = GitWorktreeReader.commitsAheadCount(at: url, sinceCommit: base)
+                    committedChanged = GitWorktreeReader.listCommittedChangedFilesBetween(at: url, baseRef: base, targetRef: "HEAD")
+                }
+            } else {
+                commitsAhead = 0
+                committedChanged = []
+            }
+
+            let topologyImpacted = commitsAhead > 0 && committedChanged.contains { isTopologyManifest($0) }
             var staleNotes: [String] = []
-            let notesDir = url.appendingPathComponent(".dcosmos/notes")
-            if let items = try? FileManager.default.contentsOfDirectory(at: notesDir, includingPropertiesForKeys: nil) {
-                for noteURL in items where noteURL.pathExtension.lowercased() == "md" {
-                    if let raw = try? String(contentsOf: noteURL, encoding: .utf8),
-                       changed.contains(where: { raw.contains($0) }) {
-                        staleNotes.append(".dcosmos/notes/\(noteURL.lastPathComponent)")
+            if commitsAhead > 0 {
+                let notesDir = url.appendingPathComponent(".dcosmos/notes")
+                if let items = try? FileManager.default.contentsOfDirectory(at: notesDir, includingPropertiesForKeys: nil) {
+                    for noteURL in items where noteURL.pathExtension.lowercased() == "md" {
+                        if let raw = try? String(contentsOf: noteURL, encoding: .utf8),
+                           committedChanged.contains(where: { raw.contains($0) }) {
+                            staleNotes.append(".dcosmos/notes/\(noteURL.lastPathComponent)")
+                        }
                     }
                 }
             }
 
-            totalAhead += ahead
+            totalAhead += commitsAhead
+            totalDirty += dirty.count
             totalImpacted += staleNotes.count + (topologyImpacted ? 1 : 0)
             statuses.append(ProjectCommitStatus(
                 repoPath: path,
                 name: name,
                 headOid: headOid,
                 anchoredCommit: anchored,
-                commitsAhead: ahead,
+                commitsAhead: commitsAhead,
                 dirtyCount: dirty.count,
-                changedFiles: changed,
+                dirtyFiles: dirty,
+                changedFiles: committedChanged,
+                committedChangedFiles: committedChanged,
                 topologyImpacted: topologyImpacted,
                 staleNotes: staleNotes
             ))
         }
 
-        let msg = totalAhead == 0 && totalImpacted == 0
-            ? "All anchored architecture docs are up to date"
-            : "\(totalAhead) commit(s) ahead · \(totalImpacted) impacted artifact(s)"
-        return ImpactedArtifactReport(projects: statuses, totalCommitsAhead: totalAhead, totalImpactedArtifacts: totalImpacted, message: msg)
+        let msg: String
+        if totalImpacted > 0 {
+            msg = "\(totalImpacted) committed doc(s) impacted across \(totalAhead) commit(s) ahead"
+        } else if totalAhead > 0 {
+            msg = "\(totalAhead) commit(s) ahead — no topology manifests impacted"
+        } else if totalDirty > 0 {
+            msg = "\(totalDirty) uncommitted file(s) — Live WIP Preview active (docs sync on commit)"
+        } else {
+            msg = "All anchored architecture docs are up to date"
+        }
+        return ImpactedArtifactReport(
+            projects: statuses,
+            totalCommitsAhead: totalAhead,
+            totalDirtyFiles: totalDirty,
+            totalImpactedArtifacts: totalImpacted,
+            message: msg
+        )
+    }
+
+    public static func previewWorkingTreeImpact(projectPaths: [String]) -> WorkingTreeImpactReport {
+        var allDirty: [String] = []
+        var nodeDeltas: [WorkingTreeNodeDelta] = []
+        var logicDeltas: [WorkingTreeNodeDelta] = []
+        var staleNotes: [String] = []
+        var draftDocs: [DraftDocPreview] = []
+        var violations = 0
+
+        for path in projectPaths.prefix(16) {
+            let root = URL(fileURLWithPath: path)
+            let name = root.lastPathComponent
+            let dirty = GitWorktreeReader.dirtyFiles(at: root)
+            if dirty.isEmpty { continue }
+
+            for rel in dirty {
+                allDirty.append("\(name)/\(rel)")
+                let oldText = GitWorktreeReader.readFileAtRef(at: root, ref: "HEAD", relPath: rel) ?? ""
+                let newText = (try? String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8)) ?? ""
+                if isTopologyManifest(rel) {
+                    nodeDeltas.append(WorkingTreeNodeDelta(
+                        id: slugIdentifier("wip_manifest_\(name)_\(rel)"),
+                        kind: "binding",
+                        label: rel,
+                        state: oldText.isEmpty ? "added" : "modified",
+                        detail: "Manifest / runtime bindings modified (previewing live)",
+                        repoPath: path,
+                        elementName: name,
+                        filePath: rel,
+                        line: 1
+                    ))
+                    continue
+                }
+                guard PolyglotExtractor.isSupportedSourceFile(rel) else { continue }
+                let oldFacts = PolyglotExtractor.extractFileContent(relPath: rel, content: oldText)
+                let newFacts = PolyglotExtractor.extractFileContent(relPath: rel, content: newText)
+                let oldSyms = Set(oldFacts?.symbols.map { $0.name } ?? [])
+                let newSyms = Dictionary(uniqueKeysWithValues: (newFacts?.symbols ?? []).map { ($0.name, $0) })
+
+                for (symName, sym) in newSyms where !oldSyms.contains(symName) {
+                    nodeDeltas.append(WorkingTreeNodeDelta(
+                        id: slugIdentifier("wip_add_\(rel)_\(symName)"),
+                        kind: sym.kind == "ipc" || sym.kind == "route" ? "handler" : "module",
+                        label: symName,
+                        state: "added",
+                        detail: "+new \(sym.kind) at \(rel):\(sym.line)",
+                        repoPath: path,
+                        elementName: name,
+                        filePath: rel,
+                        line: sym.line,
+                        handlerId: ["fn", "ipc", "route"].contains(sym.kind) ? "\(rel)::\(symName)::\(sym.line)" : nil
+                    ))
+                }
+                for symName in oldSyms where newSyms[symName] == nil {
+                    nodeDeltas.append(WorkingTreeNodeDelta(
+                        id: slugIdentifier("wip_rem_\(rel)_\(symName)"),
+                        kind: "module",
+                        label: symName,
+                        state: "removed",
+                        detail: "-removed from \(rel)",
+                        repoPath: path,
+                        elementName: name,
+                        filePath: rel
+                    ))
+                }
+
+                let dIf = (newText.components(separatedBy: "if ").count - oldText.components(separatedBy: "if ").count)
+                let dCatch = (newText.components(separatedBy: "catch").count - oldText.components(separatedBy: "catch").count)
+                if dIf != 0 || dCatch != 0 {
+                    var parts: [String] = []
+                    if dIf != 0 { parts.append(String(format: "%+d branch(es)", dIf)) }
+                    if dCatch != 0 { parts.append(String(format: "%+d error path(s)", dCatch)) }
+                    logicDeltas.append(WorkingTreeNodeDelta(
+                        id: slugIdentifier("wip_flow_\(rel)"),
+                        kind: "logic",
+                        label: rel.split(separator: "/").last.map(String.init) ?? rel,
+                        state: "modified",
+                        detail: parts.joined(separator: " · "),
+                        repoPath: path,
+                        elementName: name,
+                        filePath: rel
+                    ))
+                }
+            }
+
+            let scan = PolyglotExtractor.scanWorkspaceIncremental(at: root)
+            var g = PolyglotExtractor.buildBlueprintGraph(repoRoot: root.path, facts: scan.facts, lens: .c4Component)
+            violations += DocsEngine.evaluateRules(graph: &g, rules: DocsEngine.loadRules(at: root))
+
+            for doc in DocsEngine.scanDocs(at: root, facts: scan.facts) where doc.managedBlockCount > 0 {
+                for patch in DocsEngine.previewDocSync(at: root, docRelPath: doc.relPath, facts: scan.facts) where patch.changed {
+                    draftDocs.append(DraftDocPreview(
+                        repoPath: path,
+                        relPath: patch.relPath,
+                        blockId: patch.blockId,
+                        changed: true,
+                        summary: "Block `\(patch.blockId)` would update on commit"
+                    ))
+                }
+            }
+
+            let notesDir = root.appendingPathComponent(".dcosmos/notes")
+            if let items = try? FileManager.default.contentsOfDirectory(at: notesDir, includingPropertiesForKeys: nil) {
+                for noteURL in items where noteURL.pathExtension.lowercased() == "md" {
+                    if let raw = try? String(contentsOf: noteURL, encoding: .utf8),
+                       dirty.contains(where: { raw.contains($0) }) {
+                        staleNotes.append("\(name)/.dcosmos/notes/\(noteURL.lastPathComponent)")
+                    }
+                }
+            }
+        }
+
+        let hasWip = !allDirty.isEmpty
+        return WorkingTreeImpactReport(
+            totalDirtyFiles: allDirty.count,
+            dirtyFiles: allDirty,
+            nodeDeltas: nodeDeltas,
+            logicDeltas: logicDeltas,
+            staleNotesIfCommitted: staleNotes,
+            draftDocPreviews: draftDocs,
+            ruleViolationCount: violations,
+            hasUncommittedChanges: hasWip,
+            message: hasWip
+                ? "Previewing \(allDirty.count) uncommitted file(s) · \(nodeDeltas.count) contract delta(s) · \(logicDeltas.count) logic shift(s)"
+                : "Working tree is clean — canvas matches committed HEAD"
+        )
     }
 
     public static func syncImpactedArtifacts(

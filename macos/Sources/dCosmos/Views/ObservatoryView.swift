@@ -59,15 +59,36 @@ struct ObservatoryView: View {
             if let toast = store.toast {
                 VStack {
                     Spacer()
-                    Text(toast)
-                        .font(.caption.bold())
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color(hex: theme.elevatedHex))
-                        .foregroundColor(Color(hex: theme.textPrimaryHex))
-                        .cornerRadius(9)
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color(hex: accent).opacity(0.6), lineWidth: 1))
+                    if let rel = store.updateStatus.availableRelease, toast.contains("Update v") {
+                        Button(action: {
+                            Task { await store.installAvailableUpdate() }
+                        }) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .foregroundColor(Color(hex: "#FBBF24"))
+                                Text("Update v\(rel.version) ready — Click to Install & Restart")
+                                    .font(.caption.bold())
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Color(hex: theme.elevatedHex))
+                            .foregroundColor(Color(hex: theme.textPrimaryHex))
+                            .cornerRadius(9)
+                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color(hex: "#F59E0B").opacity(0.65), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
                         .padding(.bottom, 34)
+                    } else {
+                        Text(toast)
+                            .font(.caption.bold())
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Color(hex: theme.elevatedHex))
+                            .foregroundColor(Color(hex: theme.textPrimaryHex))
+                            .cornerRadius(9)
+                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color(hex: accent).opacity(0.6), lineWidth: 1))
+                            .padding(.bottom, 34)
+                    }
                 }
                 .transition(.opacity)
             }
@@ -133,6 +154,8 @@ struct ObservatoryView: View {
             }
 
             Spacer()
+
+            UpdateBadgePill(store: store, theme: theme, accentHex: accent)
 
             if store.workspaceSurface == .project {
                 Picker("", selection: $store.viewMode) {
@@ -241,6 +264,11 @@ struct ObservatoryView: View {
                 }
             }
             Spacer()
+            Button(store.followLiveChanges ? "Follow: ON" : "Follow") {
+                store.followLiveChanges.toggle()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
             if store.workspaceSurface == .project {
                 Button(store.blastMode ? "Blast: ON" : "Blast") {
                     store.toggleBlastMode()
@@ -461,6 +489,104 @@ struct BrandLogoView: View {
                 .foregroundColor(.white)
         }
         .frame(width: size, height: size)
+    }
+}
+
+private struct UpdateBadgePill: View {
+    @ObservedObject var store: ObservatoryStore
+    let theme: CosmosTheme
+    let accentHex: String
+
+    var body: some View {
+        switch store.updateStatus {
+        case .available(let release):
+            Button {
+                Task { await store.installAvailableUpdate() }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 11, weight: .bold))
+                    Text("Update v\(release.version)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .foregroundColor(Color(hex: "#FBBF24"))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color(hex: "#F59E0B").opacity(0.16)))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color(hex: "#F59E0B").opacity(0.55), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help("Click to auto-update to dCosmos v\(release.version) and restart")
+
+        case .downloading(let release, let progress):
+            let pct = progress.map { Int(($0 * 100).rounded()) }
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                Text(pct.map { "Updating v\(release.version) \($0)%" } ?? "Updating v\(release.version)...")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .foregroundColor(Color(hex: accentHex))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 7).fill(Color(hex: theme.elevatedHex))
+                        if let progress {
+                            RoundedRectangle(cornerRadius: 7)
+                                .fill(Color(hex: accentHex).opacity(0.24))
+                                .frame(width: max(0, g.size.width * min(1.0, max(0.0, progress))))
+                        }
+                    }
+                }
+            )
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color(hex: accentHex).opacity(0.55), lineWidth: 1))
+            .help("Downloading dCosmos v\(release.version)...")
+
+        case .installing(let release):
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                Text("Restarting v\(release.version)...")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .foregroundColor(Color(hex: "#34D399"))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color(hex: "#10B981").opacity(0.16)))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color(hex: "#10B981").opacity(0.55), lineWidth: 1))
+
+        case .failed(let message, let release):
+            if let release {
+                Button {
+                    Task { await store.installAvailableUpdate() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10.5))
+                        Text("Retry v\(release.version)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundColor(Color(hex: "#F43F5E"))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Color(hex: "#F43F5E").opacity(0.15)))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color(hex: "#F43F5E").opacity(0.5), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help("Update failed: \(message)\nClick to retry v\(release.version)")
+            }
+
+        case .idle, .checking, .upToDate:
+            EmptyView()
+        }
     }
 }
 

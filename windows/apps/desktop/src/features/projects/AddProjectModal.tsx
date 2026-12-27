@@ -5,6 +5,7 @@ import {
   FolderPlus,
   FolderTree,
   Plus,
+  RefreshCw,
   Sparkles,
   Trash2,
   X,
@@ -210,8 +211,16 @@ export const AddProjectModal: React.FC = () => {
                   disabled={!openPath.trim() || loading}
                   onClick={() => void handleOpenSubmit()}
                 >
-                  <FolderPlus size={13} />{" "}
-                  {activeGroup ? `Add to "${activeGroup.name}"` : "Add & Open"}
+                  {loading ? (
+                    <RefreshCw size={13} className="spin" />
+                  ) : (
+                    <FolderPlus size={13} />
+                  )}{" "}
+                  {loading
+                    ? "Opening…"
+                    : activeGroup
+                    ? `Add to "${activeGroup.name}"`
+                    : "Add & Open"}
                 </button>
               </div>
             </>
@@ -297,8 +306,18 @@ export const AddProjectModal: React.FC = () => {
                   disabled={loading}
                   onClick={() => void handleCreateSubmit()}
                 >
-                  <Sparkles size={13} />{" "}
-                  {template === "init-existing" ? "Initialize & Open" : "Create & Open"}
+                  {loading ? (
+                    <RefreshCw size={13} className="spin" />
+                  ) : (
+                    <Sparkles size={13} />
+                  )}{" "}
+                  {loading
+                    ? template === "init-existing"
+                      ? "Initializing…"
+                      : "Creating…"
+                    : template === "init-existing"
+                    ? "Initialize & Open"
+                    : "Create & Open"}
                 </button>
               </div>
             </>

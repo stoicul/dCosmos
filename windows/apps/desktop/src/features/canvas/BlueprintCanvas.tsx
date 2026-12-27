@@ -17,6 +17,9 @@ import {
 import { dcosmosBridge } from "../../bridge/dcosmosBridge";
 import type { BlueprintGraph, BlueprintNode, DiagramLens, DiffState, NodeKind } from "../../bridge/types";
 import { CanvasContextMenu, type ContextMenuItem } from "../../components/CanvasContextMenu";
+import { LoadingBar, LoaderPill } from "../../components/Preloader";
+import { TechBadgeRow } from "../../components/TechBadge";
+import { detectTechnologies } from "../learn/techGlossary";
 import { orbitLensForZoom, useAppStore } from "../../stores/appStore";
 import { resolveTheme } from "../settings/themes";
 import {
@@ -132,6 +135,7 @@ export interface BlueprintCanvasPaneProps {
   scope: string | null;
   graph: BlueprintGraph | null;
   selectedNodeId: string | null;
+  loading?: boolean;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
   onSelectNode: (nodeId: string | null) => void;
@@ -184,11 +188,13 @@ function nodeKindShortLabel(kind: NodeKind): string {
 
 export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({ pane }) => {
   const storeGraph = useAppStore((s) => s.graph);
+  const storeLoading = useAppStore((s) => s.loading);
   const storeSelectedNodeId = useAppStore((s) => s.selectedNodeId);
   const storeSelectNode = useAppStore((s) => s.selectNode);
   const storePinNode = useAppStore((s) => s.pinNodePosition);
   const themeId = useAppStore((s) => s.settings.themeId);
   const accentOverride = useAppStore((s) => s.settings.accentColor);
+  const showTechBadges = useAppStore((s) => s.settings.showTechBadges ?? true);
   const storeLens = useAppStore((s) => s.lens);
   const storeSetLens = useAppStore((s) => s.setLens);
   const storeZenZoom = useAppStore((s) => s.zenZoom);
@@ -203,6 +209,7 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
   const showToast = useAppStore((s) => s.showToast);
 
   const graph = pane ? pane.graph : storeGraph;
+  const isLoading = pane ? Boolean(pane.loading) : storeLoading;
   const selectedNodeId = pane ? pane.selectedNodeId : storeSelectedNodeId;
   const selectNode = pane ? pane.onSelectNode : storeSelectNode;
   const pinNodePosition = pane ? pane.onPinNode : storePinNode;
@@ -411,16 +418,14 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
         }
       }
 
-      const hasActiveAgents = graph.nodes.some((n) => n.activeAgentIds.length > 0);
+      // Only animate continuously when Live Flow is active for dynamic lenses, blast mode, or active MCP agents.
+      // Static node selection no longer spins a permanent 60 FPS idle loop.
+      const hasMcpAgents = graph.nodes.some((n) =>
+        n.activeAgentIds.some((id) => id.startsWith("mcp:"))
+      );
       const isDynamicLens = graph.lens === "dataflow" || graph.lens === "runtime";
       const shouldPulse =
-        liveFlow &&
-        !reducedMotion &&
-        (blast.active ||
-          hasActiveAgents ||
-          isDynamicLens ||
-          Boolean(curHovered) ||
-          Boolean(selectedNodeId));
+        liveFlow && !reducedMotion && (blast.active || hasMcpAgents || isDynamicLens);
 
       // Sequence lens lifelines
       if (graph.lens === "sequence") {
@@ -583,11 +588,13 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
         const hasAgent = n.activeAgentIds.length > 0;
         const selected = n.id === selectedNodeId;
         const hoverAmt = hoverBlendRef.current.get(n.id) ?? 0;
+        const isRemoved = n.diffState === "removed";
         const isSeed = blast.active && blast.seedIds.has(n.id);
         const isUp = blast.active && blast.upstreamIds.has(n.id);
         const isDown = blast.active && blast.downstreamIds.has(n.id);
         const isNeighbor = Boolean(focusAnchorId && neighborNodeIds.has(n.id));
         const dimmed =
+          isRemoved ||
           (blast.active && !isSeed && !isUp && !isDown) ||
           (Boolean(focusAnchorId) && !isNeighbor && curHovered !== null);
 
@@ -631,12 +638,29 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
           ctx.globalAlpha = 0.24;
         }
 
-        // Kind micro-tag inside Blueprint header bar
+        // Kind micro-tag + WIP diff pill inside Blueprint header bar
         if (cam.zoom >= 0.45) {
           ctx.font = "700 8.5px 'JetBrains Mono', Consolas, monospace";
           ctx.textAlign = "left";
           ctx.fillStyle = isLight ? stroke : hexAlpha(stroke, 0.95);
           ctx.fillText(nodeKindShortLabel(n.kind), n.x + 11, n.y + 14.5);
+          if (n.diffState !== "unchanged") {
+            const diffBadge =
+              n.diffState === "added"
+                ? "+ NEW"
+                : n.diffState === "removed"
+                ? "- REMOVED"
+                : "~ WIP";
+            ctx.textAlign = "right";
+            ctx.fillStyle =
+              n.diffState === "added"
+                ? "#34d399"
+                : n.diffState === "removed"
+                ? "#fb7185"
+                : "#fbbf24";
+            ctx.fillText(diffBadge, n.x + n.width - 10, n.y + 14.5);
+            ctx.textAlign = "left";
+          }
         }
 
         // Title + Subtitle
@@ -742,7 +766,6 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
         origY: hit.y,
       };
     } else {
-      selectNode(null);
       dragRef.current = {
         mode: "pan",
         startX: sx,
@@ -750,6 +773,32 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
         origX: cam.x,
         origY: cam.y,
       };
+    }
+  };
+
+  useEffect(() => {
+    if (!selectedNodeId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (document.querySelector(".modal-backdrop")) return;
+      const st = useAppStore.getState();
+      if (st.fullscreenPaneId || st.zenZoom) return;
+      e.preventDefault();
+      selectNode(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedNodeId, selectNode]);
+
+  const onDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const cam = cameraRef.current;
+    const wx = (sx - cam.x) / cam.zoom;
+    const wy = (sy - cam.y) / cam.zoom;
+    if (!hitTestNode(wx, wy) && selectedNodeId) {
+      selectNode(null);
     }
   };
 
@@ -930,6 +979,16 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
     }
 
     return [
+      ...(selectedNodeId
+        ? [
+            {
+              id: "clear-sel",
+              label: "Clear Selection (Esc)",
+              icon: <X size={13} />,
+              onSelect: () => selectNode(null),
+            },
+          ]
+        : []),
       {
         id: "reset-cam",
         label: "Reset View",
@@ -965,6 +1024,8 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
   }, [
     ctxMenu,
     ctxNode,
+    selectedNodeId,
+    selectNode,
     activeRepo,
     lens,
     blastMode,
@@ -1014,6 +1075,15 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
       )}
 
       <div className="canvas-stage">
+        {isLoading && (
+          <>
+            <LoadingBar label="Loading diagram" />
+            <LoaderPill
+              message={graph ? "Updating diagram…" : "Loading diagram…"}
+              className={graph ? undefined : "is-centered"}
+            />
+          </>
+        )}
         <canvas
           ref={canvasRef}
           className={`blueprint-canvas${hoveredNodeId ? " is-hovering-node" : ""}`}
@@ -1021,6 +1091,7 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
           onMouseMove={onMouseMove}
           onMouseUp={onMouseUp}
           onMouseLeave={onMouseLeave}
+          onDoubleClick={onDoubleClick}
           onWheel={onWheel}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -1109,13 +1180,39 @@ export const BlueprintCanvas: React.FC<{ pane?: BlueprintCanvasPaneProps }> = ({
 
         {selectedNode && (
           <div className="node-floating-card">
-            <div className="node-card-title">{selectedNode.label}</div>
+            <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
+              <div className="node-card-title">{selectedNode.label}</div>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 20, height: 20, flexShrink: 0 }}
+                title="Clear selection (Esc)"
+                aria-label="Clear selection"
+                onClick={() => selectNode(null)}
+              >
+                <X size={12} />
+              </button>
+            </div>
             <div className="node-card-sub">
               {selectedNode.kind} · {selectedNode.diffState}
               {selectedNode.pinned ? " · pinned" : ""}
+              {selectedNode.subtitle ? ` · ${selectedNode.subtitle}` : ""}
             </div>
             {selectedNode.contractDeltaSummary && (
               <div className="node-card-delta">{selectedNode.contractDeltaSummary}</div>
+            )}
+            {showTechBadges && (
+              <TechBadgeRow
+                entries={detectTechnologies({
+                  label: selectedNode.label,
+                  subtitle: selectedNode.subtitle,
+                  kind: selectedNode.kind,
+                  paths: selectedNode.boundPaths,
+                  delta: selectedNode.contractDeltaSummary,
+                  limit: 5,
+                })}
+                compact
+              />
             )}
             {selectedNode.boundPaths.length > 0 && (
               <div className="node-card-paths">

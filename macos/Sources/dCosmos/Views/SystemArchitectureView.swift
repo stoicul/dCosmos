@@ -51,6 +51,7 @@ struct SystemArchitectureView: View {
     @State private var traceStepIndex: Int = 0
     @State private var traceTimer: Timer?
     @State private var showCodePeek: Bool = false
+    @State private var wipDrawerOpen: Bool = false
 
     // Screen Memory Drawer & AI CLI
     @State private var memoryOpen: Bool = false
@@ -108,6 +109,10 @@ struct SystemArchitectureView: View {
 
                 if showCodePeek, let sel = currentSelectedNode(depth: depth) {
                     codePeekPane(node: sel, theme: theme, accent: accent)
+                }
+
+                if wipDrawerOpen, let wip = store.wipReport {
+                    wipImpactDrawer(wip: wip, theme: theme, accent: accent)
                 }
 
                 if memoryOpen {
@@ -181,6 +186,31 @@ struct SystemArchitectureView: View {
             .pickerStyle(.segmented)
             .frame(width: 84)
 
+            if let wip = store.wipReport, wip.hasUncommittedChanges {
+                Menu("View ▾") {
+                    Picker("Diff Mode", selection: $store.previewMode) {
+                        Text("Live+Diff").tag("live-diff")
+                        Text("HEAD").tag("head")
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .font(.caption)
+            }
+
+            let dirtySum = store.activeWorkspaceProjects.reduce(0) { $0 + $1.dirtyCount }
+            if dirtySum > 0 && (store.commitDrift?.totalCommitsAhead ?? 0) == 0 {
+                Button(action: {
+                    memoryOpen = false
+                    wipDrawerOpen.toggle()
+                    if wipDrawerOpen { store.loadWipReportLazy() }
+                }) {
+                    Label("WIP (\(dirtySum))", systemImage: "waveform.path.ecg")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
             if case .system = depth {
                 Menu("Generate Map") {
                     Button("Create Template (docs/architecture.md)") {
@@ -223,10 +253,11 @@ struct SystemArchitectureView: View {
             .controlSize(.small)
 
             Button(action: {
+                wipDrawerOpen = false
                 memoryOpen.toggle()
                 if memoryOpen { loadScreenMemory(for: depth) }
             }) {
-                Label("Memory", systemImage: "note.text")
+                Label("Memory & AI", systemImage: "note.text")
                     .font(.caption)
             }
             .buttonStyle(.bordered)
@@ -409,6 +440,8 @@ struct SystemArchitectureView: View {
             let built = buildRenderGraph(depth: depth)
             if let hit = hitTest(loc: loc, nodes: built.nodes) {
                 drillIntoNode(hit, depth: depth)
+            } else {
+                selectedNodeId = nil
             }
         }
         .onTapGesture(count: 1) { loc in
@@ -418,12 +451,17 @@ struct SystemArchitectureView: View {
                 if NSEvent.modifierFlags.contains(.shift) {
                     if sliceSeeds.contains(hit.id) { sliceSeeds.remove(hit.id) } else { sliceSeeds.insert(hit.id) }
                 }
-            } else {
-                selectedNodeId = nil
             }
+        }
+        .onExitCommand {
+            selectedNodeId = nil
         }
         .gesture(MagnificationGesture().onChanged { zoom = min(2.4, max(0.3, $0)) })
         .contextMenu {
+            if selectedNodeId != nil {
+                Button("Clear Selection (Esc)") { selectedNodeId = nil }
+                Divider()
+            }
             let built = buildRenderGraph(depth: depth)
             if let sel = built.nodes.first(where: { $0.id == selectedNodeId }) ?? built.nodes.first {
                 if sel.drillTarget != nil || sel.repoPath != nil {
@@ -577,6 +615,58 @@ struct SystemArchitectureView: View {
         }
         .padding(10)
         .frame(width: 290)
+        .background(Color(hex: theme.panelHex))
+    }
+
+    private func wipImpactDrawer(wip: WorkingTreeImpactReport, theme: CosmosTheme, accent: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("WIP IMPACT PREVIEW")
+                    .font(.caption2.bold())
+                    .foregroundColor(Color(hex: theme.goldHex))
+                Spacer()
+                Button(action: { wipDrawerOpen = false }) { Image(systemName: "xmark") }.buttonStyle(.plain)
+            }
+            Text("\(wip.totalDirtyFiles) uncommitted file(s) · Docs sync on commit")
+                .font(.caption2)
+                .foregroundColor(Color(hex: theme.textMutedHex))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("CONTRACT DELTAS").font(.system(size: 9.5, weight: .bold)).foregroundColor(Color(hex: theme.textMutedHex))
+                    if wip.nodeDeltas.isEmpty {
+                        Text("No structural deltas yet.").font(.caption2).foregroundColor(.secondary)
+                    } else {
+                        ForEach(wip.nodeDeltas) { d in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("[\(d.state.uppercased())] \(d.label)").font(.caption.bold())
+                                Text(d.detail).font(.caption2).foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                    Text("LOGIC FLOW DELTAS").font(.system(size: 9.5, weight: .bold)).foregroundColor(Color(hex: theme.textMutedHex)).padding(.top, 4)
+                    if wip.logicDeltas.isEmpty {
+                        Text("No logic branch deltas detected.").font(.caption2).foregroundColor(.secondary)
+                    } else {
+                        ForEach(wip.logicDeltas) { d in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(d.label).font(.caption.bold())
+                                Text(d.detail).font(.caption2).foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                    Text("DRAFT DOC PREVIEW (NOT WRITTEN)").font(.system(size: 9.5, weight: .bold)).foregroundColor(Color(hex: theme.textMutedHex)).padding(.top, 4)
+                    Text("\(wip.draftDocPreviews.count) managed block(s) · \(wip.staleNotesIfCommitted.count) memory note(s) would update on commit")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    Text("BOUNDARY CHECK").font(.system(size: 9.5, weight: .bold)).foregroundColor(Color(hex: theme.textMutedHex)).padding(.top, 4)
+                    Text("\(wip.ruleViolationCount) rule violation(s)")
+                        .font(.caption2)
+                        .foregroundColor(wip.ruleViolationCount > 0 ? .red : .green)
+                }
+            }
+        }
+        .padding(10)
+        .frame(width: 300)
         .background(Color(hex: theme.panelHex))
     }
 

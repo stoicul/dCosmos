@@ -312,6 +312,17 @@ export const SettingsModal: React.FC = () => {
                   Also make sidebar, tab bar &amp; top toolbar translucent
                 </label>
 
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={settings.showTechBadges ?? true}
+                    onChange={(e) =>
+                      void updateSettings({ showTechBadges: e.target.checked })
+                    }
+                  />
+                  Show educational tech badges &amp; tooltips on nodes and bindings
+                </label>
+
                 <div className="field-group" style={{ maxWidth: 220 }}>
                   <label>Code &amp; Mermaid Font Size (px)</label>
                   <input

@@ -48,6 +48,16 @@ export const ProjectsSidebar: React.FC = () => {
   const [managingMembers, setManagingMembers] = useState(false);
   const [openMenuPath, setOpenMenuPath] = useState<string | null>(null);
   const [expandedRepos, setExpandedRepos] = useState<Record<string, boolean>>({});
+  const [rescanning, setRescanning] = useState(false);
+
+  const handleRescan = async () => {
+    setRescanning(true);
+    try {
+      await rescanWorkspaces();
+    } finally {
+      setRescanning(false);
+    }
+  };
 
   const toggleExpandRepo = (path: string) =>
     setExpandedRepos((prev) => ({ ...prev, [path]: !prev[path] }));
@@ -110,9 +120,10 @@ export const ProjectsSidebar: React.FC = () => {
           <button
             className="icon-btn"
             title="Rescan workspace folders"
-            onClick={() => void rescanWorkspaces()}
+            disabled={rescanning}
+            onClick={() => void handleRescan()}
           >
-            <RefreshCw size={13} />
+            <RefreshCw size={13} className={rescanning ? "spin" : ""} />
           </button>
           <button
             className="icon-btn"

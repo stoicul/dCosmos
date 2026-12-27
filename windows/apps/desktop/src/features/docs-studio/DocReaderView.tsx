@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Code2, ExternalLink, FileText, RefreshCw } from "lucide-react";
 import { dcosmosBridge } from "../../bridge/dcosmosBridge";
+import { LoadingBar, SkeletonLines } from "../../components/Preloader";
 import { AmbientEffectOverlay } from "../../components/AmbientEffectOverlay";
 import { BrandLogo } from "../../components/BrandLogo";
 import { buildThemeCssVars, resolveEffectiveAppearance } from "../settings/themes";
@@ -301,6 +302,7 @@ export const DocReaderView: React.FC<DocReaderViewProps> = ({
 
   return (
     <div className="doc-reader">
+      {loading && <LoadingBar label="Loading document" />}
       <div className="doc-reader-head">
         <div className="doc-reader-left">
           {onBack && (
@@ -343,7 +345,15 @@ export const DocReaderView: React.FC<DocReaderViewProps> = ({
         {error ? (
           <div className="inline-error">{error}</div>
         ) : loading && !raw ? (
-          <div className="empty-hint">Loading document…</div>
+          <div className="doc-skeleton-wrap" role="status" aria-live="polite">
+            <div className="doc-skeleton-status">
+              <RefreshCw size={13} className="spin preloader-spinner" />
+              <span>Loading document…</span>
+            </div>
+            <SkeletonLines rows={4} />
+            <SkeletonLines rows={5} card />
+            <SkeletonLines rows={3} />
+          </div>
         ) : mode === "raw" ? (
           <pre className="doc-raw-pre">{raw}</pre>
         ) : (

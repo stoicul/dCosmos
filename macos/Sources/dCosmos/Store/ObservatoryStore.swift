@@ -119,6 +119,9 @@ final class ObservatoryStore: ObservableObject {
     @Published var extraPanes: [CanvasPane] = []
     @Published var showPorts: Bool = false
     @Published var blastMode: Bool = false
+    @Published var followLiveChanges: Bool = false
+    @Published var previewMode: String = "live-diff"
+    @Published var wipReport: WorkingTreeImpactReport?
     @Published var navHistory: [NavHistoryEntry] = []
 
     @Published var commandPaletteOpen: Bool = false
@@ -135,9 +138,13 @@ final class ObservatoryStore: ObservableObject {
     @Published var loading: Bool = false
     @Published var activityPulse: Int = 0
     @Published var commitDrift: ImpactedArtifactReport?
+    @Published var updateStatus: UpdateStatus = .idle
 
     private var anchorsByRepo: [String: [String: AnchorCoordinate]] = [:]
     private var watcher: WorkspaceWatcher?
+    private let updateService = UpdateService()
+    private var updateCheckTimer: Timer?
+    private var updateMonitorStarted = false
     private var nextPaneSeq = 1
     private var nextLogSeq = 1
     private var toastDismissTask: Task<Void, Never>?
@@ -212,6 +219,93 @@ final class ObservatoryStore: ObservableObject {
             openRepo(first, preserveSurface: true)
         }
         refreshCommitDrift()
+        startUpdateMonitorIfNeeded()
+    }
+
+    // MARK: - Software Updates
+
+    private func startUpdateMonitorIfNeeded() {
+        guard !updateMonitorStarted else { return }
+        updateMonitorStarted = true
+
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            await self?.checkForUpdates(manual: false)
+        }
+
+        updateCheckTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.checkForUpdates(manual: false)
+            }
+        }
+        timer.tolerance = 60
+        updateCheckTimer = timer
+    }
+
+    func checkForUpdates(manual: Bool = false) async {
+        if case .downloading = updateStatus { return }
+        if case .installing = updateStatus { return }
+        let priorRelease = updateStatus.availableRelease
+
+        if manual {
+            updateStatus = .checking
+        }
+
+        do {
+            if let release = try await updateService.checkForUpdate(force: manual) {
+                let isNewDiscovery = priorRelease?.version != release.version
+                updateStatus = .available(release)
+                if manual || isNewDiscovery {
+                    showToast("Update v\(release.version) available — click Update in header to install")
+                }
+            } else {
+                updateStatus = .upToDate(checkedAt: Date())
+                if manual {
+                    showToast("dCosmos is up to date (v\(UpdateService.currentVersion))")
+                }
+            }
+        } catch {
+            if manual || priorRelease == nil {
+                updateStatus = .failed(message: error.localizedDescription, release: priorRelease)
+                if manual {
+                    showToast("Update check failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    func installAvailableUpdate() async {
+        guard let release = updateStatus.availableRelease else { return }
+        if case .downloading = updateStatus { return }
+        if case .installing = updateStatus { return }
+
+        updateStatus = .downloading(release, progress: 0)
+        do {
+            let (workDir, newAppURL) = try await updateService.downloadUpdate(release) { [weak self] progress in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if case .downloading(let active, _) = self.updateStatus, active == release {
+                        self.updateStatus = .downloading(release, progress: progress)
+                    }
+                }
+            }
+
+            updateStatus = .installing(release)
+            try await updateService.launchInstallerAndExit(
+                workDir: workDir,
+                newAppURL: newAppURL,
+                onBeforeTerminate: { [weak self] in
+                    self?.saveSettings()
+                },
+                terminateApp: {
+                    NSApp.terminate(nil)
+                }
+            )
+        } catch {
+            updateStatus = .failed(message: error.localizedDescription, release: release)
+            showToast("Auto-update failed: \(error.localizedDescription)")
+        }
     }
 
     func loadSettings() {
@@ -761,10 +855,30 @@ final class ObservatoryStore: ObservableObject {
 
     func refreshCommitDrift() {
         let paths = activeWorkspaceProjects.map { $0.path }
-        guard !paths.isEmpty else { commitDrift = nil; return }
+        guard !paths.isEmpty else {
+            commitDrift = nil
+            wipReport = nil
+            return
+        }
         let archPath = resolvedDocsStorage.docsRepoPath ?? activeRepo ?? paths.first
         let archURL = archPath.map { URL(fileURLWithPath: $0) }
-        commitDrift = SystemDigestAndNotes.getWorkspaceCommitDrift(projectPaths: paths, archRepoURL: archURL)
+        Task.detached { [weak self] in
+            let drift = SystemDigestAndNotes.getWorkspaceCommitDrift(projectPaths: paths, archRepoURL: archURL)
+            await MainActor.run {
+                self?.commitDrift = drift
+            }
+        }
+    }
+
+    func loadWipReportLazy() {
+        let paths = activeWorkspaceProjects.map { $0.path }
+        guard !paths.isEmpty else { wipReport = nil; return }
+        Task.detached { [weak self] in
+            let wip = SystemDigestAndNotes.previewWorkingTreeImpact(projectPaths: paths)
+            await MainActor.run {
+                self?.wipReport = wip
+            }
+        }
     }
 
     func syncImpactedArtifacts() {

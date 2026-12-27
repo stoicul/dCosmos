@@ -18,6 +18,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Route,
   Save,
   SkipBack,
   SkipForward,
@@ -25,6 +26,9 @@ import {
   Zap,
 } from "lucide-react";
 import { dcosmosBridge } from "../../bridge/dcosmosBridge";
+import { LoadingBar, LoaderPill, SkeletonLines } from "../../components/Preloader";
+import { TechBadge, TechBadgeRow } from "../../components/TechBadge";
+import { detectTechnologies, lookupBindingTech } from "../learn/techGlossary";
 import type {
   ElementInternals,
   ExecutionZone,
@@ -36,6 +40,7 @@ import type {
   LogicFlowNode,
   LogicNodeRole,
   ScreenMemoryNote,
+  WorkingTreeImpactReport,
 } from "../../bridge/types";
 import { AmbientEffectOverlay } from "../../components/AmbientEffectOverlay";
 import { BrandLogo } from "../../components/BrandLogo";
@@ -72,10 +77,17 @@ import {
   ZONE_STYLE,
 } from "./systemTopology";
 import { parseParamValue, simulateLogicTrace } from "./traceSimulator";
+import {
+  buildRequestJourney,
+  inferJourneyEntryNodes,
+  pickPrimaryHandler,
+  type DeepJourneyRecord,
+} from "./journeyBuilder";
 
 type SysRole =
   | "client"
   | "service"
+  | "cli"
   | "database"
   | "queue"
   | "cloud"
@@ -120,8 +132,9 @@ interface SysEdge {
 const ROLE_META: Record<SysRole, { label: string; color: string; bg: string }> = {
   client: { label: "CLIENT", color: "#facc15", bg: "#1f1d10" },
   service: { label: "SERVICE", color: "#818cf8", bg: "#131b32" },
+  cli: { label: "CLI / TOOL", color: "#22d3ee", bg: "#0d2228" },
   database: { label: "DATA", color: "#34d399", bg: "#0d241f" },
-  queue: { label: "BUS", color: "#fb923c", bg: "#27180d" },
+  queue: { label: "QUEUE", color: "#fb923c", bg: "#27180d" },
   cloud: { label: "CLOUD", color: "#38bdf8", bg: "#0c2033" },
   docs: { label: "DOCS", color: "#c084fc", bg: "#1e1633" },
   trigger: { label: "TRIGGER", color: "#facc15", bg: "#241f0d" },
@@ -132,61 +145,51 @@ const ROLE_META: Record<SysRole, { label: string; color: string; bg: string }> =
   output: { label: "OUTPUT", color: "#38bdf8", bg: "#0c2233" },
 };
 
+function displayRoleLabel(node: Pick<SysNode, "role" | "zone">): string {
+  if (node.role === "queue" && node.zone === "local") {
+    return "LOCAL BUS";
+  }
+  return ROLE_META[node.role].label;
+}
+
 function classifyRole(label: string, shape: string): { role: SysRole; layer: 0 | 1 | 2 } {
   const low = label.toLowerCase();
   if (shape.startsWith("{")) {
     return { role: "decision", layer: 0 };
   }
   if (
-    low.includes("user") ||
-    low.includes("client") ||
-    low.includes("browser") ||
-    low.includes("edge") ||
-    low.includes("trigger") ||
-    low.includes("incoming") ||
+    /\b(?:users?|developers?|clients?|browsers?|triggers?|incoming)\b/.test(low) ||
+    /\bedge(?:\s+entry|\s+client)?\b/.test(low) ||
     shape.startsWith("([")
   ) {
     return { role: "client", layer: 0 };
   }
-  if (low.includes("error") || low.includes("reject") || low.includes("fail") || low.includes("catch")) {
+  if (/\b(?:errors?|reject|fail(?:ure)?|catch)\b/.test(low)) {
     return { role: "error", layer: 2 };
   }
   if (
-    low.includes("db") ||
-    low.includes("database") ||
-    low.includes("postgres") ||
-    low.includes("mysql") ||
-    low.includes("sqlite") ||
-    low.includes("redis") ||
-    low.includes("mongo") ||
-    low.includes("cache") ||
-    low.includes("kv") ||
-    low.includes("d1") ||
-    low.includes("r2") ||
+    /\b(?:db|database|postgres(?:ql)?|mysql|sqlite|redis|mongo(?:db)?|cache|symbol-cache|kv|d1|r2|jsonl|log)\b/.test(
+      low
+    ) ||
     shape.startsWith("[(")
   ) {
     return { role: "database", layer: 2 };
   }
   if (
-    low.includes("queue") ||
-    low.includes("kafka") ||
-    low.includes("bus") ||
-    low.includes("mcp") ||
-    low.includes("event") ||
-    low.includes("git")
+    /\b(?:queue|queues|kafka|rabbitmq|sqs|pubsub|pub\/sub|nats|bullmq|broker)\b/.test(low) ||
+    /\b(?:event|message)[\s_-]?bus\b/.test(low)
   ) {
     return { role: "queue", layer: 2 };
   }
-  if (low.includes("doc") || low.includes("markdown") || low.includes("mermaid") || low.includes("wiki")) {
+  if (/\b(?:cli|executable|terminal|codex|claude code|gemini cli|mcp)\b/.test(low)) {
+    return { role: "cli", layer: 1 };
+  }
+  if (/\b(?:docs?|markdown|mdx|mermaid|wiki|toml|config)\b/.test(low)) {
     return { role: "docs", layer: 2 };
   }
   if (
-    low.includes("cloud") ||
-    low.includes("aws") ||
-    low.includes("azure") ||
-    low.includes("gcp") ||
-    low.includes("external") ||
-    (low.includes("api") && (low.includes("3rd") || low.includes("ext")))
+    /\b(?:cloud|aws|azure|gcp|external|github actions?|github api|github rest)\b/.test(low) ||
+    (/\bapi\b/.test(low) && /\b(?:3rd|ext|external)\b/.test(low))
   ) {
     return { role: "cloud", layer: 2 };
   }
@@ -709,6 +712,7 @@ export const SystemArchitectureView: React.FC = () => {
   // Screen Memory Notes (.dcosmos/notes/<slug>.md with blake3 staleness detection)
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [memoryNote, setMemoryNote] = useState<ScreenMemoryNote | null>(null);
+  const [memoryLoading, setMemoryLoading] = useState(false);
   const [memoryDraft, setMemoryDraft] = useState("");
   const [memoryEditing, setMemoryEditing] = useState(false);
   const [memorySaving, setMemorySaving] = useState(false);
@@ -717,6 +721,20 @@ export const SystemArchitectureView: React.FC = () => {
   const [internalsData, setInternalsData] = useState<ElementInternals | null>(null);
   const [logicData, setLogicData] = useState<LogicFlowGraph | null>(null);
   const [loadingDrill, setLoadingDrill] = useState(false);
+  const [showDrillLoader, setShowDrillLoader] = useState(false);
+  const [loadingDrillLabel, setLoadingDrillLabel] = useState("Inspecting…");
+  const rehydratedKeyRef = useRef<string>("");
+
+  // Only show the drill-down preloader when inspection genuinely takes > 140ms
+  // so instant / cached transitions never flash an unnecessary loader.
+  useEffect(() => {
+    if (!loadingDrill) {
+      setShowDrillLoader(false);
+      return;
+    }
+    const t = window.setTimeout(() => setShowDrillLoader(true), 140);
+    return () => window.clearTimeout(t);
+  }, [loadingDrill]);
   const [aiFlowRaw, setAiFlowRaw] = useState<string>("");
   const [useAiFlowOverlay, setUseAiFlowOverlay] = useState(false);
 
@@ -727,28 +745,38 @@ export const SystemArchitectureView: React.FC = () => {
   const [traceInputsOpen, setTraceInputsOpen] = useState<boolean>(false);
   const [paramDrafts, setParamDrafts] = useState<Record<string, string>>({});
   const [activeTraceInputs, setActiveTraceInputs] = useState<Record<string, unknown> | null>(null);
+  const [journeySeedId, setJourneySeedId] = useState<string | null>(null);
+  const [journeyStepIdx, setJourneyStepIdx] = useState<number>(0);
+  const [journeyPlaying, setJourneyPlaying] = useState<boolean>(false);
+  const [journeyAutoDrill, setJourneyAutoDrill] = useState<boolean>(true);
+  const [journeyTrail, setJourneyTrail] = useState<DeepJourneyRecord[]>([]);
+  const [journeyBranchChoices, setJourneyBranchChoices] = useState<Record<string, string>>({});
+  const [journeyAutoDrilling, setJourneyAutoDrilling] = useState<boolean>(false);
+  const journeyDrilledRef = useRef<Set<string>>(new Set());
+  const journeyAutoDrillingRef = useRef<boolean>(false);
 
-  // Camera, orbit & interactive hover/flow state
-  const [orbit, setOrbit] = useState({ yaw: -0.45, pitch: 0.48, zoom: 1 });
-  const [camera2D, setCamera2D] = useState({ x: 0, y: 0, zoom: 1 });
-  const [liveFlow, setLiveFlow] = useState(true);
+  // Camera, orbit & interactive hover/flow state (ref-driven so pan/orbit triggers zero React re-renders!)
+  const [liveFlow, setLiveFlow] = useState(false);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const orbitRef = useRef({ yaw: -0.45, pitch: 0.48, zoom: 1 });
   const targetOrbitRef = useRef({ yaw: -0.45, pitch: 0.48, zoom: 1 });
   const camera2DRef = useRef({ x: 0, y: 0, zoom: 1 });
   const targetCamera2DRef = useRef({ x: 0, y: 0, zoom: 1 });
   const hoveredNodeIdRef = useRef<string | null>(null);
+  const viewportSizeRef = useRef({ w: 800, h: 600 });
+  const zoomHudRef = useRef<HTMLSpanElement | null>(null);
+  const scheduleDrawRef = useRef<() => void>(() => {});
 
   const syncOrbit = useCallback((next: { yaw: number; pitch: number; zoom: number }, immediate = false) => {
     targetOrbitRef.current = next;
     if (immediate) orbitRef.current = next;
-    setOrbit(next);
+    scheduleDrawRef.current();
   }, []);
 
   const syncCamera2D = useCallback((next: { x: number; y: number; zoom: number }, immediate = false) => {
     targetCamera2DRef.current = next;
     if (immediate) camera2DRef.current = next;
-    setCamera2D(next);
+    scheduleDrawRef.current();
   }, []);
 
   const [nodeOffsets, setNodeOffsets] = useState<Record<string, { x: number; y: number }>>({});
@@ -758,9 +786,31 @@ export const SystemArchitectureView: React.FC = () => {
   const [groupMode, setGroupMode] = useState<"zones" | "roles">("roles");
   const [quickFilter, setQuickFilter] = useState<string>("");
   const [commitDrift, setCommitDrift] = useState<ImpactedArtifactReport | null>(null);
+  const [wipReport, setWipReport] = useState<WorkingTreeImpactReport | null>(null);
+  const wipReportKeyRef = useRef<string>("");
+  const [wipLoading, setWipLoading] = useState<boolean>(false);
+  const [wipError, setWipError] = useState<string | null>(null);
+  const [wipReloadToken, setWipReloadToken] = useState<number>(0);
+  const [wipDrawerOpen, setWipDrawerOpen] = useState<boolean>(false);
+  const [viewMenuOpen, setViewMenuOpen] = useState<boolean>(false);
+  const [explainingWip, setExplainingWip] = useState<boolean>(false);
   const [syncingDrift, setSyncingDrift] = useState<boolean>(false);
   const [driftBannerDismissed, setDriftBannerDismissed] = useState<boolean>(false);
   const [forceShowArchDoc, setForceShowArchDoc] = useState<boolean>(false);
+  const previewMode = useAppStore((s) => s.previewMode);
+  const setPreviewMode = useAppStore((s) => s.setPreviewMode);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const showTechBadges = settings.showTechBadges ?? true;
+  const activityPulse = useAppStore((s) => s.activityPulse);
+  const loadLocalAiClisOnce = useAppStore((s) => s.loadLocalAiClisOnce);
+  const totalWorkspaceDirty = useMemo(
+    () => workspaces.reduce((sum, w) => sum + (w.dirtyCount || 0), 0),
+    [workspaces]
+  );
+  const workspacePathsKey = useMemo(
+    () => (workspaces.length > 0 ? workspaces.map((w) => w.path).sort().join("|") : activeRepo ?? ""),
+    [workspaces, activeRepo]
+  );
   const quickFilterRef = useRef<HTMLInputElement | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; nodeId: string | null } | null>(
     null
@@ -769,84 +819,167 @@ export const SystemArchitectureView: React.FC = () => {
   const currentCrumb = drillStack[drillStack.length - 1] ?? { kind: "system", label: "System" };
 
   // Rehydrate internals/logic data if the component remounted after switching to C4/Sequence/etc.
+  // Uses normalized Windows path comparison + a per-crumb ref guard so it never loops infinitely.
   useEffect(() => {
-    if (currentCrumb.kind === "internals") {
-      if (
-        !internalsData ||
-        internalsData.elementName !== currentCrumb.elementName ||
-        internalsData.repoRoot !== currentCrumb.repoPath
-      ) {
-        void dcosmosBridge
-          .inspectElementInternals(
-            currentCrumb.repoPath,
-            currentCrumb.elementName,
-            currentCrumb.scopePath
-          )
-          .then(setInternalsData)
-          .catch((err) => showToast(String(err)));
-      }
-    } else if (currentCrumb.kind === "logic") {
-      if (
-        !logicData ||
-        logicData.handlerId !== currentCrumb.handlerId ||
-        logicData.repoRoot !== currentCrumb.repoPath
-      ) {
-        setRenderMode("2d");
-        void dcosmosBridge
-          .inspectElementLogic(
-            currentCrumb.repoPath,
-            currentCrumb.elementName,
-            currentCrumb.handlerId
-          )
-          .then(setLogicData)
-          .catch((err) => showToast(String(err)));
-      }
+    const norm = (p: string) => p.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+    let cancelled = false;
+    if (currentCrumb.kind === "system") {
+      rehydratedKeyRef.current = "";
+      return;
     }
+    if (currentCrumb.kind === "internals") {
+      const crumbKey = `internals::${norm(currentCrumb.repoPath)}::${currentCrumb.elementName.toLowerCase()}::${currentCrumb.scopePath ?? ""}`;
+      const alreadyLoaded =
+        internalsData &&
+        internalsData.elementName.toLowerCase() === currentCrumb.elementName.toLowerCase() &&
+        norm(internalsData.repoRoot) === norm(currentCrumb.repoPath);
+      if (alreadyLoaded) {
+        rehydratedKeyRef.current = crumbKey;
+        return;
+      }
+      if (rehydratedKeyRef.current === crumbKey) return;
+      rehydratedKeyRef.current = crumbKey;
+      setLoadingDrillLabel(`Inspecting ${currentCrumb.elementName}…`);
+      setLoadingDrill(true);
+      void dcosmosBridge
+        .inspectElementInternals(
+          currentCrumb.repoPath,
+          currentCrumb.elementName,
+          currentCrumb.scopePath
+        )
+        .then((res) => {
+          if (!cancelled) setInternalsData(res);
+        })
+        .catch((err) => {
+          if (!cancelled) showToast(String(err));
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingDrill(false);
+        });
+    } else if (currentCrumb.kind === "logic") {
+      const crumbKey = `logic::${norm(currentCrumb.repoPath)}::${currentCrumb.elementName.toLowerCase()}::${currentCrumb.handlerId}`;
+      const alreadyLoaded =
+        logicData &&
+        logicData.handlerId === currentCrumb.handlerId &&
+        norm(logicData.repoRoot) === norm(currentCrumb.repoPath);
+      if (alreadyLoaded) {
+        rehydratedKeyRef.current = crumbKey;
+        return;
+      }
+      if (rehydratedKeyRef.current === crumbKey) return;
+      rehydratedKeyRef.current = crumbKey;
+      setRenderMode("2d");
+      setLoadingDrillLabel(`Loading ${currentCrumb.label} logic…`);
+      setLoadingDrill(true);
+      void dcosmosBridge
+        .inspectElementLogic(
+          currentCrumb.repoPath,
+          currentCrumb.elementName,
+          currentCrumb.handlerId
+        )
+        .then((res) => {
+          if (!cancelled) setLogicData(res);
+        })
+        .catch((err) => {
+          if (!cancelled) showToast(String(err));
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingDrill(false);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
   }, [currentCrumb, internalsData, logicData, showToast]);
 
   useEffect(() => {
-    if (!isFullscreen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key !== "Escape") return;
+      if (isFullscreen) {
         e.preventDefault();
         setIsFullscreen(false);
+        return;
+      }
+      if (document.querySelector(".modal-backdrop")) return;
+      const st = useAppStore.getState();
+      if (st.fullscreenPaneId || st.zenZoom) return;
+      if (selectedNodeId) {
+        e.preventDefault();
+        setSelectedNodeId(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isFullscreen]);
+  }, [isFullscreen, selectedNodeId]);
 
-  // Press `/` inside System View to jump straight into Quick Filter (no blind exploration)
+  // Press `/` for Quick Filter and `D` to flip Live+Diff ↔ Committed (HEAD) preview.
   useEffect(() => {
-    const onSlash = (e: KeyboardEvent) => {
+    const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (e.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "/") {
         e.preventDefault();
         quickFilterRef.current?.focus();
+      } else if (e.key.toLowerCase() === "d" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        setPreviewMode(previewMode === "live-diff" ? "head" : "live-diff");
       }
     };
-    window.addEventListener("keydown", onSlash);
-    return () => window.removeEventListener("keydown", onSlash);
-  }, []);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [previewMode, setPreviewMode]);
 
-  // Fast zero-spawn commit drift check across active workspace projects
+  // Lazy read-only Working-Tree Impact Preview: only runs heavy diffing when the WIP drawer is actually open!
+  useEffect(() => {
+    if (!wipDrawerOpen) return;
+    const paths = workspaces.map((w) => w.path);
+    if (paths.length === 0 && activeRepo) paths.push(activeRepo);
+    if (paths.length === 0) return;
+    let cancelled = false;
+    setWipLoading(true);
+    setWipError(null);
+    if (wipReportKeyRef.current && wipReportKeyRef.current !== workspacePathsKey) {
+      setWipReport(null);
+    }
+    void dcosmosBridge
+      .previewWorkingTreeImpact(paths)
+      .then((rep) => {
+        if (!cancelled) {
+          wipReportKeyRef.current = workspacePathsKey;
+          setWipReport(rep);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setWipError(String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setWipLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [wipDrawerOpen, workspacePathsKey, activeRepo, activityPulse, wipReloadToken]);
+
+  // Debounced zero-spawn commit drift check across active workspace projects (prevents mount + rescan double-fire).
   useEffect(() => {
     const paths = workspaces.map((w) => w.path);
     if (paths.length === 0 && activeRepo) paths.push(activeRepo);
     if (paths.length === 0) return;
     let cancelled = false;
-    void dcosmosBridge
-      .getWorkspaceCommitDrift(paths, systemDocsRepo)
-      .then((rep) => {
-        if (!cancelled) setCommitDrift(rep);
-      })
-      .catch(() => {
-        // non-blocking
-      });
+    const timer = window.setTimeout(() => {
+      void dcosmosBridge
+        .getWorkspaceCommitDrift(paths, systemDocsRepo)
+        .then((rep) => {
+          if (!cancelled) setCommitDrift(rep);
+        })
+        .catch(() => {
+          // non-blocking
+        });
+    }, 200);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [workspaces, activeRepo, systemDocsRepo, archRaw, memoryNote]);
+  }, [workspacePathsKey, systemDocsRepo, archRaw, memoryNote]);
 
   const handleSyncImpacted = async (withAi = false) => {
     const paths = workspaces.map((w) => w.path);
@@ -899,12 +1032,44 @@ export const SystemArchitectureView: React.FC = () => {
   );
 
   useEffect(() => {
-    void dcosmosBridge.detectLocalAiClis().then((list) => {
+    void loadLocalAiClisOnce().then((list) => {
       setClis(list);
       const firstAvail = list.find((c) => c.available);
       if (firstAvail) setSelectedCli(firstAvail.id);
     });
-  }, []);
+  }, [loadLocalAiClisOnce]);
+
+  // Reset transient System Architecture state whenever the user switches workspaces.
+  const prevWorkspaceIdRef = useRef<string | null | undefined>(settings.activeWorkspaceId);
+  useEffect(() => {
+    if (prevWorkspaceIdRef.current === settings.activeWorkspaceId) return;
+    prevWorkspaceIdRef.current = settings.activeWorkspaceId;
+    setDrillStack([{ kind: "system", label: "System" }]);
+    setInternalsData(null);
+    setLogicData(null);
+    setArchRaw("");
+    setAiFlowRaw("");
+    setUseAiFlowOverlay(false);
+    setForceShowArchDoc(false);
+    setDriftBannerDismissed(false);
+    setSelectedNodeId(null);
+    setFocusNodeId(null);
+    setNodeOffsets({});
+    setQuickFilter("");
+    setTraceSeedId(null);
+    setTraceStepIdx(0);
+    setTracePlaying(false);
+    setTraceInputsOpen(false);
+    setActiveTraceInputs(null);
+    setJourneySeedId(null);
+    setJourneyStepIdx(0);
+    setJourneyPlaying(false);
+    setShowMarkdown(false);
+    setWipReport(null);
+    wipReportKeyRef.current = "";
+    syncCamera2D({ x: 0, y: 0, zoom: 1 });
+    syncOrbit({ yaw: -0.45, pitch: 0.48, zoom: 1 });
+  }, [settings.activeWorkspaceId, setDrillStack, syncCamera2D, syncOrbit]);
 
   useEffect(() => {
     const archTargetRepo = systemDocsRepo ?? activeRepo;
@@ -915,6 +1080,7 @@ export const SystemArchitectureView: React.FC = () => {
     const relPath =
       archTargetRepo === activeRepo && sysDoc ? sysDoc.relPath : "docs/architecture.md";
     let cancelled = false;
+    setArchRaw("");
     void dcosmosBridge
       .readDocFile(archTargetRepo, relPath)
       .then((raw) => {
@@ -974,11 +1140,13 @@ export const SystemArchitectureView: React.FC = () => {
     const repo = activeDrillRepo ?? activeRepo;
     if (!repo) {
       setMemoryNote(null);
+      setMemoryLoading(false);
       setMemoryDraft("");
       setMemoryEditing(false);
       return;
     }
     let cancelled = false;
+    setMemoryLoading(true);
     void dcosmosBridge
       .loadScreenMemory(repo, currentScreenKey, currentSourceFiles, effectiveDocsRepo)
       .then((note) => {
@@ -992,6 +1160,9 @@ export const SystemArchitectureView: React.FC = () => {
           setMemoryNote(null);
           setMemoryDraft("");
         }
+      })
+      .finally(() => {
+        if (!cancelled) setMemoryLoading(false);
       });
     return () => {
       cancelled = true;
@@ -1054,7 +1225,7 @@ export const SystemArchitectureView: React.FC = () => {
         };
       }),
       { id: "docs_store", label: "Docs & Mermaid IR", subtitle: "markdown / mdx", layer: 2, role: "docs", zone: "local", zoneLabel: ZONE_STYLE.local.label, icon: "docs", color: ROLE_META.docs.color },
-      { id: "git_mcp", label: "Git & MCP Bus", subtitle: "local contracts", layer: 2, role: "queue", zone: "local", zoneLabel: ZONE_STYLE.local.label, icon: "git", color: ROLE_META.queue.color },
+      { id: "git_mcp", label: "Git & MCP Contracts", subtitle: "local files & stdio", layer: 2, role: "cli", zone: "local", zoneLabel: ZONE_STYLE.local.label, icon: "git", color: ROLE_META.cli.color },
     ];
     const edges: SysEdge[] = [];
     let idx = 0;
@@ -1185,6 +1356,41 @@ export const SystemArchitectureView: React.FC = () => {
       ? activeTrace.order[Math.min(traceStepIdx, activeTrace.order.length - 1)]
       : null;
 
+  const journeyEntryNodes = useMemo(
+    () => inferJourneyEntryNodes(visibleTopology.nodes, visibleTopology.edges),
+    [visibleTopology.nodes, visibleTopology.edges]
+  );
+
+  const activeJourney = useMemo(() => {
+    if (!journeySeedId) return null;
+    if (!visibleTopology.nodes.some((n) => n.id === journeySeedId)) return null;
+    return buildRequestJourney(
+      visibleTopology.nodes,
+      visibleTopology.edges,
+      journeySeedId,
+      14,
+      journeyBranchChoices
+    );
+  }, [journeySeedId, visibleTopology.nodes, visibleTopology.edges, journeyBranchChoices]);
+
+  const activeJourneyStep =
+    activeJourney && activeJourney.steps.length > 0
+      ? activeJourney.steps[Math.min(journeyStepIdx, activeJourney.steps.length - 1)]
+      : null;
+
+  const canvasHighlightEdges = activeJourney
+    ? activeJourney.edgeIds
+    : activeTrace
+    ? activeTrace.edgeIds
+    : null;
+  const canvasHighlightNodes = activeJourney
+    ? activeJourney.nodeIds
+    : activeTrace
+    ? activeTrace.nodeSet
+    : null;
+  const canvasActiveNodeId = activeJourneyStep ? activeJourneyStep.nodeId : activeTraceNodeId;
+  const isAnimatingFlow = tracePlaying || journeyPlaying;
+
   // Auto-step timer when tracePlaying is enabled
   useEffect(() => {
     if (!tracePlaying || !activeTrace || activeTrace.order.length <= 1) return;
@@ -1198,23 +1404,152 @@ export const SystemArchitectureView: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [tracePlaying, activeTrace]);
 
-  const resetViewForDrill = useCallback(() => {
-    syncCamera2D({ x: 0, y: 0, zoom: 1 });
-    setNodeOffsets({});
-    setSelectedNodeId(null);
-    setFocusNodeId(null);
-    setTraceSeedId(null);
-    setTraceStepIdx(0);
-    setTracePlaying(false);
-    setTraceInputsOpen(false);
-    setActiveTraceInputs(null);
-    setShowMarkdown(false);
-    setUseAiFlowOverlay(false);
-  }, [syncCamera2D]);
+  // Auto-step timer when journeyPlaying is enabled:
+  // - Stops cleanly at the final step (no disorienting infinite loop back to Entry!).
+  // - Pauses at ambiguous multi-branch forks until the user chooses a path (or clicks Play/Next manually).
+  useEffect(() => {
+    if (!journeyPlaying || !activeJourney || activeJourney.steps.length <= 1) return;
+    const curStep = activeJourney.steps[Math.min(journeyStepIdx, activeJourney.steps.length - 1)];
+    if (!curStep) return;
+
+    // Stop cleanly at the end of the journey.
+    if (journeyStepIdx >= activeJourney.steps.length - 1) {
+      setJourneyPlaying(false);
+      return;
+    }
+
+    // Pause cleanly at multi-branch forks where the user hasn't picked a path yet.
+    if (
+      curStep.branchOptions.length > 1 &&
+      !journeyBranchChoices[curStep.nodeId] &&
+      journeyStepIdx > 0
+    ) {
+      setJourneyPlaying(false);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      const next = journeyStepIdx + 1;
+      if (next >= activeJourney.steps.length) {
+        setJourneyPlaying(false);
+        return;
+      }
+      setJourneyStepIdx(next);
+      setSelectedNodeId(activeJourney.steps[next].nodeId);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [journeyPlaying, activeJourney, journeyStepIdx, journeyBranchChoices]);
+
+  const launchJourneyStudio = useCallback(
+    (nodeId?: string) => {
+      const targetNode = nodeId
+        ? visibleTopology.nodes.find((n) => n.id === nodeId)
+        : selectedNodeId
+        ? visibleTopology.nodes.find((n) => n.id === selectedNodeId)
+        : null;
+      const targetRepo = targetNode?.repoPath ?? activeDrillRepo ?? activeRepo;
+      const targetPaths =
+        workspaces.length > 0 ? workspaces.map((w) => w.path) : targetRepo ? [targetRepo] : [];
+      const handlerId =
+        currentCrumb.kind === "logic"
+          ? currentCrumb.handlerId
+          : targetNode?.drillTarget ?? null;
+      void dcosmosBridge
+        .openJourneyWindow({
+          repoPath: targetRepo,
+          workspacePaths: targetPaths,
+          entryNodeId: targetNode?.id ?? nodeId ?? selectedNodeId ?? null,
+          entryHandlerId: handlerId,
+        })
+        .catch((err) => showToast(String(err)));
+    },
+    [
+      activeDrillRepo,
+      activeRepo,
+      currentCrumb,
+      selectedNodeId,
+      showToast,
+      visibleTopology.nodes,
+      workspaces,
+    ]
+  );
+
+  // Press `J` to open the dedicated Request Journey Studio window from anywhere in System Architecture.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key.toLowerCase() === "j" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        launchJourneyStudio();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [launchJourneyStudio]);
+
+  const startJourneyFrom = useCallback(
+    (nodeId?: string, opts?: { keepTrail?: boolean }) => {
+      const seed =
+        nodeId ??
+        selectedNodeId ??
+        journeyEntryNodes[0]?.id ??
+        visibleTopology.nodes[0]?.id ??
+        null;
+      if (!seed) return;
+      if (!opts?.keepTrail) {
+        setJourneyTrail([]);
+        setJourneyBranchChoices({});
+        journeyDrilledRef.current.clear();
+      }
+      journeyAutoDrillingRef.current = false;
+      setTraceSeedId(null);
+      setTracePlaying(false);
+      setTraceInputsOpen(false);
+      setJourneySeedId(seed);
+      setJourneyStepIdx(0);
+      setSelectedNodeId(seed);
+      setJourneyPlaying(true);
+    },
+    [journeyEntryNodes, selectedNodeId, visibleTopology.nodes]
+  );
+
+  const resetViewForDrill = useCallback(
+    (opts?: { preserveJourney?: boolean }) => {
+      syncCamera2D({ x: 0, y: 0, zoom: 1 });
+      setNodeOffsets({});
+      setSelectedNodeId(null);
+      setFocusNodeId(null);
+      setTraceSeedId(null);
+      setTraceStepIdx(0);
+      setTracePlaying(false);
+      setTraceInputsOpen(false);
+      setActiveTraceInputs(null);
+      if (!opts?.preserveJourney) {
+        setJourneySeedId(null);
+        setJourneyStepIdx(0);
+        setJourneyPlaying(false);
+        setJourneyTrail([]);
+        setJourneyBranchChoices({});
+        journeyDrilledRef.current.clear();
+      }
+      setShowMarkdown(false);
+      setUseAiFlowOverlay(false);
+    },
+    [syncCamera2D]
+  );
 
   const enterElementInternals = useCallback(
-    async (repoPath: string, elementName: string, scopePath: string | null = null) => {
+    async (
+      repoPath: string,
+      elementName: string,
+      scopePath: string | null = null,
+      opts?: { preserveJourney?: boolean }
+    ) => {
+      setLoadingDrillLabel(`Inspecting ${elementName}…`);
       setLoadingDrill(true);
+      const norm = (p: string) => p.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+      rehydratedKeyRef.current = `internals::${norm(repoPath)}::${elementName.toLowerCase()}::${scopePath ?? ""}`;
       try {
         const res = await dcosmosBridge.inspectElementInternals(repoPath, elementName, scopePath);
         setInternalsData(res);
@@ -1223,13 +1558,14 @@ export const SystemArchitectureView: React.FC = () => {
           { kind: "system", label: "System" },
           { kind: "internals", label: elementName, repoPath, elementName, scopePath },
         ]);
-        resetViewForDrill();
-        // Keep activeRepo synced with the inspected subject so switching to C4/Sequence/etc. stays in context.
+        resetViewForDrill({ preserveJourney: opts?.preserveJourney });
         if (!activeRepo || activeRepo.toLowerCase() !== repoPath.toLowerCase()) {
           void openRepo(repoPath, undefined, undefined, { preserveSurface: true });
         }
+        return res;
       } catch (err) {
         showToast(String(err));
+        return null;
       } finally {
         setLoadingDrill(false);
       }
@@ -1238,27 +1574,250 @@ export const SystemArchitectureView: React.FC = () => {
   );
 
   const enterHandlerLogic = useCallback(
-    async (repoPath: string, elementName: string, handlerId: string, handlerLabel: string) => {
+    async (
+      repoPath: string,
+      elementName: string,
+      handlerId: string,
+      handlerLabel: string,
+      opts?: { preserveJourney?: boolean }
+    ) => {
+      setLoadingDrillLabel(`Loading ${handlerLabel}() logic…`);
       setLoadingDrill(true);
+      const norm = (p: string) => p.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+      rehydratedKeyRef.current = `logic::${norm(repoPath)}::${elementName.toLowerCase()}::${handlerId}`;
       try {
         const res = await dcosmosBridge.inspectElementLogic(repoPath, elementName, handlerId);
         setLogicData(res);
         const cur = useAppStore.getState().systemDrillStack;
+        const base = cur.filter((c) => c.kind !== "logic");
         setDrillStack([
-          ...cur,
+          ...base,
           { kind: "logic", label: `${handlerLabel}()`, repoPath, elementName, handlerId },
         ]);
-        resetViewForDrill();
-        // Default to crisp 2D flowchart when entering step-by-step logic, while still allowing 3D toggle!
+        resetViewForDrill({ preserveJourney: opts?.preserveJourney });
         setRenderMode("2d");
+        return res;
       } catch (err) {
         showToast(String(err));
+        return null;
       } finally {
         setLoadingDrill(false);
       }
     },
     [resetViewForDrill, setDrillStack, showToast]
   );
+
+  const drillIntoJourneyStep = useCallback(
+    async (stepNode: SysNode, preserveTrail = true) => {
+      const depthTag: "L0" | "L1" | "L2" =
+        currentCrumb.kind === "system" ? "L0" : currentCrumb.kind === "internals" ? "L1" : "L2";
+      const trailEntry: DeepJourneyRecord = {
+        key: `${depthTag}:${stepNode.id}`,
+        depth: depthTag,
+        label: stepNode.label,
+        nodeId: stepNode.id,
+        caption: activeJourneyStep?.caption ?? stepNode.subtitle,
+        repoPath:
+          stepNode.repoPath ?? (currentCrumb.kind !== "system" ? currentCrumb.repoPath : undefined),
+        elementName: currentCrumb.kind === "system" ? stepNode.label : currentCrumb.elementName,
+        scopePath:
+          stepNode.scopePath ?? (currentCrumb.kind === "internals" ? currentCrumb.scopePath : null),
+        handlerId: stepNode.drillTarget ?? undefined,
+      };
+      if (preserveTrail) {
+        setJourneyTrail((prev) =>
+          prev.some((p) => p.key === trailEntry.key) ? prev : [...prev, trailEntry]
+        );
+      }
+
+      if (currentCrumb.kind === "system" && stepNode.repoPath) {
+        journeyDrilledRef.current.add(`L0:${stepNode.id}`);
+        const res = await enterElementInternals(
+          stepNode.repoPath,
+          stepNode.label,
+          stepNode.scopePath ?? null,
+          { preserveJourney: true }
+        );
+        if (res && res.handlers.length > 0) {
+          const primary = pickPrimaryHandler(res.handlers);
+          if (primary) {
+            // IMPORTANT: journeySeedId must be the actual L1 *node* ID (not primary.id, which is a handler ID)!
+            const handlerNode =
+              res.nodes.find((n) => n.drillTarget === primary.id) ??
+              res.nodes.find((n) => n.role === "trigger") ??
+              res.nodes[0];
+            if (handlerNode) {
+              const l1Entry: DeepJourneyRecord = {
+                key: `L1:${handlerNode.id}`,
+                depth: "L1",
+                label: res.handlers.length > 1 ? `${stepNode.label} (${res.handlers.length} routes)` : primary.name,
+                nodeId: handlerNode.id,
+                caption:
+                  res.handlers.length > 1
+                    ? `Found ${res.handlers.length} routes/handlers inside ${stepNode.label}. Choose one below to trace its logic flow.`
+                    : `Selected entrypoint ${primary.name} (${primary.filePath}:${primary.lineStart}).`,
+                repoPath: res.repoRoot,
+                elementName: res.elementName,
+                handlerId: primary.id,
+                handlerLabel: primary.name,
+              };
+              setJourneyTrail((prev) =>
+                prev.some((p) => p.key === l1Entry.key) ? prev : [...prev, l1Entry]
+              );
+              setJourneySeedId(handlerNode.id);
+              setJourneyStepIdx(0);
+              setSelectedNodeId(handlerNode.id);
+              // Pause cleanly when multiple routes/handlers exist so the user picks which route to trace!
+              setJourneyPlaying(res.handlers.length === 1);
+              return;
+            }
+          }
+        }
+        showToast(`No HTTP/entrypoint handlers detected inside ${stepNode.label} yet.`);
+        setJourneyPlaying(false);
+        return;
+      }
+
+      if (
+        currentCrumb.kind === "internals" &&
+        (stepNode.drillTarget || (internalsData?.handlers.length ?? 0) > 0)
+      ) {
+        const handlerId =
+          stepNode.drillTarget ?? pickPrimaryHandler(internalsData?.handlers ?? [])?.id ?? null;
+        const handlerName =
+          internalsData?.handlers.find((h) => h.id === handlerId)?.name ?? stepNode.label;
+        if (handlerId) {
+          journeyDrilledRef.current.add(`L1:${stepNode.id}`);
+          const l2 = await enterHandlerLogic(
+            currentCrumb.repoPath,
+            currentCrumb.elementName,
+            handlerId,
+            handlerName,
+            { preserveJourney: true }
+          );
+          if (l2 && l2.nodes.length > 0) {
+            const startId = l2.nodes.find((n) => n.role === "trigger")?.id ?? l2.nodes[0].id;
+            setJourneySeedId(startId);
+            setJourneyStepIdx(0);
+            setSelectedNodeId(startId);
+            setJourneyPlaying(true);
+            return;
+          }
+        }
+      }
+
+      if (currentCrumb.kind === "logic" && stepNode.drillTarget && activeDrillRepo) {
+        journeyDrilledRef.current.add(`L2:${stepNode.id}`);
+        const l2 = await enterHandlerLogic(
+          activeDrillRepo,
+          currentCrumb.elementName,
+          stepNode.drillTarget,
+          stepNode.label,
+          { preserveJourney: true }
+        );
+        if (l2 && l2.nodes.length > 0) {
+          const startId = l2.nodes.find((n) => n.role === "trigger")?.id ?? l2.nodes[0].id;
+          setJourneySeedId(startId);
+          setJourneyStepIdx(0);
+          setSelectedNodeId(startId);
+          setJourneyPlaying(true);
+        }
+      }
+    },
+    [
+      activeDrillRepo,
+      activeJourneyStep,
+      currentCrumb,
+      enterElementInternals,
+      enterHandlerLogic,
+      internalsData,
+    ]
+  );
+
+  // Automatic cross-layer deep dive (L0 → L1 Internals → L2 Logic Flow) while Journey is playing.
+  // Pauses auto-drill when the current node has multiple ambiguous branches so the user can choose which path to follow!
+  useEffect(() => {
+    if (
+      !journeyPlaying ||
+      !journeyAutoDrill ||
+      !activeJourney ||
+      !activeJourneyStep ||
+      loadingDrill ||
+      journeyAutoDrillingRef.current
+    ) {
+      return;
+    }
+
+    const stepNode = visibleTopology.nodes.find((n) => n.id === activeJourneyStep.nodeId);
+    if (!stepNode) return;
+
+    const isAtL0Service =
+      currentCrumb.kind === "system" &&
+      Boolean(stepNode.repoPath) &&
+      !journeyDrilledRef.current.has(`L0:${stepNode.id}`);
+    const isAtL1Handler =
+      currentCrumb.kind === "internals" &&
+      Boolean(stepNode.drillTarget) &&
+      !journeyDrilledRef.current.has(`L1:${stepNode.id}`);
+
+    if (!isAtL0Service && !isAtL1Handler) return;
+
+    const delay = activeJourneyStep.index === 0 ? 1500 : 1200;
+    const timer = window.setTimeout(() => {
+      if (journeyAutoDrillingRef.current) return;
+      journeyAutoDrillingRef.current = true;
+      setJourneyAutoDrilling(true);
+      const depthTag: "L0" | "L1" = currentCrumb.kind === "system" ? "L0" : "L1";
+      const priorRecords: DeepJourneyRecord[] = activeJourney.steps
+        .slice(0, activeJourneyStep.index)
+        .map((s) => ({
+          key: `${depthTag}:${s.nodeId}`,
+          depth: depthTag,
+          label: s.label,
+          nodeId: s.nodeId,
+          caption: s.caption,
+          repoPath: s.repoPath,
+          scopePath: s.scopePath,
+        }));
+      if (priorRecords.length > 0) {
+        setJourneyTrail((prev) => {
+          const seen = new Set(prev.map((p) => p.key));
+          const added = priorRecords.filter((r) => !seen.has(r.key));
+          return added.length > 0 ? [...prev, ...added] : prev;
+        });
+      }
+      void drillIntoJourneyStep(stepNode, true).finally(() => {
+        journeyAutoDrillingRef.current = false;
+        setJourneyAutoDrilling(false);
+      });
+    }, delay);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    activeJourney,
+    activeJourneyStep,
+    currentCrumb.kind,
+    drillIntoJourneyStep,
+    journeyAutoDrill,
+    journeyPlaying,
+    loadingDrill,
+    visibleTopology.nodes,
+  ]);
+
+  useEffect(() => {
+    if (!activeJourney || !activeJourneyStep || currentCrumb.kind !== "logic") return;
+    const rec: DeepJourneyRecord = {
+      key: `L2:${activeJourneyStep.nodeId}`,
+      depth: "L2",
+      label: activeJourneyStep.label,
+      nodeId: activeJourneyStep.nodeId,
+      caption: activeJourneyStep.caption,
+      repoPath: currentCrumb.repoPath,
+      elementName: currentCrumb.elementName,
+      handlerId: currentCrumb.handlerId,
+    };
+    setJourneyTrail((prev) => (prev.some((p) => p.key === rec.key) ? prev : [...prev, rec]));
+  }, [activeJourney, activeJourneyStep, currentCrumb]);
 
   const jumpToCrumb = useCallback(
     async (idx: number) => {
@@ -1272,22 +1831,38 @@ export const SystemArchitectureView: React.FC = () => {
         setLogicData(null);
       } else if (target.kind === "internals") {
         setLogicData(null);
-        const res = await dcosmosBridge.inspectElementInternals(
-          target.repoPath,
-          target.elementName,
-          target.scopePath
-        );
-        setInternalsData(res);
+        setLoadingDrillLabel(`Inspecting ${target.elementName}…`);
+        setLoadingDrill(true);
+        try {
+          const res = await dcosmosBridge.inspectElementInternals(
+            target.repoPath,
+            target.elementName,
+            target.scopePath
+          );
+          setInternalsData(res);
+        } catch (err) {
+          showToast(String(err));
+        } finally {
+          setLoadingDrill(false);
+        }
       } else if (target.kind === "logic") {
-        const res = await dcosmosBridge.inspectElementLogic(
-          target.repoPath,
-          target.elementName,
-          target.handlerId
-        );
-        setLogicData(res);
+        setLoadingDrillLabel(`Loading ${target.label} logic…`);
+        setLoadingDrill(true);
+        try {
+          const res = await dcosmosBridge.inspectElementLogic(
+            target.repoPath,
+            target.elementName,
+            target.handlerId
+          );
+          setLogicData(res);
+        } catch (err) {
+          showToast(String(err));
+        } finally {
+          setLoadingDrill(false);
+        }
       }
     },
-    [drillStack, resetViewForDrill]
+    [drillStack, resetViewForDrill, setDrillStack, showToast]
   );
 
   const startTraceFrom = useCallback(
@@ -1299,6 +1874,8 @@ export const SystemArchitectureView: React.FC = () => {
         visibleTopology.nodes[0]?.id ??
         null;
       if (!seed) return;
+      setJourneySeedId(null);
+      setJourneyPlaying(false);
       setActiveTraceInputs(withInputs);
       setTraceSeedId(seed);
       setTraceStepIdx(0);
@@ -1366,27 +1943,44 @@ export const SystemArchitectureView: React.FC = () => {
       const dt = lastMs > 0 ? Math.min(0.05, (nowMs - lastMs) / 1000) : 0.016;
       lastMs = nowMs;
 
-      // Spring-damp 2D camera & 3D orbit smoothly
+      // Spring-damp 2D camera & 3D orbit smoothly; stop rAF automatically when settled (0.0% idle CPU!).
       const c2 = camera2DRef.current;
       const tc2 = targetCamera2DRef.current;
+      const o3 = orbitRef.current;
+      const to3 = targetOrbitRef.current;
+      let moving = false;
       if (!reducedMotion) {
         c2.x = dampValue(c2.x, tc2.x, 15, dt);
         c2.y = dampValue(c2.y, tc2.y, 15, dt);
         c2.zoom = dampValue(c2.zoom, tc2.zoom, 15, dt);
-
-        const o3 = orbitRef.current;
-        const to3 = targetOrbitRef.current;
         o3.yaw = dampValue(o3.yaw, to3.yaw, 14, dt);
         o3.pitch = dampValue(o3.pitch, to3.pitch, 14, dt);
         o3.zoom = dampValue(o3.zoom, to3.zoom, 14, dt);
+        moving =
+          Math.abs(tc2.x - c2.x) > 0.2 ||
+          Math.abs(tc2.y - c2.y) > 0.2 ||
+          Math.abs(tc2.zoom - c2.zoom) > 0.002 ||
+          Math.abs(to3.yaw - o3.yaw) > 0.002 ||
+          Math.abs(to3.pitch - o3.pitch) > 0.002 ||
+          Math.abs(to3.zoom - o3.zoom) > 0.002;
+        if (!moving) {
+          c2.x = tc2.x; c2.y = tc2.y; c2.zoom = tc2.zoom;
+          o3.yaw = to3.yaw; o3.pitch = to3.pitch; o3.zoom = to3.zoom;
+        }
       } else {
         camera2DRef.current = { ...tc2 };
-        orbitRef.current = { ...targetOrbitRef.current };
+        orbitRef.current = { ...to3 };
       }
 
-      const rect = container.getBoundingClientRect();
-      const cssW = Math.max(1, rect.width);
-      const cssH = Math.max(1, rect.height);
+      if (zoomHudRef.current) {
+        const pct = `${Math.round((renderMode === "3d" ? orbitRef.current.zoom : camera2DRef.current.zoom) * 100)}%`;
+        if (zoomHudRef.current.textContent !== pct) {
+          zoomHudRef.current.textContent = pct;
+        }
+      }
+
+      const cssW = Math.max(1, viewportSizeRef.current.w);
+      const cssH = Math.max(1, viewportSizeRef.current.h);
       const dpr = window.devicePixelRatio || 1;
       const targetW = Math.max(1, Math.round(cssW * dpr));
       const targetH = Math.max(1, Math.round(cssH * dpr));
@@ -1492,7 +2086,7 @@ export const SystemArchitectureView: React.FC = () => {
           const a = pos.get(e.from);
           const b = pos.get(e.to);
           if (!a || !b) return;
-          const isTraced = activeTrace ? activeTrace.edgeIds.has(e.id) : false;
+          const isTraced = canvasHighlightEdges ? canvasHighlightEdges.has(e.id) : false;
           const isHoverEdge = hoverEdgeIds.has(e.id);
           const isDimmed =
             Boolean(activeTrace && !isTraced) ||
@@ -1591,9 +2185,9 @@ export const SystemArchitectureView: React.FC = () => {
           const h = n.role === "decision" ? 64 : 54;
           const isSelected = n.id === selectedNodeId;
           const isHovered = n.id === curHovered;
-          const isCurrentTrace = n.id === activeTraceNodeId;
+          const isCurrentTrace = n.id === canvasActiveNodeId;
           const isDimmed =
-            Boolean(activeTrace && !activeTrace.nodeSet.has(n.id)) ||
+            Boolean(canvasHighlightNodes && !canvasHighlightNodes.has(n.id)) ||
             Boolean(filterMatches && !filterMatches.has(n.id)) ||
             Boolean(curHovered && !activeTrace && !hoverNeighbors.has(n.id));
           rects.push({ id: n.id, x: p.x - w / 2, y: p.y - h / 2, w, h });
@@ -1616,7 +2210,11 @@ export const SystemArchitectureView: React.FC = () => {
 
         ctx.restore();
         nodeRects2DRef.current = rects;
-        rafId = window.requestAnimationFrame(draw);
+        if (moving || isAnimatingFlow || liveFlow) {
+          rafId = window.requestAnimationFrame(draw);
+        } else {
+          rafId = 0;
+        }
         return;
       }
 
@@ -1712,7 +2310,7 @@ export const SystemArchitectureView: React.FC = () => {
         const a = nodePos3D.get(e.from);
         const b = nodePos3D.get(e.to);
         if (!a || !b) return;
-        const isTraced = activeTrace ? activeTrace.edgeIds.has(e.id) : false;
+        const isTraced = canvasHighlightEdges ? canvasHighlightEdges.has(e.id) : false;
         const isHoverEdge = hoverEdgeIds.has(e.id);
         const isDimmed =
           Boolean(activeTrace && !isTraced) ||
@@ -1790,10 +2388,10 @@ export const SystemArchitectureView: React.FC = () => {
       for (const item of sorted) {
         const w = (item.node.role === "decision" ? 138 : 146) * item.scale;
         const h = (item.node.role === "decision" ? 54 : 48) * item.scale;
-        const isCurrentTrace = item.node.id === activeTraceNodeId;
+        const isCurrentTrace = item.node.id === canvasActiveNodeId;
         const isHovered = item.node.id === curHovered;
         const isDimmed =
-          Boolean(activeTrace && !activeTrace.nodeSet.has(item.node.id)) ||
+          Boolean(canvasHighlightNodes && !canvasHighlightNodes.has(item.node.id)) ||
           Boolean(filterMatches && !filterMatches.has(item.node.id)) ||
           Boolean(curHovered && !activeTrace && !hoverNeighbors.has(item.node.id));
         rects3D.push({ id: item.node.id, x: item.sx - w / 2, y: item.sy - h / 2, w, h });
@@ -1815,22 +2413,43 @@ export const SystemArchitectureView: React.FC = () => {
       }
       nodeRects3DRef.current = rects3D;
 
-      rafId = window.requestAnimationFrame(draw);
+      if (moving || isAnimatingFlow || liveFlow) {
+        rafId = window.requestAnimationFrame(draw);
+      } else {
+        rafId = 0;
+      }
     };
 
-    if (!document.hidden) {
-      rafId = window.requestAnimationFrame(draw);
-    }
-    const onVisibility = () => {
-      if (!document.hidden && !rafId) {
+    const scheduleDraw = () => {
+      if (!rafId && !document.hidden) {
         lastMs = 0;
         rafId = window.requestAnimationFrame(draw);
       }
     };
+    scheduleDrawRef.current = scheduleDraw;
+
+    // Track container size with ResizeObserver so draw() never triggers forced layout reflows.
+    const initRect = container.getBoundingClientRect();
+    viewportSizeRef.current = { w: Math.max(1, initRect.width), h: Math.max(1, initRect.height) };
+    const ro = new ResizeObserver((entries) => {
+      const cr = entries[0]?.contentRect;
+      if (cr) {
+        viewportSizeRef.current = { w: Math.max(1, cr.width), h: Math.max(1, cr.height) };
+        scheduleDraw();
+      }
+    });
+    ro.observe(container);
+
+    scheduleDraw();
+    const onVisibility = () => {
+      if (!document.hidden) scheduleDraw();
+    };
     document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
+      ro.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
+      scheduleDrawRef.current = () => {};
       if (rafId) window.cancelAnimationFrame(rafId);
     };
   }, [
@@ -1840,7 +2459,10 @@ export const SystemArchitectureView: React.FC = () => {
     nodeOffsets,
     selectedNodeId,
     activeTrace,
-    activeTraceNodeId,
+    canvasHighlightEdges,
+    canvasHighlightNodes,
+    canvasActiveNodeId,
+    isAnimatingFlow,
     groupMode,
     currentCrumb.kind,
     filterMatches,
@@ -2027,7 +2649,9 @@ export const SystemArchitectureView: React.FC = () => {
   const availableClis = clis.filter((c) => c.available);
   const legendRoles: SysRole[] =
     currentCrumb.kind === "system"
-      ? ["client", "service", "database", "queue", "cloud", "docs"]
+      ? (["client", "service", "cli", "database", "queue", "cloud", "docs"] as SysRole[]).filter(
+          (r) => visibleTopology.nodes.some((n) => n.role === r)
+        )
       : ["trigger", "decision", "step", "io", "error", "output"];
 
   const ctxNode = ctxMenu?.nodeId
@@ -2165,6 +2789,16 @@ export const SystemArchitectureView: React.FC = () => {
 
     // Empty canvas context menu
     const bgItems: ContextMenuItem[] = [
+      ...(selectedNodeId
+        ? [
+            {
+              id: "clear-sel",
+              label: "Clear Selection (Esc)",
+              icon: <RotateCcw size={13} />,
+              onSelect: () => setSelectedNodeId(null),
+            },
+          ]
+        : []),
       {
         id: "trace-entry",
         label: activeTrace ? "Stop Trace" : "Trace from Entry",
@@ -2301,174 +2935,157 @@ export const SystemArchitectureView: React.FC = () => {
         </div>
 
         <span className="template-badge">
-          {loadingDrill ? "Inspecting…" : activeTopology.badge}
+          {showDrillLoader ? "Inspecting…" : activeTopology.badge}
         </span>
 
-        {systemDocsRepo && (
-          <button
-            className="ghost-btn"
-            style={{ padding: "2px 8px", fontSize: 10.5 }}
-            title={`Docs & Notes Root: ${systemDocsRepo} (${
-              docsStorage.mode === "separateRepo"
-                ? "Separate Docs Project"
-                : docsStorage.isPinned
-                ? "Pinned Host Repo"
-                : "Follows Active Project"
-            }) — Click to configure in Settings`}
-            onClick={() => setSettingsOpen(true, "docs")}
-          >
-            <BookOpen size={10} />
-            <span>
-              {docsStorage.mode === "separateRepo" ? "Docs Repo: " : "Docs: "}
-              {systemDocsRepo.split(/[\\/]/).filter(Boolean).pop() ?? systemDocsRepo}
-            </span>
-          </button>
-        )}
-
-        {currentCrumb.kind !== "system" && aiFlowRaw && (
-          <div className="orbit-switcher">
-            <button
-              className={`orbit-btn ${!useAiFlowOverlay ? "active" : ""}`}
-              onClick={() => setUseAiFlowOverlay(false)}
-            >
-              <Code2 size={10} /> Live Code
-            </button>
-            <button
-              className={`orbit-btn ${useAiFlowOverlay ? "active" : ""}`}
-              onClick={() => setUseAiFlowOverlay(true)}
-            >
-              <Sparkles size={10} /> AI Flow
-            </button>
-          </div>
-        )}
-
-        <div className="orbit-switcher">
-          <button
-            className={`orbit-btn ${renderMode === "2d" && !showMarkdown ? "active" : ""}`}
-            onClick={() => {
-              setShowMarkdown(false);
-              setRenderMode("2d");
-            }}
-          >
-            <Layers size={10} /> 2D
-          </button>
-          <button
-            className={`orbit-btn ${renderMode === "3d" && !showMarkdown ? "active" : ""}`}
-            onClick={() => {
-              setShowMarkdown(false);
-              setRenderMode("3d");
-            }}
-          >
-            <Box size={10} /> 3D
-          </button>
-          {activeAiDocPath && (
-            <button
-              className={`orbit-btn ${showMarkdown ? "active" : ""}`}
-              onClick={() => setShowMarkdown(true)}
-            >
-              <FileText size={10} /> MD
-            </button>
-          )}
-        </div>
-
-        {/* Interactive execution path tracer */}
-        <div className="orbit-switcher">
-          <button
-            className={`orbit-btn ${activeTrace ? "active" : ""}`}
-            title="Trace and animate execution path from Trigger or selected node"
-            onClick={() => {
-              if (activeTrace) {
-                setTracePlaying((p) => !p);
-              } else {
-                startTraceFrom(undefined, activeTraceInputs);
-              }
-            }}
-          >
-            {tracePlaying ? <Pause size={10} /> : <Play size={10} />}
-            {activeTrace ? (tracePlaying ? "Pause" : "Play") : "Trace"}
-          </button>
-          <button
-            className={`orbit-btn ${traceInputsOpen ? "active" : ""}`}
-            title="Populate function parameters and trace downstream data transformations"
-            onClick={() => setTraceInputsOpen((v) => !v)}
-          >
-            <Code2 size={10} /> Inputs
-          </button>
-          {activeTrace && (
-            <>
-              <button
-                className="orbit-btn"
-                title="Previous step"
-                onClick={() => {
-                  setTracePlaying(false);
-                  const prev = (traceStepIdx - 1 + activeTrace.order.length) % activeTrace.order.length;
-                  setTraceStepIdx(prev);
-                  setSelectedNodeId(activeTrace.order[prev]);
-                }}
-              >
-                <SkipBack size={10} />
-              </button>
-              <button
-                className="orbit-btn"
-                title="Next step"
-                onClick={() => {
-                  setTracePlaying(false);
-                  const next = (traceStepIdx + 1) % activeTrace.order.length;
-                  setTraceStepIdx(next);
-                  setSelectedNodeId(activeTrace.order[next]);
-                }}
-              >
-                <SkipForward size={10} />
-              </button>
-              <button
-                className="orbit-btn"
-                title="Clear trace highlight"
-                onClick={() => {
-                  setTraceSeedId(null);
-                  setTracePlaying(false);
-                  setTraceStepIdx(0);
-                  setActiveTraceInputs(null);
-                }}
-              >
-                ×
-              </button>
-            </>
-          )}
-        </div>
-
         <div className="view-mode-actions">
-          {currentCrumb.kind === "system" && (
-            <div className="orbit-switcher" title="Group planes by Execution Zone (Edge/Cloud/Local) or Role">
-              <button
-                className={`orbit-btn ${groupMode === "zones" ? "active" : ""}`}
-                onClick={() => setGroupMode("zones")}
-              >
-                Zones
-              </button>
-              <button
-                className={`orbit-btn ${groupMode === "roles" ? "active" : ""}`}
-                onClick={() => setGroupMode("roles")}
-              >
-                Roles
-              </button>
-            </div>
-          )}
           <input
             ref={quickFilterRef}
             className="sys-quick-filter"
             value={quickFilter}
             onChange={(e) => setQuickFilter(e.target.value)}
-            placeholder="/ Filter nodes, KV, zones…"
+            placeholder="/ Filter…"
             aria-label="Filter system nodes"
           />
-          {commitDrift && (
+
+          <div className="orbit-switcher">
+            <button
+              className={`orbit-btn ${renderMode === "2d" && !showMarkdown ? "active" : ""}`}
+              onClick={() => {
+                setShowMarkdown(false);
+                setRenderMode("2d");
+              }}
+            >
+              <Layers size={10} /> 2D
+            </button>
+            <button
+              className={`orbit-btn ${renderMode === "3d" && !showMarkdown ? "active" : ""}`}
+              onClick={() => {
+                setShowMarkdown(false);
+                setRenderMode("3d");
+              }}
+            >
+              <Box size={10} /> 3D
+            </button>
+          </div>
+
+          <div style={{ position: "relative" }}>
+            <button
+              className={`ghost-btn${viewMenuOpen ? " active" : ""}`}
+              title="View options (Zones/Roles, Diff Mode, Docs Root)"
+              onClick={() => setViewMenuOpen((v) => !v)}
+            >
+              <span>View ▾</span>
+            </button>
+            {viewMenuOpen && (
+              <div className="sys-view-popover" onMouseLeave={() => setViewMenuOpen(false)}>
+                {currentCrumb.kind === "system" && (
+                  <div className="sys-popover-row">
+                    <span>Group By</span>
+                    <div className="orbit-switcher">
+                      <button
+                        className={`orbit-btn ${groupMode === "zones" ? "active" : ""}`}
+                        onClick={() => setGroupMode("zones")}
+                      >
+                        Zones
+                      </button>
+                      <button
+                        className={`orbit-btn ${groupMode === "roles" ? "active" : ""}`}
+                        onClick={() => setGroupMode("roles")}
+                      >
+                        Roles
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <div className="sys-popover-row">
+                  <span>Tech Badges</span>
+                  <div className="orbit-switcher">
+                    <button
+                      className={`orbit-btn ${showTechBadges ? "active" : ""}`}
+                      onClick={() => void updateSettings({ showTechBadges: true })}
+                    >
+                      On
+                    </button>
+                    <button
+                      className={`orbit-btn ${!showTechBadges ? "active" : ""}`}
+                      onClick={() => void updateSettings({ showTechBadges: false })}
+                    >
+                      Off
+                    </button>
+                  </div>
+                </div>
+                {totalWorkspaceDirty > 0 && (
+                  <div className="sys-popover-row">
+                    <span>Diff (D)</span>
+                    <div className="orbit-switcher">
+                      <button
+                        className={`orbit-btn ${previewMode === "live-diff" ? "active" : ""}`}
+                        onClick={() => setPreviewMode("live-diff")}
+                      >
+                        Live+Diff
+                      </button>
+                      <button
+                        className={`orbit-btn ${previewMode === "head" ? "active" : ""}`}
+                        onClick={() => setPreviewMode("head")}
+                      >
+                        HEAD
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {currentCrumb.kind !== "system" && aiFlowRaw && (
+                  <div className="sys-popover-row">
+                    <span>Source</span>
+                    <div className="orbit-switcher">
+                      <button
+                        className={`orbit-btn ${!useAiFlowOverlay ? "active" : ""}`}
+                        onClick={() => setUseAiFlowOverlay(false)}
+                      >
+                        Live Code
+                      </button>
+                      <button
+                        className={`orbit-btn ${useAiFlowOverlay ? "active" : ""}`}
+                        onClick={() => setUseAiFlowOverlay(true)}
+                      >
+                        AI Flow
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {activeAiDocPath && (
+                  <button
+                    className="ghost-btn"
+                    style={{ width: "100%", justifyContent: "flex-start" }}
+                    onClick={() => {
+                      setShowMarkdown((v) => !v);
+                      setViewMenuOpen(false);
+                    }}
+                  >
+                    <FileText size={11} /> {showMarkdown ? "Back to Diagram" : "View Markdown Source"}
+                  </button>
+                )}
+                {systemDocsRepo && (
+                  <button
+                    className="ghost-btn"
+                    style={{ width: "100%", justifyContent: "flex-start" }}
+                    onClick={() => {
+                      setViewMenuOpen(false);
+                      setSettingsOpen(true, "docs");
+                    }}
+                  >
+                    <BookOpen size={11} /> Docs: {systemDocsRepo.split(/[\\/]/).filter(Boolean).pop() ?? systemDocsRepo}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Single contextual status pill (silent when clean!) */}
+          {commitDrift && (commitDrift.totalImpactedArtifacts > 0 || commitDrift.totalCommitsAhead > 0) ? (
             <button
               className={`ghost-btn commit-drift-pill ${
-                commitDrift.totalImpactedArtifacts > 0
-                  ? "is-stale"
-                  : commitDrift.totalCommitsAhead > 0
-                  ? "is-ahead"
-                  : "is-fresh"
+                commitDrift.totalImpactedArtifacts > 0 ? "is-stale" : "is-ahead"
               }`}
               disabled={syncingDrift}
               title={commitDrift.message}
@@ -2479,85 +3096,83 @@ export const SystemArchitectureView: React.FC = () => {
                 {syncingDrift
                   ? "Syncing…"
                   : commitDrift.totalImpactedArtifacts > 0
-                  ? `Sync Impacted (${commitDrift.totalImpactedArtifacts})`
-                  : commitDrift.totalCommitsAhead > 0
-                  ? `${commitDrift.totalCommitsAhead} ahead · Sync`
-                  : "Synced"}
+                  ? `Sync (${commitDrift.totalImpactedArtifacts})`
+                  : `+${commitDrift.totalCommitsAhead} · Sync`}
               </span>
             </button>
+          ) : totalWorkspaceDirty > 0 ? (
+            <button
+              className={`ghost-btn wip-preview-pill${wipDrawerOpen ? " active" : ""}`}
+              title="Preview uncommitted working-tree impact (read-only; docs sync on commit)"
+              onClick={() => {
+                setMemoryOpen(false);
+                setWipDrawerOpen((v) => !v);
+              }}
+            >
+              <Activity size={11} />
+              <span>WIP ({totalWorkspaceDirty})</span>
+              {wipLoading && <RefreshCw size={10} className="spin" />}
+            </button>
+          ) : null}
+
+          {visibleTopology.nodes.length >= 2 && (
+            <button
+              className="ghost-btn"
+              title="Open Request Journey Studio in a dedicated window"
+              onClick={() => launchJourneyStudio()}
+            >
+              <Route size={11} />
+              <span>Journey</span>
+            </button>
           )}
+
+          {(currentCrumb.kind !== "system" || Boolean(selectedNodeId) || Boolean(activeTrace)) && (
+            <button
+              className={`ghost-btn ${activeTrace ? "active" : ""}`}
+              title="Trace execution path from trigger or selected node"
+              onClick={() => {
+                if (activeTrace) {
+                  setTracePlaying((p) => !p);
+                } else {
+                  startTraceFrom(undefined, activeTraceInputs);
+                }
+              }}
+            >
+              {tracePlaying ? <Pause size={11} /> : <Play size={11} />}
+              <span>{activeTrace ? (tracePlaying ? "Pause" : "Play") : "Trace"}</span>
+            </button>
+          )}
+
           <button
             className={`ghost-btn ${memoryOpen ? "active" : ""}${memoryNote ? " has-memory" : ""}`}
-            title={
-              memoryNote
-                ? memoryNote.isStale
-                  ? `View Explanation (${memoryNote.relPath}) — Stale: code changed`
-                  : `View Explanation (${memoryNote.relPath}) — Fresh`
-                : "Open Screen Memory & Explanations (.dcosmos/notes/)"
-            }
-            onClick={() => setMemoryOpen((v) => !v)}
+            title="Open Memory & AI Explanation Drawer (.dcosmos/notes/)"
+            onClick={() => {
+              setWipDrawerOpen(false);
+              setMemoryOpen((v) => !v);
+            }}
           >
             <BookOpen size={12} />
-            <span>{memoryNote ? "Explanation" : "Memory"}</span>
+            <span>Memory &amp; AI</span>
             {memoryNote && (
               <span
                 className={`memory-status-dot ${memoryNote.isStale ? "stale" : "fresh"}`}
               />
             )}
           </button>
-          {availableClis.length > 0 ? (
-            <>
-              <select
-                className="canvas-pane-select"
-                value={explainMode}
-                onChange={(e) => setExplainMode(e.target.value as ExplainMode)}
-                aria-label="AI Explanation Mode"
-                title="Choose how AI explains this screen"
-              >
-                <option value="summary">Summary</option>
-                <option value="logic-flow">Logic Flow</option>
-                <option value="audit">Failure Audit</option>
-                <option value="contracts">Data &amp; Contracts</option>
-                <option value="walkthrough">Walkthrough</option>
-              </select>
-              <select
-                className="canvas-pane-select"
-                value={selectedCli}
-                onChange={(e) => setSelectedCli(e.target.value)}
-                aria-label="Subscription AI CLI"
-              >
-                {availableClis.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                className="primary-sm"
-                disabled={generating || !(activeDrillRepo ?? activeRepo)}
-                onClick={() => void handleGenerate()}
-              >
-                {generating ? <RefreshCw size={12} className="spin" /> : <Sparkles size={12} />}
-                {generating ? "Analyzing…" : "Explain"}
-              </button>
-            </>
-          ) : (
-            <span className="muted-sm">No local CLI detected</span>
-          )}
+
           <button
-            className="ghost-btn"
+            className="icon-btn"
             title="Pop out System Architecture into a detached window"
             onClick={() => void dcosmosBridge.openSystemWindow(activeDrillRepo ?? activeRepo)}
           >
-            <ExternalLink size={12} /> Pop Out
+            <ExternalLink size={13} />
           </button>
           <button
-            className="ghost-btn"
+            className="icon-btn"
             title={isFullscreen ? "Exit Full Screen (Esc)" : "Full Screen System Architecture"}
             onClick={() => setIsFullscreen((v) => !v)}
           >
-            {isFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-            {isFullscreen ? "Exit" : "Full Screen"}
+            {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
           </button>
         </div>
       </div>
@@ -2566,14 +3181,14 @@ export const SystemArchitectureView: React.FC = () => {
       {!driftBannerDismissed &&
         currentCrumb.kind === "system" &&
         (() => {
+          // Only ask to update canonical docs when Git HEAD has actually moved ahead (commitsAhead > 0).
+          // Uncommitted working-tree edits are shown via the read-only WIP Preview pill & drawer instead.
           const movedProjects = (commitDrift?.projects ?? []).filter(
-            (p) => p.commitsAhead > 0 || p.dirtyCount > 0 || p.staleNotes.length > 0 || p.topologyImpacted
+            (p) => p.commitsAhead > 0 || p.staleNotes.length > 0 || p.topologyImpacted
           );
           const hasDrift =
             Boolean(commitDrift) &&
-            (commitDrift!.totalCommitsAhead > 0 ||
-              commitDrift!.totalImpactedArtifacts > 0 ||
-              movedProjects.some((p) => p.dirtyCount > 0));
+            (commitDrift!.totalCommitsAhead > 0 || commitDrift!.totalImpactedArtifacts > 0);
           const showSchemaNotice =
             systemTopology.source === "auto-baseline" || forceShowArchDoc;
           if (!hasDrift && !showSchemaNotice) return null;
@@ -2585,14 +3200,10 @@ export const SystemArchitectureView: React.FC = () => {
                   <>
                     <Sparkles size={13} className="sys-drift-icon" />
                     <span>
-                      <strong>Code changed since last anchored doc:</strong>{" "}
+                      <strong>New commits since last anchored doc:</strong>{" "}
                       {movedProjects
                         .slice(0, 3)
-                        .map((p) =>
-                          p.commitsAhead > 0
-                            ? `${p.name} (+${p.commitsAhead} commit${p.commitsAhead === 1 ? "" : "s"})`
-                            : `${p.name} (${p.dirtyCount} uncommitted)`
-                        )
+                        .map((p) => `${p.name} (+${p.commitsAhead} commit${p.commitsAhead === 1 ? "" : "s"})`)
                         .join(", ")}
                       {movedProjects.length > 3 ? ` +${movedProjects.length - 3} more` : ""}
                       {commitDrift && commitDrift.totalImpactedArtifacts > 0
@@ -2707,11 +3318,23 @@ export const SystemArchitectureView: React.FC = () => {
             <>
               <span className="sys-bar-sep">|</span>
               <span className="sys-bar-label">Bindings:</span>
-              {internalsData.bindings.slice(0, 6).map((b) => (
-                <span key={b.name} className="sys-binding-chip" title={b.detail}>
-                  {b.kind.toUpperCase()}: {b.name}
-                </span>
-              ))}
+              {internalsData.bindings.slice(0, 6).map((b) => {
+                const tech = showTechBadges ? lookupBindingTech(b.kind, b.name) : null;
+                const chipLabel = `${b.kind.toUpperCase()}: ${b.name}`;
+                return tech ? (
+                  <TechBadge
+                    key={b.name}
+                    entry={tech}
+                    displayLabel={chipLabel}
+                    compact
+                    className="sys-binding-chip"
+                  />
+                ) : (
+                  <span key={b.name} className="sys-binding-chip" title={b.detail}>
+                    {chipLabel}
+                  </span>
+                );
+              })}
             </>
           )}
         </div>
@@ -2729,8 +3352,16 @@ export const SystemArchitectureView: React.FC = () => {
       ) : (
         <div
           ref={containerRef}
-          className={`canvas-wrapper${isFullscreen ? " is-fullscreen" : ""}`}
+          className={`canvas-wrapper${isFullscreen ? " is-fullscreen" : ""}${
+            activeJourney && activeJourneyStep ? " has-journey" : ""
+          }`}
         >
+          {showDrillLoader && (
+            <>
+              <LoadingBar label={loadingDrillLabel} />
+              <LoaderPill message={loadingDrillLabel} />
+            </>
+          )}
           <canvas
             ref={canvasRef}
             className={`blueprint-canvas${hoveredNodeId ? " is-hovering-node" : ""}`}
@@ -2739,7 +3370,7 @@ export const SystemArchitectureView: React.FC = () => {
               setCtxMenu(null);
               if (renderMode === "3d") {
                 const hitId = hitTest3D(e.clientX, e.clientY);
-                setSelectedNodeId(hitId);
+                if (hitId) setSelectedNodeId(hitId);
                 dragRef.current = {
                   mode: "orbit",
                   x: e.clientX,
@@ -2762,7 +3393,6 @@ export const SystemArchitectureView: React.FC = () => {
                   oy: cur.y,
                 };
               } else {
-                setSelectedNodeId(null);
                 dragRef.current = {
                   mode: "pan2d",
                   x: e.clientX,
@@ -2782,6 +3412,7 @@ export const SystemArchitectureView: React.FC = () => {
                 if (hoveredNodeIdRef.current !== hitId) {
                   hoveredNodeIdRef.current = hitId;
                   setHoveredNodeId(hitId);
+                  scheduleDrawRef.current();
                 }
                 return;
               }
@@ -2825,7 +3456,10 @@ export const SystemArchitectureView: React.FC = () => {
                 renderMode === "3d"
                   ? hitTest3D(e.clientX, e.clientY)
                   : hitTest2D(e.clientX, e.clientY);
-              if (!hitId) return;
+              if (!hitId) {
+                if (selectedNodeId) setSelectedNodeId(null);
+                return;
+              }
               const node = visibleTopology.nodes.find((n) => n.id === hitId);
               if (node) drillIntoNode(node);
             }}
@@ -2971,8 +3605,236 @@ export const SystemArchitectureView: React.FC = () => {
             </button>
           )}
 
+          {wipDrawerOpen && (
+            <aside className="screen-memory-drawer wip-impact-drawer" aria-label="Working-Tree Impact Preview">
+              {wipLoading && <LoadingBar label="Analyzing working-tree changes" />}
+              <div className="memory-drawer-header">
+                <div style={{ minWidth: 0 }}>
+                  <div className="memory-drawer-title">
+                    <Activity size={13} /> WIP Impact Preview
+                    <span className="wip-readonly-badge">Read-Only</span>
+                  </div>
+                  <div className="muted-sm">
+                    {wipLoading && !wipReport
+                      ? "Scanning uncommitted changes…"
+                      : wipLoading && wipReport
+                      ? `Refreshing ${wipReport.totalDirtyFiles} uncommitted file(s)…`
+                      : wipReport
+                      ? `${wipReport.totalDirtyFiles} uncommitted file(s) · Docs sync only on commit`
+                      : `${totalWorkspaceDirty} uncommitted file(s) · Docs sync only on commit`}
+                  </div>
+                </div>
+                <div className="wip-drawer-header-actions">
+                  <button
+                    className="ghost-btn"
+                    title="Trace Impacted Journeys for modified code"
+                    onClick={() =>
+                      void dcosmosBridge.openJourneyWindow({
+                        repoPath: activeDrillRepo ?? activeRepo,
+                        workspacePaths: workspaces.map((w) => w.path),
+                        initialTab: "impacted",
+                        diffScope: "wip",
+                      })
+                    }
+                  >
+                    <Route size={11} /> Impacted Journeys
+                  </button>
+                  <button
+                    className="icon-btn"
+                    title="Refresh WIP Preview"
+                    disabled={wipLoading}
+                    onClick={() => setWipReloadToken((n) => n + 1)}
+                  >
+                    <RefreshCw size={12} className={wipLoading ? "spin" : ""} />
+                  </button>
+                  <button
+                    className="icon-btn"
+                    title="Close WIP Preview"
+                    onClick={() => setWipDrawerOpen(false)}
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+
+              <div className="wip-drawer-body">
+                {wipError && (
+                  <div className="inline-error">
+                    <div>Failed to analyze working-tree changes: {wipError}</div>
+                    <button
+                      className="ghost-btn wip-retry-btn"
+                      disabled={wipLoading}
+                      onClick={() => setWipReloadToken((n) => n + 1)}
+                    >
+                      <RefreshCw size={11} className={wipLoading ? "spin" : ""} /> Retry
+                    </button>
+                  </div>
+                )}
+
+                {!wipReport ? (
+                  wipLoading ? (
+                    <div className="wip-loading-state" role="status" aria-live="polite">
+                      <div className="wip-loading-banner">
+                        <RefreshCw size={13} className="spin preloader-spinner" />
+                        <div>
+                          <strong>Computing impact preview…</strong>
+                          <small>
+                            Diffing {totalWorkspaceDirty} modified file(s), contracts &amp; logic flows
+                          </small>
+                        </div>
+                      </div>
+                      <div className="wip-section">
+                        <div className="wip-section-title">1. Architecture &amp; Contract Deltas</div>
+                        <SkeletonLines rows={2} card />
+                        <SkeletonLines rows={2} card />
+                      </div>
+                      <div className="wip-section">
+                        <div className="wip-section-title">2. Logic Flow Deltas (L2)</div>
+                        <SkeletonLines rows={2} card />
+                      </div>
+                      <div className="wip-section">
+                        <div className="wip-section-title">3. Boundary &amp; Blast Check</div>
+                        <SkeletonLines rows={1} />
+                      </div>
+                      <div className="wip-section">
+                        <div className="wip-section-title">4. Draft Doc Preview (Not Written)</div>
+                        <SkeletonLines rows={2} card />
+                      </div>
+                    </div>
+                  ) : !wipError ? (
+                    <div className="muted-sm">No working-tree report available.</div>
+                  ) : null
+                ) : (
+                  <>
+                    <div className="wip-section">
+                      <div className="wip-section-title">1. Architecture &amp; Contract Deltas</div>
+                      {wipReport.nodeDeltas.length === 0 ? (
+                        <div className="muted-sm">No structural symbol, binding, or route shifts yet.</div>
+                      ) : (
+                        wipReport.nodeDeltas.slice(0, 14).map((d) => (
+                          <button
+                            key={d.id}
+                            className="wip-delta-row"
+                            onClick={() => {
+                              if (d.handlerId) {
+                                void enterHandlerLogic(d.repoPath, d.elementName, d.handlerId, d.label);
+                              } else {
+                                void enterElementInternals(d.repoPath, d.elementName);
+                              }
+                            }}
+                          >
+                            <span className={`wip-state-tag state-${d.state}`}>
+                              {d.state === "added" ? "+ NEW" : d.state === "removed" ? "- DEL" : "~ WIP"}
+                            </span>
+                            <span className="wip-delta-main">
+                              <strong>{d.label}</strong>
+                              <small>{d.detail}</small>
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+
+                    <div className="wip-section">
+                      <div className="wip-section-title">2. Logic Flow Deltas (L2)</div>
+                      {wipReport.logicDeltas.length === 0 ? (
+                        <div className="muted-sm">No control-flow branch or error-path deltas detected.</div>
+                      ) : (
+                        wipReport.logicDeltas.slice(0, 10).map((d) => (
+                          <button
+                            key={d.id}
+                            className="wip-delta-row"
+                            onClick={() => {
+                              if (d.handlerId) {
+                                void enterHandlerLogic(d.repoPath, d.elementName, d.handlerId, d.label);
+                              }
+                            }}
+                          >
+                            <span className="wip-state-tag state-modified">FLOW</span>
+                            <span className="wip-delta-main">
+                              <strong>{d.label}</strong>
+                              <small>{d.detail}</small>
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+
+                    <div className="wip-section">
+                      <div className="wip-section-title">3. Boundary &amp; Blast Check</div>
+                      <div className="muted-sm">
+                        {wipReport.ruleViolationCount > 0
+                          ? `${wipReport.ruleViolationCount} boundary rule violation(s) in .dcosmos/rules.toml`
+                          : "0 boundary rule violations against .dcosmos/rules.toml"}
+                      </div>
+                    </div>
+
+                    <div className="wip-section">
+                      <div className="wip-section-title">4. Draft Doc Preview (Not Written)</div>
+                      {wipReport.draftDocPreviews.length === 0 && wipReport.staleNotesIfCommitted.length === 0 ? (
+                        <div className="muted-sm">No managed Mermaid blocks or Screen Memories affected yet.</div>
+                      ) : (
+                        <>
+                          {wipReport.draftDocPreviews.map((p) => (
+                            <div key={`${p.repoPath}:${p.relPath}:${p.blockId}`} className="wip-preview-item">
+                              <strong>{p.relPath}</strong>
+                              <small>{p.summary}</small>
+                            </div>
+                          ))}
+                          {wipReport.staleNotesIfCommitted.map((n) => (
+                            <div key={n} className="wip-preview-item">
+                              <strong>{n}</strong>
+                              <small>Memory will mark stale after commit</small>
+                            </div>
+                          ))}
+                        </>
+                      )}
+                    </div>
+
+                    <div className="wip-section">
+                      <div className="wip-section-title">5. Ephemeral AI Summary (.git/dcosmos/)</div>
+                      {wipReport.aiWipSummary && (
+                        <pre className="logic-code-peek" style={{ maxHeight: 180 }}>
+                          {wipReport.aiWipSummary}
+                        </pre>
+                      )}
+                      {availableClis.length > 0 && (activeDrillRepo ?? activeRepo) && (
+                        <button
+                          className="ghost-btn"
+                          disabled={explainingWip}
+                          onClick={() => {
+                            const rp = activeDrillRepo ?? activeRepo!;
+                            setExplainingWip(true);
+                            void dcosmosBridge
+                              .explainWipWithCli(rp, selectedCli)
+                              .then((text) => {
+                                setWipReport((prev) =>
+                                  prev ? { ...prev, aiWipSummary: text } : prev
+                                );
+                                showToast("Saved ephemeral WIP summary to .git/dcosmos/wip-preview.md");
+                              })
+                              .catch((err) => showToast(String(err)))
+                              .finally(() => setExplainingWip(false));
+                          }}
+                        >
+                          {explainingWip ? (
+                            <RefreshCw size={11} className="spin" />
+                          ) : (
+                            <Sparkles size={11} />
+                          )}{" "}
+                          {explainingWip ? "Analyzing diff…" : `Explain WIP Changes (${selectedCli})`}
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            </aside>
+          )}
+
           {memoryOpen && (
             <aside className="screen-memory-drawer" aria-label="Screen Memory Notes">
+              {memoryLoading && <LoadingBar label="Loading screen memory" />}
               <div className="memory-drawer-header">
                 <div className="memory-drawer-title">
                   <BookOpen size={13} />
@@ -2987,7 +3849,9 @@ export const SystemArchitectureView: React.FC = () => {
                 </button>
               </div>
               <div className="memory-drawer-meta">
-                {memoryNote ? (
+                {memoryLoading ? (
+                  <span className="muted-sm">Loading memory note…</span>
+                ) : memoryNote ? (
                   <>
                     <span className={`memory-badge ${memoryNote.isStale ? "stale" : "fresh"}`}>
                       {memoryNote.isStale ? "Stale (code changed)" : "Fresh"}
@@ -3003,8 +3867,49 @@ export const SystemArchitectureView: React.FC = () => {
                   </span>
                 )}
               </div>
+              {availableClis.length > 0 && (
+                <div className="memory-ai-bar">
+                  <select
+                    className="canvas-pane-select"
+                    value={explainMode}
+                    onChange={(e) => setExplainMode(e.target.value as ExplainMode)}
+                    aria-label="AI Explanation Mode"
+                  >
+                    <option value="summary">Summary</option>
+                    <option value="logic-flow">Logic Flow</option>
+                    <option value="audit">Failure Audit</option>
+                    <option value="contracts">Data &amp; Contracts</option>
+                    <option value="walkthrough">Walkthrough</option>
+                  </select>
+                  <select
+                    className="canvas-pane-select"
+                    value={selectedCli}
+                    onChange={(e) => setSelectedCli(e.target.value)}
+                    aria-label="Subscription AI CLI"
+                  >
+                    {availableClis.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    className="primary-sm"
+                    disabled={generating || !(activeDrillRepo ?? activeRepo)}
+                    onClick={() => void handleGenerate()}
+                  >
+                    {generating ? <RefreshCw size={11} className="spin" /> : <Sparkles size={11} />}
+                    {generating ? "…" : "Explain"}
+                  </button>
+                </div>
+              )}
               <div className="memory-drawer-body">
-                {memoryEditing || !memoryNote ? (
+                {memoryLoading ? (
+                  <div className="wip-loading-state" role="status" aria-live="polite">
+                    <SkeletonLines rows={4} />
+                    <SkeletonLines rows={3} />
+                  </div>
+                ) : memoryEditing || !memoryNote ? (
                   <textarea
                     className="memory-textarea"
                     value={memoryDraft}
@@ -3073,7 +3978,12 @@ export const SystemArchitectureView: React.FC = () => {
                     disabled={generating}
                     onClick={() => void handleGenerate(explainMode)}
                   >
-                    <Sparkles size={11} /> {memoryNote ? "Refresh with AI" : "Generate with AI"}
+                    {generating ? <RefreshCw size={11} className="spin" /> : <Sparkles size={11} />}{" "}
+                    {generating
+                      ? "Generating…"
+                      : memoryNote
+                      ? "Refresh with AI"
+                      : "Generate with AI"}
                   </button>
                 )}
               </div>
@@ -3129,7 +4039,7 @@ export const SystemArchitectureView: React.FC = () => {
                     borderColor: `${ROLE_META[selectedSysNode.role].color}66`,
                   }}
                 >
-                  {ROLE_META[selectedSysNode.role].label}
+                  {displayRoleLabel(selectedSysNode)}
                 </span>
                 {selectedSysNode.filePath && (
                   <span className="logic-file-loc">
@@ -3137,17 +4047,54 @@ export const SystemArchitectureView: React.FC = () => {
                     {selectedSysNode.lineStart ? `:${selectedSysNode.lineStart}` : ""}
                   </span>
                 )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 20, height: 20, marginLeft: "auto", flexShrink: 0 }}
+                  title="Clear selection (Esc)"
+                  aria-label="Clear selection"
+                  onClick={() => setSelectedNodeId(null)}
+                >
+                  ×
+                </button>
               </div>
               <div className="node-card-title">{selectedSysNode.label}</div>
               <div className="node-card-sub">{selectedSysNode.subtitle}</div>
+              {showTechBadges && (
+                <TechBadgeRow
+                  entries={detectTechnologies({
+                    label: selectedSysNode.label,
+                    subtitle: selectedSysNode.subtitle,
+                    icon: selectedSysNode.icon,
+                    role: selectedSysNode.role,
+                    zone: selectedSysNode.zone,
+                    paths: selectedSysNode.filePath ? [selectedSysNode.filePath] : [],
+                    bindings: selectedSysNode.bindings,
+                    limit: 5,
+                  })}
+                  compact
+                />
+              )}
 
               {selectedSysNode.bindings && selectedSysNode.bindings.length > 0 && (
                 <div className="logic-bindings-row">
-                  {selectedSysNode.bindings.map((b) => (
-                    <span key={b} className="sys-binding-chip">
-                      {b}
-                    </span>
-                  ))}
+                  {selectedSysNode.bindings.map((b) => {
+                    const kind = b.split(/[:\s]/)[0] ?? b;
+                    const tech = showTechBadges ? lookupBindingTech(kind, b) : null;
+                    return tech ? (
+                      <TechBadge
+                        key={b}
+                        entry={tech}
+                        displayLabel={b}
+                        compact
+                        className="sys-binding-chip"
+                      />
+                    ) : (
+                      <span key={b} className="sys-binding-chip">
+                        {b}
+                      </span>
+                    );
+                  })}
                 </div>
               )}
 
@@ -3180,6 +4127,12 @@ export const SystemArchitectureView: React.FC = () => {
                       {selectedSysNode.repoPath || (selectedSysNode.layer === 1 && activeRepo)
                         ? "Inspect Internals →"
                         : "Focus Layer →"}
+                    </button>
+                    <button
+                      className="ghost-btn"
+                      onClick={() => launchJourneyStudio(selectedSysNode.id)}
+                    >
+                      <Route size={11} /> Journey from here
                     </button>
                     {(selectedSysNode.repoPath || activeRepo) && (
                       <button
@@ -3238,10 +4191,372 @@ export const SystemArchitectureView: React.FC = () => {
               x={ctxMenu.x}
               y={ctxMenu.y}
               header={ctxNode ? ctxNode.label : currentCrumb.label}
-              subHeader={ctxNode ? ROLE_META[ctxNode.role].label : `${visibleTopology.nodes.length} nodes`}
+              subHeader={ctxNode ? displayRoleLabel(ctxNode) : `${visibleTopology.nodes.length} nodes`}
               items={ctxItems}
               onClose={() => setCtxMenu(null)}
             />
+          )}
+
+          {activeJourney && activeJourneyStep && (
+            <div className="sys-journey-bar" role="region" aria-label="End-to-End Request Journey">
+              <div className="sys-journey-head">
+                <div className="sys-journey-title">
+                  <Route size={12} />
+                  <span>Journey</span>
+                  <select
+                    className="canvas-pane-select"
+                    value={journeySeedId ?? ""}
+                    onChange={(e) => startJourneyFrom(e.target.value)}
+                    aria-label="Journey starting point"
+                  >
+                    {journeyEntryNodes.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        From: {n.label}
+                      </option>
+                    ))}
+                  </select>
+                  {internalsData && internalsData.handlers.length > 0 && currentCrumb.kind !== "system" && (
+                    <select
+                      className="canvas-pane-select"
+                      value={currentCrumb.kind === "logic" ? currentCrumb.handlerId : ""}
+                      onChange={(e) => {
+                        const h = internalsData.handlers.find((item) => item.id === e.target.value);
+                        if (h) {
+                          void enterHandlerLogic(
+                            internalsData.repoRoot,
+                            internalsData.elementName,
+                            h.id,
+                            h.name,
+                            { preserveJourney: true }
+                          ).then((l2) => {
+                            if (l2 && l2.nodes.length > 0) {
+                              const startId =
+                                l2.nodes.find((n) => n.role === "trigger")?.id ?? l2.nodes[0].id;
+                              setJourneySeedId(startId);
+                              setJourneyStepIdx(0);
+                              setSelectedNodeId(startId);
+                              setJourneyPlaying(true);
+                            }
+                          });
+                        }
+                      }}
+                      aria-label="Endpoint handler"
+                    >
+                      <option value="">Endpoint / Handler…</option>
+                      {internalsData.handlers.slice(0, 20).map((h) => (
+                        <option key={h.id} value={h.id}>
+                          {h.name}()
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <div className="sys-journey-controls">
+                  <button
+                    className={`ghost-btn${journeyAutoDrill ? " active" : ""}`}
+                    title="Automatically drill from System (L0) into Service Internals (L1) and Handler Logic Flow (L2)"
+                    onClick={() => setJourneyAutoDrill((v) => !v)}
+                  >
+                    <span>L0→L2 Auto</span>
+                  </button>
+                  <button
+                    className="ghost-btn"
+                    title="Previous hop"
+                    onClick={() => {
+                      setJourneyPlaying(false);
+                      const prev =
+                        (journeyStepIdx - 1 + activeJourney.steps.length) %
+                        activeJourney.steps.length;
+                      setJourneyStepIdx(prev);
+                      setSelectedNodeId(activeJourney.steps[prev].nodeId);
+                    }}
+                  >
+                    <SkipBack size={11} />
+                  </button>
+                  <button
+                    className="primary-sm"
+                    onClick={() => {
+                      if (
+                        !journeyPlaying &&
+                        journeyStepIdx >= activeJourney.steps.length - 1
+                      ) {
+                        setJourneyStepIdx(0);
+                        setSelectedNodeId(activeJourney.steps[0].nodeId);
+                        setJourneyPlaying(true);
+                      } else {
+                        setJourneyPlaying((p) => !p);
+                      }
+                    }}
+                  >
+                    {journeyPlaying ? (
+                      <Pause size={11} />
+                    ) : journeyStepIdx >= activeJourney.steps.length - 1 ? (
+                      <RotateCcw size={11} />
+                    ) : (
+                      <Play size={11} />
+                    )}
+                    <span>
+                      {journeyPlaying
+                        ? "Pause"
+                        : journeyStepIdx >= activeJourney.steps.length - 1
+                        ? "Replay"
+                        : "Play"}
+                    </span>
+                  </button>
+                  <button
+                    className="ghost-btn"
+                    title="Next hop"
+                    onClick={() => {
+                      setJourneyPlaying(false);
+                      const next = (journeyStepIdx + 1) % activeJourney.steps.length;
+                      setJourneyStepIdx(next);
+                      setSelectedNodeId(activeJourney.steps[next].nodeId);
+                    }}
+                  >
+                    <SkipForward size={11} />
+                  </button>
+                  <span className="hud-meta">
+                    {Math.min(journeyStepIdx + 1, activeJourney.steps.length)}/
+                    {activeJourney.steps.length}
+                  </span>
+                  <button
+                    className="ghost-btn"
+                    title="Open Request Journey Studio in a dedicated window"
+                    onClick={() =>
+                      void dcosmosBridge.openJourneyWindow({
+                        repoPath: activeDrillRepo ?? activeRepo,
+                        workspacePaths: workspaces.map((w) => w.path),
+                        entryNodeId: journeySeedId,
+                        entryHandlerId:
+                          currentCrumb.kind === "logic" ? currentCrumb.handlerId : null,
+                      })
+                    }
+                  >
+                    <ExternalLink size={11} />
+                    <span>New Window</span>
+                  </button>
+                  <button
+                    className="icon-btn"
+                    title="Close Journey"
+                    onClick={() => {
+                      setJourneySeedId(null);
+                      setJourneyPlaying(false);
+                      setJourneyStepIdx(0);
+                      setJourneyTrail([]);
+                      setJourneyBranchChoices({});
+                      journeyDrilledRef.current.clear();
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+
+              <div className="sys-journey-strip">
+                {journeyTrail.slice(-6).map((tr) => (
+                  <React.Fragment key={tr.key}>
+                    <button
+                      className="sys-journey-chip is-done"
+                      title={tr.caption}
+                      onClick={() => {
+                        setJourneyPlaying(false);
+                        if (tr.depth === "L0") {
+                          setDrillStack([{ kind: "system", label: "System" }]);
+                          setInternalsData(null);
+                          setLogicData(null);
+                          setJourneySeedId(tr.nodeId);
+                          setJourneyStepIdx(0);
+                          setSelectedNodeId(tr.nodeId);
+                        } else if (tr.depth === "L1" && tr.repoPath && tr.elementName) {
+                          void enterElementInternals(
+                            tr.repoPath,
+                            tr.elementName,
+                            tr.scopePath ?? null,
+                            { preserveJourney: true }
+                          );
+                        }
+                      }}
+                    >
+                      <span className={`sys-journey-depth depth-${tr.depth}`}>{tr.depth}</span>
+                      <span>{tr.label}</span>
+                    </button>
+                    <ChevronRight size={11} className="sys-crumb-sep" />
+                  </React.Fragment>
+                ))}
+                {activeJourney.steps.map((st, idx) => {
+                  const depthLabel =
+                    currentCrumb.kind === "system"
+                      ? "L0"
+                      : currentCrumb.kind === "internals"
+                      ? "L1"
+                      : "L2";
+                  return (
+                    <React.Fragment key={`${st.nodeId}-${idx}`}>
+                      {idx > 0 && <ChevronRight size={11} className="sys-crumb-sep" />}
+                      <button
+                        className={`sys-journey-chip${
+                          idx === journeyStepIdx ? " is-active" : idx < journeyStepIdx ? " is-done" : ""
+                        }`}
+                        onClick={() => {
+                          setJourneyPlaying(false);
+                          setJourneyStepIdx(idx);
+                          setSelectedNodeId(st.nodeId);
+                        }}
+                      >
+                        <span className={`sys-journey-depth depth-${depthLabel}`}>
+                          {depthLabel}
+                        </span>
+                        <span>{st.label}</span>
+                      </button>
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+
+              {currentCrumb.kind === "internals" &&
+                internalsData &&
+                internalsData.handlers.length > 1 && (
+                  <div className="sys-journey-branches" aria-label="Choose route or handler">
+                    <span className="sys-journey-branch-label">
+                      Choose route ({internalsData.handlers.length}):
+                    </span>
+                    {internalsData.handlers.slice(0, 8).map((h) => (
+                      <button
+                        key={h.id}
+                        className="sys-journey-branch-btn"
+                        onClick={() => {
+                          void enterHandlerLogic(
+                            internalsData.repoRoot,
+                            internalsData.elementName,
+                            h.id,
+                            h.name,
+                            { preserveJourney: true }
+                          ).then((l2) => {
+                            if (l2 && l2.nodes.length > 0) {
+                              const startId =
+                                l2.nodes.find((n) => n.role === "trigger")?.id ?? l2.nodes[0].id;
+                              setJourneySeedId(startId);
+                              setJourneyStepIdx(0);
+                              setSelectedNodeId(startId);
+                              setJourneyPlaying(true);
+                            }
+                          });
+                        }}
+                      >
+                        → {h.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+              {activeJourneyStep.branchOptions.length > 1 && (
+                <div className="sys-journey-branches" aria-label="Choose downstream path">
+                  <span className="sys-journey-branch-label">Choose path:</span>
+                  {activeJourneyStep.branchOptions.map((opt) => {
+                    const isPicked =
+                      journeyBranchChoices[activeJourneyStep.nodeId] === opt.edgeId ||
+                      (!journeyBranchChoices[activeJourneyStep.nodeId] &&
+                        activeJourney.steps[journeyStepIdx + 1]?.nodeId === opt.targetId);
+                    return (
+                      <button
+                        key={opt.edgeId}
+                        className={`sys-journey-branch-btn${isPicked ? " is-active" : ""}`}
+                        onClick={() => {
+                          setJourneyBranchChoices((prev) => ({
+                            ...prev,
+                            [activeJourneyStep.nodeId]: opt.edgeId,
+                          }));
+                          setJourneyStepIdx(Math.min(journeyStepIdx + 1, activeJourney.steps.length));
+                          setSelectedNodeId(opt.targetId);
+                          setJourneyPlaying(false);
+                        }}
+                      >
+                        → {opt.targetLabel}
+                        {opt.edgeLabel ? <small> ({opt.edgeLabel})</small> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="sys-journey-caption">
+                <span>
+                  {journeyAutoDrilling
+                    ? `Drilling downstream into ${activeJourneyStep.label}…`
+                    : activeJourneyStep.caption}
+                </span>
+                {activeJourneyStep.repoPath || activeJourneyStep.drillTarget ? (
+                  <button
+                    className="ghost-btn"
+                    onClick={() => {
+                      const targetNode = visibleTopology.nodes.find(
+                        (n) => n.id === activeJourneyStep.nodeId
+                      );
+                      if (targetNode) void drillIntoJourneyStep(targetNode, true);
+                    }}
+                  >
+                    {currentCrumb.kind === "system" ? "Trace Inside Service →" : "Step Logic Flow →"}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          )}
+
+          {activeTrace && (
+            <div className="sys-trace-bar" role="region" aria-label="Execution trace controls">
+              <button
+                className="ghost-btn"
+                title="Previous step"
+                onClick={() => {
+                  setTracePlaying(false);
+                  const prev = (traceStepIdx - 1 + activeTrace.order.length) % activeTrace.order.length;
+                  setTraceStepIdx(prev);
+                  setSelectedNodeId(activeTrace.order[prev]);
+                }}
+              >
+                <SkipBack size={12} />
+              </button>
+              <button
+                className="primary-sm"
+                onClick={() => setTracePlaying((p) => !p)}
+              >
+                {tracePlaying ? <Pause size={11} /> : <Play size={11} />}
+                <span>{tracePlaying ? "Pause" : "Play"}</span>
+              </button>
+              <button
+                className="ghost-btn"
+                title="Next step"
+                onClick={() => {
+                  setTracePlaying(false);
+                  const next = (traceStepIdx + 1) % activeTrace.order.length;
+                  setTraceStepIdx(next);
+                  setSelectedNodeId(activeTrace.order[next]);
+                }}
+              >
+                <SkipForward size={12} />
+              </button>
+              <span className="hud-meta">
+                {Math.min(traceStepIdx + 1, activeTrace.order.length)}/{activeTrace.order.length}
+              </span>
+              <button
+                className="ghost-btn"
+                onClick={() => setTraceInputsOpen((v) => !v)}
+              >
+                <Code2 size={11} /> Inputs
+              </button>
+              <button
+                className="icon-btn"
+                title="Clear trace highlight"
+                onClick={() => {
+                  setTraceSeedId(null);
+                  setTracePlaying(false);
+                  setTraceStepIdx(0);
+                  setActiveTraceInputs(null);
+                }}
+              >
+                ×
+              </button>
+            </div>
           )}
 
           <div className="sys-legend" aria-label="Architecture node legend">
@@ -3257,8 +4572,8 @@ export const SystemArchitectureView: React.FC = () => {
           </div>
 
           <div className="canvas-hud">
-            <span>
-              {Math.round((renderMode === "3d" ? orbit.zoom : camera2D.zoom) * 100)}%
+            <span ref={zoomHudRef}>
+              {Math.round((renderMode === "3d" ? orbitRef.current.zoom : camera2DRef.current.zoom) * 100)}%
             </span>
             <span>
               {currentCrumb.kind === "system"

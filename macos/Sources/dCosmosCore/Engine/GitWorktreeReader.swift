@@ -48,12 +48,39 @@ public enum GitWorktreeReader {
     }
 
     public static func currentBranch(at repoURL: URL) -> String? {
-        runGit(at: repoURL, args: ["rev-parse", "--abbrev-ref", "HEAD"])?
+        if let fast = currentBranchFast(at: repoURL) { return fast }
+        return runGit(at: repoURL, args: ["rev-parse", "--abbrev-ref", "HEAD"])?
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Reads the current Git branch directly from `.git/HEAD` without spawning `/usr/bin/git`.
+    public static func currentBranchFast(at repoURL: URL) -> String? {
+        let dotGit = repoURL.appendingPathComponent(".git")
+        var gitDir = dotGit
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: dotGit.path, isDirectory: &isDir) {
+            if !isDir.boolValue,
+               let pointer = try? String(contentsOf: dotGit, encoding: .utf8),
+               pointer.hasPrefix("gitdir:") {
+                let raw = pointer.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+                gitDir = raw.hasPrefix("/") ? URL(fileURLWithPath: raw) : repoURL.appendingPathComponent(raw)
+            }
+        } else {
+            return nil
+        }
+        guard let head = try? String(contentsOf: gitDir.appendingPathComponent("HEAD"), encoding: .utf8) else {
+            return nil
+        }
+        let trimmed = head.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("ref:") {
+            let ref = trimmed.dropFirst(4).trimmingCharacters(in: .whitespacesAndNewlines)
+            return ref.hasPrefix("refs/heads/") ? String(ref.dropFirst("refs/heads/".count)) : ref
+        }
+        return isHexOid(trimmed) ? String(trimmed.prefix(7)) : nil
+    }
+
     public static func dirtyFiles(at repoURL: URL) -> [String] {
-        guard let out = runGit(at: repoURL, args: ["status", "--porcelain=v1", "-uall"]) else {
+        guard let out = runGit(at: repoURL, args: ["status", "--porcelain=v1", "-unormal"]) else {
             return []
         }
         return out.split(separator: "\n").compactMap { line in
@@ -121,6 +148,16 @@ public enum GitWorktreeReader {
             return 0
         }
         return Int(out.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+    }
+
+    public static func listCommittedChangedFilesBetween(at repoURL: URL, baseRef: String, targetRef: String = "HEAD") -> [String] {
+        guard !baseRef.isEmpty,
+              let out = runGit(at: repoURL, args: ["diff", "--name-only", "\(baseRef)..\(targetRef)"]) else {
+            return []
+        }
+        return out.split(separator: "\n")
+            .map { normalizeRelPath(String($0).trimmingCharacters(in: .whitespacesAndNewlines)) }
+            .filter { !$0.isEmpty }
     }
 
     public static func listChangedFilesSince(at repoURL: URL, sinceCommit: String) -> [String] {

@@ -370,12 +370,16 @@ export function drawGlassCard(ctx: CanvasRenderingContext2D, opts: GlassCardStyl
     ctx.restore();
   }
 
-  // Soft contact shadow + body glass gradient
+  // Lightweight layered contact shadow (avoids expensive software shadowBlur during pan/zoom).
   ctx.save();
-  ctx.shadowColor = isLight ? "rgba(15, 23, 42, 0.14)" : "rgba(2, 6, 18, 0.68)";
-  ctx.shadowBlur = selected || hovered ? 22 : 14;
-  ctx.shadowOffsetY = selected || hovered ? 7 : 4;
+  ctx.translate(0, selected || hovered ? 6 : 3);
+  tracePath();
+  ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.10)" : "rgba(2, 6, 18, 0.45)";
+  ctx.fill();
+  ctx.restore();
 
+  // Body glass gradient
+  ctx.save();
   const bodyGrad = ctx.createLinearGradient(x, y, x, y + h);
   if (isLight) {
     bodyGrad.addColorStop(0, "rgba(255, 255, 255, 0.96)");
@@ -661,4 +665,83 @@ export function drawPillLabel(
   ctx.textBaseline = "middle";
   ctx.fillText(text, x, y + 0.5);
   ctx.restore();
+}
+
+export interface EdgeRoutableNode {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Computes crisp orthogonal polyline waypoints connecting the nearest facing borders
+ * of two nodes so dragged C4 elements keep all arrows, port pins, and labels attached.
+ */
+export function computeOrthogonalEdgePoints(
+  src: EdgeRoutableNode,
+  dst: EdgeRoutableNode
+): Array<[number, number]> {
+  const scx = src.x + src.width * 0.5;
+  const scy = src.y + src.height * 0.5;
+  const dcx = dst.x + dst.width * 0.5;
+  const dcy = dst.y + dst.height * 0.5;
+  const dx = dcx - scx;
+  const dy = dcy - scy;
+
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    const goRight = dx >= 0;
+    const x1 = goRight ? src.x + src.width : src.x;
+    const x2 = goRight ? dst.x : dst.x + dst.width;
+    const midX = (x1 + x2) * 0.5;
+    if (Math.abs(scy - dcy) < 2) {
+      return [
+        [x1, scy],
+        [x2, dcy],
+      ];
+    }
+    return [
+      [x1, scy],
+      [midX, scy],
+      [midX, dcy],
+      [x2, dcy],
+    ];
+  }
+
+  const goDown = dy >= 0;
+  const y1 = goDown ? src.y + src.height : src.y;
+  const y2 = goDown ? dst.y : dst.y + dst.height;
+  const midY = (y1 + y2) * 0.5;
+  if (Math.abs(scx - dcx) < 2) {
+    return [
+      [scx, y1],
+      [dcx, y2],
+    ];
+  }
+  return [
+    [scx, y1],
+    [scx, midY],
+    [dcx, midY],
+    [dcx, y2],
+  ];
+}
+
+/** Re-routes every edge connected to `movedNodeId` using updated node positions. */
+export function rerouteEdgesForNode<
+  E extends { sourceId: string; targetId: string; points: Array<[number, number]> }
+>(edges: E[], nodes: EdgeRoutableNode[], movedNodeId: string): E[] {
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  return edges.map((edge) => {
+    if (edge.sourceId !== movedNodeId && edge.targetId !== movedNodeId) {
+      return edge;
+    }
+    const src = nodeMap.get(edge.sourceId);
+    const dst = nodeMap.get(edge.targetId);
+    if (!src || !dst) return edge;
+    return {
+      ...edge,
+      points: computeOrthogonalEdgePoints(src, dst),
+    };
+  });
 }

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { AlertTriangle, CheckCircle2, Copy, FileCode2, PanelRightClose, RefreshCw } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
 
@@ -13,6 +13,16 @@ export const DocsInspectorPane: React.FC = () => {
   const toggleInspector = useAppStore((s) => s.toggleInspector);
 
   const selectedDoc = docs.find((d) => d.relPath === selectedDocPath) ?? null;
+  const [syncingPath, setSyncingPath] = useState<string | null>(null);
+
+  const handleSyncDoc = async (relPath: string) => {
+    setSyncingPath(relPath);
+    try {
+      await syncDoc(relPath);
+    } finally {
+      setSyncingPath(null);
+    }
+  };
 
   const copyMermaid = async () => {
     try {
@@ -75,8 +85,16 @@ export const DocsInspectorPane: React.FC = () => {
           <div className="doc-detail-head">
             <span className="mono-xs">{selectedDoc.relPath}</span>
             {selectedDoc.managedBlockCount > 0 && (
-              <button className="primary-sm" onClick={() => void syncDoc(selectedDoc.relPath)}>
-                <RefreshCw size={12} /> Sync Blocks
+              <button
+                className="primary-sm"
+                disabled={syncingPath === selectedDoc.relPath}
+                onClick={() => void handleSyncDoc(selectedDoc.relPath)}
+              >
+                <RefreshCw
+                  size={12}
+                  className={syncingPath === selectedDoc.relPath ? "spin" : ""}
+                />{" "}
+                {syncingPath === selectedDoc.relPath ? "Syncing…" : "Sync Blocks"}
               </button>
             )}
           </div>

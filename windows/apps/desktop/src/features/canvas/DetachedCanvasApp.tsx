@@ -7,6 +7,7 @@ import { BrandLogo } from "../../components/BrandLogo";
 import { buildThemeCssVars, resolveEffectiveAppearance } from "../settings/themes";
 import { useAppStore } from "../../stores/appStore";
 import { BlueprintCanvas } from "./BlueprintCanvas";
+import { rerouteEdgesForNode } from "./graphGraphics";
 
 const LENS_OPTIONS: Array<{ id: DiagramLens; label: string }> = [
   { id: "c4Context", label: "C4 Context" },
@@ -124,18 +125,17 @@ export const DetachedCanvasApp: React.FC<Props> = ({ repoPath, initialLens, scop
             scope,
             graph,
             selectedNodeId,
+            loading,
             onSelectNode: setSelectedNodeId,
             onPinNode: async (nodeId, x, y) => {
-              setGraph((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      nodes: prev.nodes.map((n) =>
-                        n.id === nodeId ? { ...n, x, y, pinned: true } : n
-                      ),
-                    }
-                  : prev
-              );
+              setGraph((prev) => {
+                if (!prev) return prev;
+                const nodes = prev.nodes.map((n) =>
+                  n.id === nodeId ? { ...n, x, y, pinned: true } : n
+                );
+                const edges = rerouteEdgesForNode(prev.edges, nodes, nodeId);
+                return { ...prev, nodes, edges };
+              });
               await dcosmosBridge.pinNode(repoPath, nodeId, x, y, true);
             },
             onChangeLens: async (nextLens) => setLens(nextLens),

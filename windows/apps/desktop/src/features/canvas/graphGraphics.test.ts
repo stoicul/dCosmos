@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   computeFitCamera,
+  computeOrthogonalEdgePoints,
   dampValue,
   evalCubicBezier,
   evalCubicBezierTangent,
   hexAlpha,
+  rerouteEdgesForNode,
   samplePolylineAt,
   zoomCameraAtPoint,
 } from "./graphGraphics";
@@ -77,5 +79,21 @@ describe("graphGraphics", () => {
     expect(next).toBeGreaterThan(10);
     expect(next).toBeLessThan(30);
     expect(hexAlpha("#818cf8", 0.5)).toBe("rgba(129, 140, 248, 0.500)");
+  });
+
+  it("reroutes connected orthogonal edges when a node is dragged", () => {
+    const nodes = [
+      { id: "a", x: 0, y: 0, width: 100, height: 60 },
+      { id: "b", x: 300, y: 120, width: 100, height: 60 },
+    ];
+    const pts = computeOrthogonalEdgePoints(nodes[0], nodes[1]);
+    expect(pts[0]).toEqual([100, 30]); // right border center of a
+    expect(pts[pts.length - 1]).toEqual([300, 150]); // left border center of b
+
+    const edges = [{ id: "e1", sourceId: "a", targetId: "b", points: pts }];
+    const movedNodes = [nodes[0], { ...nodes[1], x: 300, y: 400 }];
+    const rerouted = rerouteEdgesForNode(edges, movedNodes, "b");
+    expect(rerouted[0].points[0]).toEqual([50, 60]); // bottom center of a (vertical dominates)
+    expect(rerouted[0].points[rerouted[0].points.length - 1]).toEqual([350, 400]); // top center of b
   });
 });

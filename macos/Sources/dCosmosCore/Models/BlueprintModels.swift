@@ -1182,7 +1182,9 @@ public struct ProjectCommitStatus: Codable, Identifiable, Equatable {
     public var anchoredCommit: String?
     public var commitsAhead: Int
     public var dirtyCount: Int
+    public var dirtyFiles: [String]
     public var changedFiles: [String]
+    public var committedChangedFiles: [String]
     public var topologyImpacted: Bool
     public var staleNotes: [String]
     public var impactedDocs: [String]
@@ -1196,7 +1198,9 @@ public struct ProjectCommitStatus: Codable, Identifiable, Equatable {
         anchoredCommit: String? = nil,
         commitsAhead: Int = 0,
         dirtyCount: Int = 0,
+        dirtyFiles: [String] = [],
         changedFiles: [String] = [],
+        committedChangedFiles: [String] = [],
         topologyImpacted: Bool = false,
         staleNotes: [String] = [],
         impactedDocs: [String] = []
@@ -1207,7 +1211,9 @@ public struct ProjectCommitStatus: Codable, Identifiable, Equatable {
         self.anchoredCommit = anchoredCommit
         self.commitsAhead = commitsAhead
         self.dirtyCount = dirtyCount
+        self.dirtyFiles = dirtyFiles
         self.changedFiles = changedFiles
+        self.committedChangedFiles = committedChangedFiles
         self.topologyImpacted = topologyImpacted
         self.staleNotes = staleNotes
         self.impactedDocs = impactedDocs
@@ -1217,6 +1223,7 @@ public struct ProjectCommitStatus: Codable, Identifiable, Equatable {
 public struct ImpactedArtifactReport: Codable, Equatable {
     public var projects: [ProjectCommitStatus]
     public var totalCommitsAhead: Int
+    public var totalDirtyFiles: Int
     public var totalImpactedArtifacts: Int
     public var digestPath: String?
     public var syncedFiles: [String]
@@ -1225,6 +1232,7 @@ public struct ImpactedArtifactReport: Codable, Equatable {
     public init(
         projects: [ProjectCommitStatus] = [],
         totalCommitsAhead: Int = 0,
+        totalDirtyFiles: Int = 0,
         totalImpactedArtifacts: Int = 0,
         digestPath: String? = nil,
         syncedFiles: [String] = [],
@@ -1232,9 +1240,99 @@ public struct ImpactedArtifactReport: Codable, Equatable {
     ) {
         self.projects = projects
         self.totalCommitsAhead = totalCommitsAhead
+        self.totalDirtyFiles = totalDirtyFiles
         self.totalImpactedArtifacts = totalImpactedArtifacts
         self.digestPath = digestPath
         self.syncedFiles = syncedFiles
+        self.message = message
+    }
+}
+
+public struct WorkingTreeNodeDelta: Codable, Identifiable, Equatable {
+    public var id: String
+    public var kind: String
+    public var label: String
+    public var state: String // added | modified | removed
+    public var detail: String
+    public var repoPath: String
+    public var elementName: String
+    public var filePath: String?
+    public var line: Int?
+    public var handlerId: String?
+
+    public init(
+        id: String,
+        kind: String,
+        label: String,
+        state: String,
+        detail: String,
+        repoPath: String,
+        elementName: String,
+        filePath: String? = nil,
+        line: Int? = nil,
+        handlerId: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.state = state
+        self.detail = detail
+        self.repoPath = repoPath
+        self.elementName = elementName
+        self.filePath = filePath
+        self.line = line
+        self.handlerId = handlerId
+    }
+}
+
+public struct DraftDocPreview: Codable, Identifiable, Equatable {
+    public var repoPath: String
+    public var relPath: String
+    public var blockId: String
+    public var changed: Bool
+    public var summary: String
+
+    public var id: String { "\(repoPath):\(relPath):\(blockId)" }
+
+    public init(repoPath: String, relPath: String, blockId: String, changed: Bool, summary: String) {
+        self.repoPath = repoPath
+        self.relPath = relPath
+        self.blockId = blockId
+        self.changed = changed
+        self.summary = summary
+    }
+}
+
+public struct WorkingTreeImpactReport: Codable, Equatable {
+    public var totalDirtyFiles: Int
+    public var dirtyFiles: [String]
+    public var nodeDeltas: [WorkingTreeNodeDelta]
+    public var logicDeltas: [WorkingTreeNodeDelta]
+    public var staleNotesIfCommitted: [String]
+    public var draftDocPreviews: [DraftDocPreview]
+    public var ruleViolationCount: Int
+    public var hasUncommittedChanges: Bool
+    public var message: String
+
+    public init(
+        totalDirtyFiles: Int = 0,
+        dirtyFiles: [String] = [],
+        nodeDeltas: [WorkingTreeNodeDelta] = [],
+        logicDeltas: [WorkingTreeNodeDelta] = [],
+        staleNotesIfCommitted: [String] = [],
+        draftDocPreviews: [DraftDocPreview] = [],
+        ruleViolationCount: Int = 0,
+        hasUncommittedChanges: Bool = false,
+        message: String = ""
+    ) {
+        self.totalDirtyFiles = totalDirtyFiles
+        self.dirtyFiles = dirtyFiles
+        self.nodeDeltas = nodeDeltas
+        self.logicDeltas = logicDeltas
+        self.staleNotesIfCommitted = staleNotesIfCommitted
+        self.draftDocPreviews = draftDocPreviews
+        self.ruleViolationCount = ruleViolationCount
+        self.hasUncommittedChanges = hasUncommittedChanges
         self.message = message
     }
 }

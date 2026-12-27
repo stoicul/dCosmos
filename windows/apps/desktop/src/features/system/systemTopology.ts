@@ -53,53 +53,40 @@ export const ZONE_STYLE: Record<
 export function inferExecutionZone(label: string, subtitle = "", role = ""): ExecutionZone {
   const text = `${label} ${subtitle}`.toLowerCase();
   if (
-    text.includes("cloudflare") ||
-    text.includes("worker") ||
-    text.includes("edge") ||
-    text.includes("cdn") ||
-    text.includes("deno deploy")
+    /\b(?:cloudflare|workers?|wrangler|cdn|deno deploy)\b/.test(text) ||
+    /\bedge(?:\s+network|\s+runtime|\s+function|\s+worker)?\b/.test(text)
   ) {
     return "edge";
   }
-  if (
-    text.includes("github action") ||
-    text.includes("ci") ||
-    text.includes("workflow") ||
-    text.includes("pipeline")
-  ) {
+  if (/\b(?:github actions?|ci\/cd|ci|workflows?|pipelines?)\b/.test(text)) {
     return "ci";
   }
   if (
-    text.includes("stripe") ||
-    text.includes("resend") ||
-    text.includes("openai") ||
-    text.includes("github api") ||
-    text.includes("external") ||
-    text.includes("3rd") ||
-    text.includes("saas") ||
+    /\b(?:stripe|resend|sendgrid|openai|anthropic|github api|github rest|external|3rd[\s-]?party|saas)\b/.test(
+      text
+    ) ||
     role === "cloud"
   ) {
     return "external";
   }
   if (
-    text.includes("tauri") ||
-    text.includes("desktop") ||
-    text.includes("localhost") ||
-    text.includes("local") ||
-    text.includes("cli") ||
-    text.includes("mcp") ||
-    text.includes("git") ||
-    text.includes("worktree") ||
-    text.includes("docs") ||
-    text.includes("user") ||
-    text.includes("developer") ||
-    text.includes("browser") ||
+    /\b(?:tauri|electron|desktop|macos|windows|swift|swiftui|appkit|webview2?|localhost|local|in-process|stdio|executable|cli|terminal|mcp|git|worktrees?|docs?|markdown|mdx|user|developer|browser|sqlite|symbol-cache|agent-intents|toml|netstat|codex|claude code|gemini cli|installed)\b/.test(
+      text
+    ) ||
     role === "client" ||
-    role === "docs"
+    role === "docs" ||
+    role === "cli"
   ) {
     return "local";
   }
-  return "cloud";
+  if (
+    /\b(?:aws|gcp|azure|lambda|s3|postgres(?:ql)?|mysql|redis|mongo(?:db)?|kafka|rabbitmq|sqs|pubsub|kubernetes|k8s|docker|supabase|firebase|vercel|netlify|railway|fly\.io|render|heroku|backend)\b/.test(
+      text
+    )
+  ) {
+    return "cloud";
+  }
+  return "local";
 }
 
 export function normalizeZoneKind(raw: string): ExecutionZone | null {

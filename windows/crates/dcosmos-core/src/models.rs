@@ -493,6 +493,10 @@ fn default_mono_font_size() -> u32 {
     12
 }
 
+fn default_show_tech_badges() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectAppearanceOverride {
@@ -534,6 +538,8 @@ pub struct AppSettings {
     pub ambient_effect_intensity: f64,
     #[serde(default = "default_mono_font_size")]
     pub mono_font_size: u32,
+    #[serde(default = "default_show_tech_badges")]
+    pub show_tech_badges: bool,
     #[serde(default)]
     pub project_appearances: BTreeMap<String, ProjectAppearanceOverride>,
     #[serde(default)]
@@ -563,6 +569,7 @@ impl Default for AppSettings {
             ambient_effect: "none".to_string(),
             ambient_effect_intensity: 0.55,
             mono_font_size: 12,
+            show_tech_badges: true,
             project_appearances: BTreeMap::new(),
             workspace_groups: Vec::new(),
             active_workspace_id: None,
@@ -833,7 +840,11 @@ pub struct ProjectCommitStatus {
     pub anchored_commit: Option<String>,
     pub commits_ahead: u32,
     pub dirty_count: u32,
+    #[serde(default)]
+    pub dirty_files: Vec<String>,
     pub changed_files: Vec<String>,
+    #[serde(default)]
+    pub committed_changed_files: Vec<String>,
     pub topology_impacted: bool,
     pub stale_notes: Vec<String>,
     pub impacted_docs: Vec<String>,
@@ -844,8 +855,153 @@ pub struct ProjectCommitStatus {
 pub struct ImpactedArtifactReport {
     pub projects: Vec<ProjectCommitStatus>,
     pub total_commits_ahead: u32,
+    #[serde(default)]
+    pub total_dirty_files: u32,
     pub total_impacted_artifacts: u32,
     pub digest_path: Option<String>,
     pub synced_files: Vec<String>,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkingTreeNodeDelta {
+    pub id: String,
+    pub kind: String, // "service" | "handler" | "binding" | "table" | "module" | "logic"
+    pub label: String,
+    pub state: String, // "added" | "modified" | "removed"
+    pub detail: String,
+    pub repo_path: String,
+    pub element_name: String,
+    pub file_path: Option<String>,
+    pub line: Option<u32>,
+    pub handler_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftDocPreview {
+    pub repo_path: String,
+    pub rel_path: String,
+    pub block_id: String,
+    pub changed: bool,
+    pub summary: String,
+    pub old_content: String,
+    pub new_content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkingTreeImpactReport {
+    pub total_dirty_files: u32,
+    pub dirty_files: Vec<String>,
+    pub node_deltas: Vec<WorkingTreeNodeDelta>,
+    pub logic_deltas: Vec<WorkingTreeNodeDelta>,
+    pub stale_notes_if_committed: Vec<String>,
+    pub draft_doc_previews: Vec<DraftDocPreview>,
+    pub rule_violation_count: u32,
+    pub has_uncommitted_changes: bool,
+    pub ai_wip_summary: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceEndpointSummary {
+    pub id: String,
+    pub repo_path: String,
+    pub element_name: String,
+    pub handler_id: String,
+    pub name: String,
+    pub trigger_kind: String, // "http" | "email" | "queue" | "cron" | "ipc" | "cli" | "function"
+    pub file_path: String,
+    pub line_start: u32,
+    pub line_end: u32,
+    pub summary: String,
+    #[serde(default)]
+    pub bindings: Vec<String>,
+    pub zone: ExecutionZone,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedJourneyStep {
+    pub depth: String,
+    pub node: String,
+    #[serde(default)]
+    pub via: Option<String>,
+    #[serde(default)]
+    pub handler: Option<String>,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedJourneyDoc {
+    pub id: String,
+    pub title: String,
+    pub rel_path: String,
+    pub repo_path: String,
+    #[serde(default)]
+    pub entry_repo: Option<String>,
+    #[serde(default)]
+    pub entry_handler: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<SavedJourneyStep>,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ModifiedLineHunk {
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+    pub added: u32,
+    pub removed: u32,
+    #[serde(default)]
+    pub preview_patch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModifiedLogicNodeHit {
+    pub node_id: String,
+    pub node_label: String,
+    pub role: String,
+    pub state: String, // "added" | "modified"
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    #[serde(default)]
+    pub patch_snippet: String,
+    pub attribution: String, // "direct" | "imported-helper"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactedJourneySummary {
+    pub id: String,
+    pub title: String,
+    pub diff_scope: String, // "wip" | "head" | "branch"
+    pub repo_path: String,
+    pub element_name: String,
+    pub handler_id: String,
+    pub handler_name: String,
+    pub trigger_kind: String,
+    pub file_path: String,
+    pub zone: ExecutionZone,
+    #[serde(default)]
+    pub changed_files: Vec<String>,
+    pub total_added: u32,
+    pub total_removed: u32,
+    #[serde(default)]
+    pub modified_nodes: Vec<ModifiedLogicNodeHit>,
+    #[serde(default)]
+    pub precomputed_branch_choices: BTreeMap<String, String>,
+    #[serde(default)]
+    pub downstream_bindings_after_edit: Vec<String>,
+    #[serde(default)]
+    pub scenario_variant: Option<String>,
 }

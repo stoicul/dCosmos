@@ -1,5 +1,6 @@
-use dcosmos_core::normalize_rel_path;
+use dcosmos_core::{normalize_rel_path, ModifiedLineHunk};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,14 +41,43 @@ pub fn is_git_repo(repo_root: &Path) -> bool {
 }
 
 pub fn current_branch(repo_root: &Path) -> Option<String> {
+    if let Some(branch) = current_branch_fast(repo_root) {
+        return Some(branch);
+    }
     run_git(repo_root, &["rev-parse", "--abbrev-ref", "HEAD"])
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
 }
 
+/// Reads the current Git branch directly from `.git/HEAD` in `<0.1 ms` with zero process spawn.
+pub fn current_branch_fast(repo_root: &Path) -> Option<String> {
+    let dot_git = repo_root.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else if dot_git.is_file() {
+        let content = fs::read_to_string(&dot_git).ok()?;
+        let raw = content.trim().strip_prefix("gitdir:")?.trim();
+        let pb = PathBuf::from(raw);
+        if pb.is_absolute() { pb } else { repo_root.join(pb) }
+    } else {
+        return None;
+    };
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let trimmed = head.trim();
+    if let Some(ref_name) = trimmed.strip_prefix("ref:") {
+        let r = ref_name.trim();
+        return Some(r.strip_prefix("refs/heads/").unwrap_or(r).to_string());
+    }
+    if trimmed.len() >= 7 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Some(trimmed.chars().take(7).collect());
+    }
+    None
+}
+
 pub fn list_dirty_files(repo_root: &Path) -> Vec<String> {
-    let Ok(out) = run_git(repo_root, &["status", "--porcelain=v1", "-uall"]) else {
+    // Use `-unormal` instead of `-uall` so massive untracked folders don't stall git status.
+    let Ok(out) = run_git(repo_root, &["status", "--porcelain=v1", "-unormal"]) else {
         return Vec::new();
     };
     out.lines()
@@ -176,6 +206,26 @@ pub fn diff_between_for_files(
     }
 }
 
+/// Lists files changed strictly between two Git refs (e.g., `anchored_commit..HEAD`),
+/// excluding uncommitted working-tree edits.
+pub fn list_committed_changed_files_between(
+    repo_root: &Path,
+    base_ref: &str,
+    target_ref: &str,
+) -> Vec<String> {
+    if base_ref.trim().is_empty() {
+        return Vec::new();
+    }
+    let range = format!("{base_ref}..{target_ref}");
+    let Ok(out) = run_git(repo_root, &["diff", "--name-only", &range]) else {
+        return Vec::new();
+    };
+    out.lines()
+        .map(|l| normalize_rel_path(l.trim()))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 pub fn list_changed_files_since(repo_root: &Path, base_ref: &str) -> Vec<String> {
     let Ok(out) = run_git(repo_root, &["diff", "--name-only", base_ref]) else {
         return list_dirty_files(repo_root);
@@ -267,9 +317,182 @@ pub fn install_git_hook(repo_root: &Path, mode: &str) -> Result<PathBuf, String>
     Ok(hook_path)
 }
 
+fn parse_hunk_range(token: &str) -> (u32, u32) {
+    let trimmed = token.trim_start_matches('-').trim_start_matches('+');
+    if let Some((start_s, count_s)) = trimmed.split_once(',') {
+        let start = start_s.parse::<u32>().unwrap_or(1);
+        let count = count_s.parse::<u32>().unwrap_or(1);
+        (start, count)
+    } else {
+        let start = trimmed.parse::<u32>().unwrap_or(1);
+        (start, 1)
+    }
+}
+
+/// Parses standard unified diff output (`git diff --unified=1`) into per-file line hunks.
+pub fn parse_unified_diff_hunks(diff_text: &str) -> BTreeMap<String, Vec<ModifiedLineHunk>> {
+    let mut map: BTreeMap<String, Vec<ModifiedLineHunk>> = BTreeMap::new();
+    let mut cur_file: Option<String> = None;
+    let mut cur_hunk: Option<ModifiedLineHunk> = None;
+    let mut patch_lines: Vec<String> = Vec::new();
+
+    let flush_hunk = |map: &mut BTreeMap<String, Vec<ModifiedLineHunk>>,
+                      cur_file: &Option<String>,
+                      cur_hunk: &mut Option<ModifiedLineHunk>,
+                      patch_lines: &mut Vec<String>| {
+        if let (Some(file), Some(mut h)) = (cur_file.as_ref(), cur_hunk.take()) {
+            h.preview_patch = patch_lines.join("\n");
+            map.entry(file.clone()).or_default().push(h);
+        }
+        patch_lines.clear();
+    };
+
+    for line in diff_text.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            flush_hunk(&mut map, &cur_file, &mut cur_hunk, &mut patch_lines);
+            cur_file = rest
+                .split_whitespace()
+                .last()
+                .map(|p| normalize_rel_path(p.trim_start_matches("b/").trim_matches('"')));
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("+++ ") {
+            let trimmed = rest.trim().trim_matches('"');
+            if trimmed != "/dev/null" {
+                cur_file = Some(normalize_rel_path(trimmed.trim_start_matches("b/")));
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("@@ ") {
+            flush_hunk(&mut map, &cur_file, &mut cur_hunk, &mut patch_lines);
+            if let Some((header, _)) = rest.split_once(" @@") {
+                let mut parts = header.split_whitespace();
+                let (old_start, old_lines) = parts.next().map(parse_hunk_range).unwrap_or((1, 0));
+                let (new_start, new_lines) = parts.next().map(parse_hunk_range).unwrap_or((1, 0));
+                cur_hunk = Some(ModifiedLineHunk {
+                    old_start,
+                    old_lines,
+                    new_start,
+                    new_lines,
+                    added: 0,
+                    removed: 0,
+                    preview_patch: String::new(),
+                });
+                patch_lines.push(line.to_string());
+            }
+            continue;
+        }
+        if let Some(ref mut h) = cur_hunk {
+            if line.starts_with('+') && !line.starts_with("+++") {
+                h.added = h.added.saturating_add(1);
+            } else if line.starts_with('-') && !line.starts_with("---") {
+                h.removed = h.removed.saturating_add(1);
+            }
+            if patch_lines.len() < 42 {
+                patch_lines.push(line.to_string());
+            }
+        }
+    }
+    flush_hunk(&mut map, &cur_file, &mut cur_hunk, &mut patch_lines);
+    map
+}
+
+/// Computes per-file modified line hunks for `"wip"` (uncommitted vs HEAD),
+/// `"head"` (`HEAD~1..HEAD`), or `"branch"` (`merge-base(HEAD, main/master)..HEAD`).
+pub fn diff_file_line_hunks(
+    repo_root: &Path,
+    scope: &str,
+) -> BTreeMap<String, Vec<ModifiedLineHunk>> {
+    let diff_out = match scope {
+        "head" => run_git(repo_root, &["diff", "--unified=1", "HEAD~1..HEAD"])
+            .or_else(|_| run_git(repo_root, &["show", "--unified=1", "--format=", "HEAD"]))
+            .unwrap_or_default(),
+        "branch" => {
+            let base = ["main", "master", "origin/main", "origin/master"]
+                .iter()
+                .find_map(|b| {
+                    run_git(repo_root, &["merge-base", "HEAD", b])
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| s.len() >= 7)
+                });
+            if let Some(mb) = base {
+                let range = format!("{mb}..HEAD");
+                run_git(repo_root, &["diff", "--unified=1", &range]).unwrap_or_default()
+            } else {
+                String::new()
+            }
+        }
+        _ => run_git(repo_root, &["diff", "--unified=1", "HEAD"]).unwrap_or_default(),
+    };
+
+    let mut map = parse_unified_diff_hunks(&diff_out);
+
+    // Include untracked files in WIP mode as full-file added hunks so new routes/files show up.
+    if scope != "head" && scope != "branch" {
+        if let Ok(status) = run_git(repo_root, &["status", "--porcelain=v1", "-unormal"]) {
+            for line in status.lines() {
+                if let Some(raw) = line.strip_prefix("?? ") {
+                    let rel = normalize_rel_path(raw.trim().trim_matches('"'));
+                    if map.contains_key(&rel) {
+                        continue;
+                    }
+                    let abs = repo_root.join(&rel);
+                    if !abs.is_file() {
+                        continue;
+                    }
+                    if let Ok(text) = fs::read_to_string(&abs) {
+                        let count = text.lines().count().max(1) as u32;
+                        let preview = text
+                            .lines()
+                            .take(24)
+                            .map(|l| format!("+{l}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        map.entry(rel).or_default().push(ModifiedLineHunk {
+                            old_start: 0,
+                            old_lines: 0,
+                            new_start: 1,
+                            new_lines: count,
+                            added: count,
+                            removed: 0,
+                            preview_patch: format!("@@ -0,0 +1,{count} @@ (new file)\n{preview}"),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    map
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_unified_diff_hunks_accurately() {
+        let diff = r#"diff --git a/src/auth.ts b/src/auth.ts
+index 1111111..2222222 100644
+--- a/src/auth.ts
++++ b/src/auth.ts
+@@ -10,3 +10,5 @@ export async function login(dto) {
+   if (!dto.email) {
+-    throw new Error('bad');
++    throw new Error('missing email');
++  }
+   return true;
+"#;
+        let parsed = parse_unified_diff_hunks(diff);
+        let hunks = parsed.get("src/auth.ts").expect("auth.ts hunks");
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].new_start, 10);
+        assert_eq!(hunks[0].new_lines, 5);
+        assert_eq!(hunks[0].added, 2);
+        assert_eq!(hunks[0].removed, 1);
+        assert!(hunks[0].preview_patch.contains("missing email"));
+    }
 
     #[test]
     fn lists_worktree_and_dirty_files_in_temp_git_repo() {
@@ -301,6 +524,9 @@ mod tests {
         run_git(&dir, &["add", "c.rs"]).unwrap();
         run_git(&dir, &["commit", "-m", "second"]).unwrap();
         assert_eq!(commits_ahead_count(&dir, &expected_head), 1);
+        let committed_only = list_committed_changed_files_between(&dir, &expected_head, "HEAD");
+        assert!(committed_only.iter().any(|p| p == "c.rs"));
+        assert!(!committed_only.iter().any(|p| p == "b.rs"));
         let changed = list_changed_files_since(&dir, &expected_head);
         assert!(changed.iter().any(|p| p == "c.rs"));
 

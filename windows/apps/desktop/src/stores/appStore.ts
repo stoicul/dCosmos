@@ -10,6 +10,7 @@ import type {
   DocTargetSummary,
   DocsStorageMode,
   DoctorReport,
+  LocalAiCli,
   ManagedBlockPatch,
   ProjectAppearanceOverride,
   UpdateStatus,
@@ -17,6 +18,7 @@ import type {
   WorkspaceGroup,
 } from "../bridge/types";
 import { getAmbientModeSpec, normalizeProjectKey } from "../features/settings/themes";
+import { rerouteEdgesForNode } from "../features/canvas/graphGraphics";
 
 export type AddProjectTab = "open" | "create" | "workspace";
 export type ProjectTemplate = "markdown-docs" | "astro-starlight" | "init-existing";
@@ -118,9 +120,16 @@ export function resolveDocsRepoConfig(
         workspaceName: activeGroup.name,
       };
     }
+    const activeRepoInGroup =
+      activeRepo &&
+      activeGroup.projectPaths.some(
+        (p) => normalizePathKey(p) === normalizePathKey(activeRepo)
+      )
+        ? activeRepo
+        : null;
     return {
       mode,
-      docsRepoPath: activeRepo ?? activeGroup.projectPaths[0] ?? workspaces[0]?.path ?? null,
+      docsRepoPath: activeRepoInGroup ?? activeGroup.projectPaths[0] ?? workspaces[0]?.path ?? null,
       isPinned: false,
       scope: "workspace",
       workspaceName: activeGroup.name,
@@ -179,6 +188,8 @@ interface AppState {
   splitRatio: number;
   showPorts: boolean;
   blastMode: boolean;
+  followLiveChanges: boolean;
+  previewMode: "live-diff" | "head";
   navHistory: NavHistoryEntry[];
   commandPaletteOpen: boolean;
   settingsOpen: boolean;
@@ -196,8 +207,10 @@ interface AppState {
   debugLogs: DebugLogEntry[];
   appVersion: string;
   updateStatus: UpdateStatus;
+  localAiClis: LocalAiCli[] | null;
 
   bootstrap: () => Promise<void>;
+  loadLocalAiClisOnce: () => Promise<LocalAiCli[]>;
   hydrateAppVersion: () => Promise<void>;
   setUpdateStatus: (status: UpdateStatus) => void;
   checkForUpdates: (manual?: boolean) => Promise<void>;
@@ -265,6 +278,8 @@ interface AppState {
   setSplitRatio: (ratio: number) => void;
   toggleShowPorts: () => Promise<void>;
   toggleBlastMode: () => void;
+  toggleFollowLiveChanges: () => void;
+  setPreviewMode: (mode: "live-diff" | "head") => void;
   addSplitPane: (lens?: DiagramLens, scope?: string | null) => Promise<void>;
   closeSplitPane: (paneId: string) => void;
   setSplitPaneLens: (paneId: string, lens: DiagramLens) => Promise<void>;
@@ -318,6 +333,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   splitRatio: 0.5,
   showPorts: false,
   blastMode: false,
+  followLiveChanges: false,
+  previewMode: "live-diff",
   navHistory: [],
   commandPaletteOpen: false,
   settingsOpen: false,
@@ -333,8 +350,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   toast: null,
   debugConsoleOpen: false,
   debugLogs: [],
-  appVersion: "0.1.0",
+  appVersion: "0.4.0",
   updateStatus: { state: "idle" },
+  localAiClis: null,
+
+  loadLocalAiClisOnce: async () => {
+    const cached = get().localAiClis;
+    if (cached) return cached;
+    const list = await dcosmosBridge.detectLocalAiClis();
+    set({ localAiClis: list });
+    return list;
+  },
 
   hydrateAppVersion: async () => {
     try {
@@ -358,9 +384,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const release = await dcosmosBridge.updaterCheck(manual);
       if (release) {
+        const isNewDiscovery = priorRelease?.version !== release.version;
         set({ updateStatus: { state: "available", release } });
-        if (manual) {
-          get().showToast(`Update v${release.version} available`);
+        if (manual || isNewDiscovery) {
+          get().showToast(`Update v${release.version} available — click to install & restart`);
         }
       } else {
         set({ updateStatus: { state: "upToDate", checkedAt: Date.now() } });
@@ -462,16 +489,42 @@ export const useAppStore = create<AppState>((set, get) => ({
         ? currentTabs
         : [...currentTabs, payload.repoRoot];
 
-      const prevRecent = get().settings.recentRepos;
+      const prevSettings = get().settings;
+      const prevRecent = prevSettings.recentRepos;
       const nextRecent = options?.preserveSurface
         ? prevRecent
         : dedupePaths(prevRecent, payload.repoRoot, 20);
       const recentChanged =
         nextRecent.length !== prevRecent.length ||
         nextRecent.some((p, i) => p !== prevRecent[i]);
-      const nextSettings: AppSettings = recentChanged
-        ? { ...get().settings, recentRepos: nextRecent }
-        : get().settings;
+
+      // Keep activeWorkspaceId synchronized with the repo tab the user explicitly clicked.
+      let nextActiveWorkspaceId = prevSettings.activeWorkspaceId;
+      if (!options?.preserveSurface && (prevSettings.workspaceGroups?.length ?? 0) > 0) {
+        const activeGrp = prevSettings.workspaceGroups?.find(
+          (g) => g.id === prevSettings.activeWorkspaceId
+        );
+        const alreadyInActiveGrp = activeGrp?.projectPaths.some(
+          (p) => normalizePathKey(p) === tabKey
+        );
+        if (!alreadyInActiveGrp) {
+          const owningGrp = prevSettings.workspaceGroups?.find((g) =>
+            g.projectPaths.some((p) => normalizePathKey(p) === tabKey)
+          );
+          if (owningGrp) {
+            nextActiveWorkspaceId = owningGrp.id;
+          }
+        }
+      }
+      const workspaceChanged = nextActiveWorkspaceId !== prevSettings.activeWorkspaceId;
+      const settingsChanged = recentChanged || workspaceChanged;
+      const nextSettings: AppSettings = settingsChanged
+        ? {
+            ...prevSettings,
+            recentRepos: nextRecent,
+            activeWorkspaceId: nextActiveWorkspaceId,
+          }
+        : prevSettings;
 
       const prevState = get();
       const prevChanged =
@@ -514,7 +567,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         loading: false,
       });
 
-      if (recentChanged) {
+      if (settingsChanged) {
         await dcosmosBridge.saveSettings(nextSettings);
       }
     } catch (err) {
@@ -653,7 +706,22 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setActiveWorkspaceId: async (id) => {
+    const prevId = get().settings.activeWorkspaceId;
     await get().updateSettings({ activeWorkspaceId: id });
+    if (prevId !== id) {
+      set({ systemDrillStack: [{ kind: "system", label: "System" }] });
+    }
+    const nextSettings = get().settings;
+    const scoped = getActiveWorkspaceProjects(get().workspaces, nextSettings);
+    const activeRepo = get().activeRepo;
+    const inScoped =
+      activeRepo != null &&
+      scoped.some((w) => normalizePathKey(w.path) === normalizePathKey(activeRepo));
+    if (id && scoped.length > 0 && !inScoped) {
+      await get().openRepo(scoped[0].path, undefined, undefined, { preserveSurface: true });
+    } else if (!id && scoped.length > 0 && !activeRepo) {
+      await get().openRepo(scoped[0].path, undefined, undefined, { preserveSurface: true });
+    }
   },
 
   toggleProjectInWorkspace: async (workspaceId, repoPath) => {
@@ -793,7 +861,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     const g = get().graph;
     if (!g) return;
     const updatedNodes = g.nodes.map((n) => (n.id === nodeId ? { ...n, x, y, pinned: true } : n));
-    set({ graph: { ...g, nodes: updatedNodes } });
+    const updatedEdges = rerouteEdgesForNode(g.edges, updatedNodes, nodeId);
+    set({ graph: { ...g, nodes: updatedNodes, edges: updatedEdges } });
     if (repo) {
       await dcosmosBridge.pinNode(repo, nodeId, x, y, true);
     }
@@ -966,6 +1035,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     await get().refreshActiveRepo();
   },
   toggleBlastMode: () => set((s) => ({ blastMode: !s.blastMode })),
+  toggleFollowLiveChanges: () => set((s) => ({ followLiveChanges: !s.followLiveChanges })),
+  setPreviewMode: (previewMode) => set({ previewMode }),
 
   addSplitPane: async (requestedLens, scope = null) => {
     const { activeRepo, lens: primaryLens, extraPanes, baseRef } = get();
@@ -1048,10 +1119,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     const updatedNodes = target.graph.nodes.map((n) =>
       n.id === nodeId ? { ...n, x, y, pinned: true } : n
     );
+    const updatedEdges = rerouteEdgesForNode(target.graph.edges, updatedNodes, nodeId);
     set((s) => ({
       extraPanes: s.extraPanes.map((p) =>
         p.id === paneId && p.graph
-          ? { ...p, graph: { ...p.graph, nodes: updatedNodes } }
+          ? { ...p, graph: { ...p.graph, nodes: updatedNodes, edges: updatedEdges } }
           : p
       ),
     }));

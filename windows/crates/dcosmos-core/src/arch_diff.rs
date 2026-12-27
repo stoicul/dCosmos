@@ -132,6 +132,14 @@ pub fn merge_diff_into_graph(graph: &mut BlueprintGraph, diff: &BlueprintDiff) {
         }
     }
 
+    // Surface deleted nodes from baseline as ghost nodes so broken callers are visible during WIP preview.
+    let existing_ids: BTreeSet<String> = graph.nodes.iter().map(|n| n.id.clone()).collect();
+    for rem in diff.removed_nodes.iter().take(12) {
+        if !existing_ids.contains(&rem.id) {
+            graph.nodes.push(rem.clone());
+        }
+    }
+
     let node_states: BTreeMap<String, DiffState> = graph
         .nodes
         .iter()
@@ -149,4 +157,39 @@ pub fn merge_diff_into_graph(graph: &mut BlueprintGraph, diff: &BlueprintDiff) {
     graph.base_ref = diff.base_ref.clone();
 
     let _unused: Option<BlueprintEdge> = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{DiagramLens, ExtractedSymbol, NodeKind};
+
+    #[test]
+    fn merge_diff_surfaces_removed_ghost_nodes() {
+        let base = vec![
+            ExtractedFileFacts {
+                rel_path: "src/old.rs".into(),
+                language: "rust".into(),
+                package_or_crate: None,
+                imports: vec![],
+                symbols: vec![ExtractedSymbol {
+                    name: "legacy".into(),
+                    kind: "fn".into(),
+                    line: 1,
+                    is_public: true,
+                    detail: None,
+                }],
+                tables: vec![],
+                edges: vec![],
+                state_transitions: vec![],
+            },
+        ];
+        let curr: Vec<ExtractedFileFacts> = vec![];
+        let diff = compute_blueprint_diff("HEAD", &base, &curr);
+        let mut graph = BlueprintGraph::empty("/repo", DiagramLens::C4Component);
+        merge_diff_into_graph(&mut graph, &diff);
+        assert_eq!(graph.nodes.len(), 1);
+        assert_eq!(graph.nodes[0].diff_state, DiffState::Removed);
+        assert_eq!(graph.nodes[0].kind, NodeKind::Module);
+    }
 }

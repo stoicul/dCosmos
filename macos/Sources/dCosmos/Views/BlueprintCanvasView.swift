@@ -28,23 +28,15 @@ struct BlueprintCanvasView: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             GeometryReader { geo in
-                TimelineView(.animation(minimumInterval: 0.05)) { timeline in
-                    let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3.0) / 3.0
-                    Canvas { ctx, size in
-                        drawGrid(ctx: &ctx, size: size)
-
-                        var transform = CGAffineTransform.identity
-                        transform = transform.translatedBy(x: pan.width, y: pan.height)
-                        transform = transform.scaledBy(x: zoom, y: zoom)
-                        ctx.concatenate(transform)
-
-                        if graph.lens == .sequence {
-                            drawSequenceDiagram(ctx: &ctx)
-                        } else {
-                            let blastHighlight = computeBlastSet()
-                            drawBlueprintEdges(ctx: &ctx, blastSet: blastHighlight, phase: phase)
-                            drawBlueprintNodes(ctx: &ctx, blastSet: blastHighlight)
+                let hasMcpPulse = graph.nodes.contains { $0.activeAgentIds.contains { $0.hasPrefix("mcp:") } }
+                Group {
+                    if hasMcpPulse {
+                        TimelineView(.animation(minimumInterval: 0.06)) { timeline in
+                            let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3.0) / 3.0
+                            renderCanvas(phase: phase)
                         }
+                    } else {
+                        renderCanvas(phase: 0)
                     }
                 }
                 .contentShape(Rectangle())
@@ -73,13 +65,20 @@ struct BlueprintCanvasView: View {
                             dragBasePan = nil
                         }
                 )
-                .onTapGesture { loc in
+                .onTapGesture(count: 2) { loc in
+                    let worldPt = screenToWorld(loc)
+                    if hitTestNode(at: worldPt) == nil {
+                        onSelectNode(nil)
+                    }
+                }
+                .onTapGesture(count: 1) { loc in
                     let worldPt = screenToWorld(loc)
                     if let hit = hitTestNode(at: worldPt) {
                         onSelectNode(hit.id)
-                    } else {
-                        onSelectNode(nil)
                     }
+                }
+                .onExitCommand {
+                    onSelectNode(nil)
                 }
                 .gesture(
                     MagnificationGesture()
@@ -88,6 +87,10 @@ struct BlueprintCanvasView: View {
                         }
                 )
                 .contextMenu {
+                    if selectedNodeId != nil {
+                        Button("Clear Selection (Esc)") { onSelectNode(nil) }
+                        Divider()
+                    }
                     if let node = selectedNode ?? graph.nodes.first {
                         Button("Inspect '\(node.label)' in System View") { onInspectInSystem(node) }
                         Button("Split Pane Scoped Here") { onSplitPane(graph.lens, node.boundPaths.first) }
@@ -148,6 +151,25 @@ struct BlueprintCanvasView: View {
     private var selectedNode: BlueprintNode? {
         guard let selectedNodeId else { return nil }
         return graph.nodes.first { $0.id == selectedNodeId }
+    }
+
+    private func renderCanvas(phase: Double) -> some View {
+        Canvas { ctx, size in
+            drawGrid(ctx: &ctx, size: size)
+
+            var transform = CGAffineTransform.identity
+            transform = transform.translatedBy(x: pan.width, y: pan.height)
+            transform = transform.scaledBy(x: zoom, y: zoom)
+            ctx.concatenate(transform)
+
+            if graph.lens == .sequence {
+                drawSequenceDiagram(ctx: &ctx)
+            } else {
+                let blastHighlight = computeBlastSet()
+                drawBlueprintEdges(ctx: &ctx, blastSet: blastHighlight, phase: phase)
+                drawBlueprintNodes(ctx: &ctx, blastSet: blastHighlight)
+            }
+        }
     }
 
     private func screenToWorld(_ pt: CGPoint) -> CGPoint {
@@ -261,12 +283,22 @@ struct BlueprintCanvasView: View {
             ctx.fill(rounded, with: .color(Color(hex: theme.panelHex).opacity(inBlast ? 0.96 : 0.25)))
             ctx.stroke(rounded, with: .color(strokeColor.opacity(inBlast ? 1.0 : 0.25)), lineWidth: isSel || hasAgent ? 2.4 : 1.4)
 
+            let isRemoved = (n.diffState == .removed)
             if inBlast {
                 ctx.draw(
-                    Text(n.label).font(.system(size: 12.5, weight: .semibold)).foregroundColor(Color(hex: theme.textPrimaryHex)),
+                    Text(n.label).font(.system(size: 12.5, weight: .semibold)).foregroundColor(Color(hex: theme.textPrimaryHex).opacity(isRemoved ? 0.55 : 1.0)),
                     at: CGPoint(x: n.x + 12, y: n.y + 12),
                     anchor: .topLeading
                 )
+                if n.diffState != .unchanged {
+                    let badge = n.diffState == .added ? "+ NEW" : (n.diffState == .removed ? "- REMOVED" : "~ WIP")
+                    let badgeColor: Color = n.diffState == .added ? .green : (n.diffState == .removed ? .red : .orange)
+                    ctx.draw(
+                        Text(badge).font(.system(size: 8.5, weight: .bold, design: .monospaced)).foregroundColor(badgeColor),
+                        at: CGPoint(x: n.x + n.width - 10, y: n.y + 10),
+                        anchor: .topTrailing
+                    )
+                }
                 if let sub = n.subtitle {
                     ctx.draw(
                         Text(sub).font(.system(size: 10, design: .monospaced)).foregroundColor(Color(hex: theme.textMutedHex)),

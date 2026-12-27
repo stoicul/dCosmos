@@ -32,7 +32,10 @@ struct CommandPaletteView: View {
             ("settings", "Open Settings & Themes (⌘,)", { store.settingsOpen = true }),
             ("debug", "Toggle Debug & Agent Console", { store.debugConsoleOpen.toggle() }),
             ("refresh", "Refresh Active Workspace", { store.refreshActiveRepo() }),
-        ]
+            ("check-updates", "Check for Updates", { Task { await store.checkForUpdates(manual: true) } }),
+        ] + (store.updateStatus.availableRelease.map { rel in
+            [("install-update", "Install Update v\(rel.version) & Restart", { Task { await store.installAvailableUpdate() } })]
+        } ?? [])
     }
 
     var body: some View {
@@ -323,6 +326,56 @@ struct SettingsView: View {
                 }
                 .padding(6)
             }
+
+            GroupBox("Software Updates") {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("dCosmos v\(UpdateService.currentVersion)")
+                            .font(.caption.bold())
+                        Text(updateStatusSummary)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    if store.updateStatus.availableRelease != nil {
+                        Button("Install & Restart") {
+                            Task { await store.installAvailableUpdate() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(store.updateStatus.isBusy)
+                    }
+                    Button(store.updateStatus == .checking ? "Checking..." : "Check for Updates") {
+                        Task { await store.checkForUpdates(manual: true) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(store.updateStatus.isBusy)
+                }
+                .padding(6)
+            }
+        }
+    }
+
+    private var updateStatusSummary: String {
+        switch store.updateStatus {
+        case .idle:
+            return "Checks GitHub Releases automatically for new builds."
+        case .checking:
+            return "Checking GitHub Releases..."
+        case .upToDate:
+            return "You are running the latest release."
+        case .available(let rel):
+            return "Update v\(rel.version) available (\(rel.assetName))."
+        case .downloading(let rel, let progress):
+            if let progress {
+                return "Downloading v\(rel.version)... \(Int((progress * 100).rounded()))%"
+            }
+            return "Downloading v\(rel.version)..."
+        case .installing(let rel):
+            return "Installing v\(rel.version) and restarting..."
+        case .failed(let msg, _):
+            return "Update error: \(msg)"
         }
     }
 

@@ -230,6 +230,7 @@ export interface AppSettings {
   ambientEffect: AmbientEffect;
   ambientEffectIntensity: number;
   monoFontSize: number;
+  showTechBadges: boolean;
   projectAppearances: Record<string, ProjectAppearanceOverride>;
   workspaceGroups: WorkspaceGroup[];
   activeWorkspaceId: string | null;
@@ -384,7 +385,9 @@ export interface ProjectCommitStatus {
   anchoredCommit: string | null;
   commitsAhead: number;
   dirtyCount: number;
+  dirtyFiles?: string[];
   changedFiles: string[];
+  committedChangedFiles?: string[];
   topologyImpacted: boolean;
   staleNotes: string[];
   impactedDocs: string[];
@@ -393,9 +396,46 @@ export interface ProjectCommitStatus {
 export interface ImpactedArtifactReport {
   projects: ProjectCommitStatus[];
   totalCommitsAhead: number;
+  totalDirtyFiles?: number;
   totalImpactedArtifacts: number;
   digestPath: string | null;
   syncedFiles: string[];
+  message: string;
+}
+
+export interface WorkingTreeNodeDelta {
+  id: string;
+  kind: "service" | "handler" | "binding" | "table" | "module" | "logic" | string;
+  label: string;
+  state: "added" | "modified" | "removed" | string;
+  detail: string;
+  repoPath: string;
+  elementName: string;
+  filePath: string | null;
+  line: number | null;
+  handlerId: string | null;
+}
+
+export interface DraftDocPreview {
+  repoPath: string;
+  relPath: string;
+  blockId: string;
+  changed: boolean;
+  summary: string;
+  oldContent: string;
+  newContent: string;
+}
+
+export interface WorkingTreeImpactReport {
+  totalDirtyFiles: number;
+  dirtyFiles: string[];
+  nodeDeltas: WorkingTreeNodeDelta[];
+  logicDeltas: WorkingTreeNodeDelta[];
+  staleNotesIfCommitted: string[];
+  draftDocPreviews: DraftDocPreview[];
+  ruleViolationCount: number;
+  hasUncommittedChanges: boolean;
+  aiWipSummary: string | null;
   message: string;
 }
 
@@ -422,4 +462,71 @@ export interface UpdateProgressEvent {
   stage: string;
   version: string;
   message?: string;
+}
+
+export interface WorkspaceEndpointSummary {
+  id: string;
+  repoPath: string;
+  elementName: string;
+  handlerId: string;
+  name: string;
+  triggerKind: string;
+  filePath: string;
+  lineStart: number;
+  lineEnd: number;
+  summary: string;
+  bindings: string[];
+  zone: ExecutionZone;
+}
+
+export interface SavedJourneyStep {
+  depth: string;
+  node: string;
+  via: string | null;
+  handler: string | null;
+  note: string;
+}
+
+export interface SavedJourneyDoc {
+  id: string;
+  title: string;
+  relPath: string;
+  repoPath: string;
+  entryRepo: string | null;
+  entryHandler: string | null;
+  steps: SavedJourneyStep[];
+  body: string;
+}
+
+export type DiffScope = "wip" | "head" | "branch";
+
+export interface ModifiedLogicNodeHit {
+  nodeId: string;
+  nodeLabel: string;
+  role: string;
+  state: "added" | "modified" | string;
+  addedLines: number;
+  removedLines: number;
+  patchSnippet: string;
+  attribution: "direct" | "imported-helper" | string;
+}
+
+export interface ImpactedJourneySummary {
+  id: string;
+  title: string;
+  diffScope: DiffScope | string;
+  repoPath: string;
+  elementName: string;
+  handlerId: string;
+  handlerName: string;
+  triggerKind: string;
+  filePath: string;
+  zone: ExecutionZone;
+  changedFiles: string[];
+  totalAdded: number;
+  totalRemoved: number;
+  modifiedNodes: ModifiedLogicNodeHit[];
+  precomputedBranchChoices: Record<string, string>;
+  downstreamBindingsAfterEdit: string[];
+  scenarioVariant: string | null;
 }

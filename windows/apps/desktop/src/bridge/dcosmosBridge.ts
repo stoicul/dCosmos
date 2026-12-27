@@ -4,16 +4,21 @@ import type {
   AppSettings,
   AvailableRelease,
   DiagramLens,
+  DiffScope,
   ElementInternals,
   ExplainMode,
   ImpactedArtifactReport,
+  ImpactedJourneySummary,
   LocalAiCli,
   LogicFlowGraph,
   ManagedBlockPatch,
   OpenWorkspacePayload,
+  SavedJourneyDoc,
   ScreenMemoryNote,
   SystemSearchHit,
   UpdateProgressEvent,
+  WorkingTreeImpactReport,
+  WorkspaceEndpointSummary,
   WorkspaceEntry,
 } from "./types";
 
@@ -30,6 +35,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ambientEffect: "none",
   ambientEffectIntensity: 0.55,
   monoFontSize: 12,
+  showTechBadges: true,
   projectAppearances: {},
   workspaceGroups: [],
   activeWorkspaceId: null,
@@ -900,6 +906,7 @@ export const dcosmosBridge = {
       return {
         projects: [],
         totalCommitsAhead: 0,
+        totalDirtyFiles: 0,
         totalImpactedArtifacts: 0,
         digestPath: ".dcosmos/system-digest.md",
         syncedFiles: [".dcosmos/system-digest.md"],
@@ -911,6 +918,35 @@ export const dcosmosBridge = {
       archRepoPath: archRepoPath ?? null,
       cliId: cliId ?? null,
     });
+  },
+
+  async previewWorkingTreeImpact(
+    projectPaths: string[]
+  ): Promise<WorkingTreeImpactReport> {
+    if (!isTauriRuntime()) {
+      return {
+        totalDirtyFiles: 0,
+        dirtyFiles: [],
+        nodeDeltas: [],
+        logicDeltas: [],
+        staleNotesIfCommitted: [],
+        draftDocPreviews: [],
+        ruleViolationCount: 0,
+        hasUncommittedChanges: false,
+        aiWipSummary: null,
+        message: "Working tree is clean — canvas matches committed HEAD",
+      };
+    }
+    return invoke<WorkingTreeImpactReport>("preview_working_tree_impact", {
+      projectPaths,
+    });
+  },
+
+  async explainWipWithCli(repoPath: string, cliId: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      return "### WIP Preview Summary\n\nPreview mode — run inside the desktop app with a local AI CLI to generate an ephemeral `.git/dcosmos/wip-preview.md` summary.";
+    }
+    return invoke<string>("explain_wip_with_cli", { repoPath, cliId });
   },
 
   async readDocFile(repoPath: string, docRelPath: string): Promise<string> {
@@ -977,7 +1013,7 @@ export const dcosmosBridge = {
 
   async updaterAppVersion(): Promise<string> {
     if (!isTauriRuntime()) {
-      return "0.1.0";
+      return "0.4.0";
     }
     return invoke<string>("updater_app_version");
   },
@@ -1016,6 +1052,111 @@ export const dcosmosBridge = {
     return listen("dcosmos://workspace-delta", (ev) => {
       cb(ev.payload as { repoRoot: string; changedPaths: string[]; timestampMs: number });
     });
+  },
+
+  async listWorkspaceEndpoints(
+    repoPaths: string[],
+    query?: string
+  ): Promise<WorkspaceEndpointSummary[]> {
+    if (!isTauriRuntime()) {
+      const mock: WorkspaceEndpointSummary[] = [
+        {
+          id: "ep_mock_login",
+          repoPath: repoPaths[0] ?? "D:\\development\\dCosmos",
+          elementName: "backend",
+          handlerId: "src/auth.controller.ts::POST /v1/auth/login::12",
+          name: "POST /v1/auth/login",
+          triggerKind: "http",
+          filePath: "src/auth.controller.ts",
+          lineStart: 12,
+          lineEnd: 48,
+          summary: "36 lines · 3 awaits · 2 branches",
+          bindings: ["DB", "AUTH_KV"],
+          zone: "cloud",
+        },
+        {
+          id: "ep_mock_email",
+          repoPath: repoPaths[0] ?? "D:\\development\\dCosmos",
+          elementName: "email-worker",
+          handlerId: "src/index.ts::email::8",
+          name: "email",
+          triggerKind: "email",
+          filePath: "src/index.ts",
+          lineStart: 8,
+          lineEnd: 42,
+          summary: "34 lines · 2 awaits · 1 branches",
+          bindings: ["EMAIL_QUEUE", "ALLOWLIST_KV"],
+          zone: "edge",
+        },
+      ];
+      const q = query?.trim().toLowerCase();
+      return q
+        ? mock.filter((m) =>
+            `${m.elementName} ${m.name} ${m.triggerKind} ${m.bindings.join(" ")}`
+              .toLowerCase()
+              .includes(q)
+          )
+        : mock;
+    }
+    return invoke<WorkspaceEndpointSummary[]>("list_workspace_endpoints", {
+      repoPaths,
+      query: query ?? null,
+    });
+  },
+
+  async listImpactedJourneys(
+    repoPaths: string[],
+    diffScope: DiffScope = "wip"
+  ): Promise<ImpactedJourneySummary[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<ImpactedJourneySummary[]>("list_impacted_journeys", {
+      repoPaths,
+      diffScope,
+    });
+  },
+
+  async listSavedJourneys(repoPath: string): Promise<SavedJourneyDoc[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<SavedJourneyDoc[]>("list_saved_journeys", { repoPath });
+  },
+
+  async openJourneyWindow(opts: {
+    repoPath?: string | null;
+    workspacePaths?: string[];
+    entryNodeId?: string | null;
+    entryHandlerId?: string | null;
+    initialTab?: "impacted" | "routes" | "system" | "saved" | null;
+    diffScope?: DiffScope | null;
+  }): Promise<void> {
+    if (!isTauriRuntime()) {
+      const qs = new URLSearchParams({ detachedJourney: "1" });
+      if (opts.repoPath) qs.set("repo", opts.repoPath);
+      if (opts.entryNodeId) qs.set("entryNode", opts.entryNodeId);
+      if (opts.entryHandlerId) qs.set("entryHandler", opts.entryHandlerId);
+      if (opts.initialTab) qs.set("tab", opts.initialTab);
+      if (opts.diffScope) qs.set("scope", opts.diffScope);
+      window.open(`${window.location.pathname}?${qs.toString()}`, "_blank");
+      return;
+    }
+    await invoke("open_journey_window", {
+      repoPath: opts.repoPath ?? null,
+      workspacePaths: opts.workspacePaths ?? [],
+      entryNodeId: opts.entryNodeId ?? null,
+      entryHandlerId: opts.entryHandlerId ?? null,
+      initialTab: opts.initialTab ?? null,
+      diffScope: opts.diffScope ?? null,
+    });
+  },
+
+  async saveJourneyDoc(
+    repoPath: string,
+    id: string,
+    content: string
+  ): Promise<string> {
+    if (!isTauriRuntime()) {
+      return `.dcosmos/journeys/${id}.md`;
+    }
+    return invoke<string>("save_journey_doc", { repoPath, id, content });
   },
 
   async onDebugLog(

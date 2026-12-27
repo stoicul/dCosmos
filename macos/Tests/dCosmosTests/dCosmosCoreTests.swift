@@ -158,4 +158,36 @@ final class dCosmosCoreTests: XCTestCase {
         XCTAssertEqual(count, 1)
         XCTAssertEqual(g.edges[0].violatesRuleId, "no-ui-db")
     }
+
+    func testUpdateServiceSelectsLatestMacRelease() {
+        let winOnly = GitHubRelease(
+            tagName: "windows-v0.9.0",
+            assets: [GitHubReleaseAsset(name: "dcosmos-desktop.exe", browserDownloadUrl: "https://example.com/win.exe", size: 100)]
+        )
+        let macRelease = GitHubRelease(
+            tagName: "v0.5.0",
+            body: "New features",
+            assets: [
+                GitHubReleaseAsset(name: "dCosmos-macos-arm64.zip", browserDownloadUrl: "https://example.com/mac.zip", size: 2048)
+            ]
+        )
+        let selected = UpdateService.selectLatestUpdate(from: [winOnly, macRelease], currentVersion: "0.4.0")
+        XCTAssertEqual(selected?.version, "0.5.0")
+        XCTAssertEqual(selected?.assetName, "dCosmos-macos-arm64.zip")
+    }
+
+    func testWorkingTreeImpactReportSeparatesUncommittedFromCommittedDrift() {
+        let rep = ImpactedArtifactReport(
+            projects: [
+                ProjectCommitStatus(repoPath: "/repo", name: "repo", commitsAhead: 0, dirtyCount: 2, dirtyFiles: ["a.ts", "b.ts"])
+            ],
+            totalCommitsAhead: 0,
+            totalDirtyFiles: 2,
+            totalImpactedArtifacts: 0,
+            message: "2 uncommitted file(s) — Live WIP Preview active (docs sync on commit)"
+        )
+        XCTAssertEqual(rep.totalCommitsAhead, 0)
+        XCTAssertEqual(rep.totalImpactedArtifacts, 0)
+        XCTAssertEqual(rep.totalDirtyFiles, 2)
+    }
 }

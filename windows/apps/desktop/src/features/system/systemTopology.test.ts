@@ -22,6 +22,8 @@ flowchart LR
     expect(inferExecutionZone("GitHub Actions", "workflow")).toBe("ci");
     expect(inferExecutionZone("Stripe Billing API", "saas")).toBe("external");
     expect(inferExecutionZone("familyOS Backend", "postgres")).toBe("cloud");
+    expect(inferExecutionZone("macOS dCosmos executable (check, sync, MCP)", "stdio")).toBe("local");
+    expect(inferExecutionZone("decision-engine", "in-process")).toBe("local");
   });
 
   it("slices multi-hop upstream and downstream chains", () => {
