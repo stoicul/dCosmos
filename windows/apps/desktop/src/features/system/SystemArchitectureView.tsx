@@ -902,7 +902,7 @@ export const SystemArchitectureView: React.FC = () => {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [focusNodeId, setFocusNodeId] = useState<string | null>(null);
   const [sliceHops, setSliceHops] = useState<1 | 2 | "full">(2);
-  const [groupMode, setGroupMode] = useState<"zones" | "roles">("roles");
+  const [groupMode, setGroupMode] = useState<"projects" | "zones" | "roles">("projects");
   const [quickFilter, setQuickFilter] = useState<string>("");
   const [commitDrift, setCommitDrift] = useState<ImpactedArtifactReport | null>(null);
   const [wipReport, setWipReport] = useState<WorkingTreeImpactReport | null>(null);
@@ -2146,7 +2146,20 @@ export const SystemArchitectureView: React.FC = () => {
         }
       }
 
+      const useProjectFrames = groupMode === "projects" && currentCrumb.kind === "system";
       const useZonePlanes = groupMode === "zones" && currentCrumb.kind === "system";
+      const projectFrameKey = (n: SysNode): { key: string; title: string; isProject: boolean } => {
+        if (n.repoPath && n.repoPath.trim()) {
+          const base = n.repoPath.replace(/\\/g, "/").split("/").filter(Boolean).pop() || n.repoPath;
+          return { key: `proj:${n.repoPath.replace(/\\/g, "/").toLowerCase()}`, title: base, isProject: true };
+        }
+        const z = n.zone ?? inferExecutionZone(n.label, n.subtitle, n.role);
+        return {
+          key: `zone:${n.subgraphId ?? z}`,
+          title: n.subgraphLabel ?? n.zoneLabel ?? ZONE_STYLE[z].label,
+          isProject: false,
+        };
+      };
       const planeBucket = (n: SysNode): 0 | 1 | 2 => {
         if (!useZonePlanes) return n.layer;
         const z = n.zone ?? inferExecutionZone(n.label, n.subtitle, n.role);
@@ -2182,6 +2195,106 @@ export const SystemArchitectureView: React.FC = () => {
             const base = dagPos.get(n.id) ?? { x: cssW / 2, y: cssH / 2 };
             const off = nodeOffsets[n.id];
             pos.set(n.id, { x: base.x + (off?.x ?? 0), y: base.y + (off?.y ?? 0) });
+          }
+        } else if (useProjectFrames) {
+          // Project-framed spacious grid with generous alleys for cross-project edges
+          const groups = new Map<
+            string,
+            { title: string; isProject: boolean; nodes: SysNode[]; zone: ExecutionZone }
+          >();
+          for (const n of visibleTopology.nodes) {
+            const info = projectFrameKey(n);
+            const z = n.zone ?? inferExecutionZone(n.label, n.subtitle, n.role);
+            const g = groups.get(info.key) ?? {
+              title: info.title,
+              isProject: info.isProject,
+              nodes: [],
+              zone: z,
+            };
+            g.nodes.push(n);
+            groups.set(info.key, g);
+          }
+
+          const rankGroup = (g: { title: string; isProject: boolean; zone: ExecutionZone }) => {
+            const low = g.title.toLowerCase();
+            if (low.includes("admin") || low.includes("ops") || g.zone === "local") return 0;
+            if (low.includes("portal") || low.includes("client") || low.includes("edge") || g.zone === "edge") return 1;
+            if (g.isProject && (low.includes("core") || low.includes("api") || low.includes("backend"))) return 2;
+            if (g.isProject) return 3;
+            if (g.zone === "cloud") return 4;
+            if (g.zone === "external") return 5;
+            return 6;
+          };
+
+          const ordered = Array.from(groups.values()).sort(
+            (a, b) => rankGroup(a) - rankGroup(b) || a.title.localeCompare(b.title)
+          );
+          const colCount = Math.max(1, Math.min(3, ordered.length <= 2 ? ordered.length : Math.ceil(Math.sqrt(ordered.length))));
+          const gapX = 56;
+          const gapY = 52;
+          const innerPadX = 22;
+          const innerPadTop = 34;
+          const innerPadBottom = 20;
+          const cardW = 168;
+          const cardH = 54;
+          const cardGapX = 24;
+          const cardGapY = 20;
+
+          const sized = ordered.map((g) => {
+            const innerCols = g.nodes.length <= 2 ? g.nodes.length : Math.min(2, Math.ceil(Math.sqrt(g.nodes.length)));
+            const innerRows = Math.max(1, Math.ceil(g.nodes.length / Math.max(1, innerCols)));
+            const fw = innerPadX * 2 + innerCols * cardW + Math.max(0, innerCols - 1) * cardGapX;
+            const fh = innerPadTop + innerPadBottom + innerRows * cardH + Math.max(0, innerRows - 1) * cardGapY;
+            return { ...g, innerCols: Math.max(1, innerCols), innerRows, fw, fh };
+          });
+
+          const rowWidths: number[] = [];
+          const rowHeights: number[] = [];
+          sized.forEach((g, idx) => {
+            const r = Math.floor(idx / colCount);
+            rowWidths[r] = (rowWidths[r] ?? 0) + g.fw + (idx % colCount > 0 ? gapX : 0);
+            rowHeights[r] = Math.max(rowHeights[r] ?? 0, g.fh);
+          });
+          const totalH = rowHeights.reduce((acc, h, i) => acc + h + (i > 0 ? gapY : 0), 0);
+          let curY = Math.max(46, (cssH - totalH) * 0.5);
+
+          for (let r = 0; r < rowHeights.length; r++) {
+            const rowItems = sized.slice(r * colCount, (r + 1) * colCount);
+            let curX = Math.max(36, (cssW - (rowWidths[r] ?? 0)) * 0.5);
+            for (const g of rowItems) {
+              const tint = g.isProject ? accent : ZONE_STYLE[g.zone].color;
+              ctx.save();
+              ctx.fillStyle = hexAlpha(tint, isLight ? 0.05 : 0.065);
+              ctx.strokeStyle = hexAlpha(tint, isLight ? 0.28 : 0.28);
+              ctx.lineWidth = 1.2;
+              if (!g.isProject) ctx.setLineDash([5, 4]);
+              ctx.beginPath();
+              ctx.roundRect(curX, curY, g.fw, g.fh, 12);
+              ctx.fill();
+              ctx.stroke();
+              ctx.setLineDash([]);
+              ctx.fillStyle = isLight ? "#334155" : hexAlpha(tint, 0.92);
+              ctx.font = "700 9.5px 'JetBrains Mono', Inter, sans-serif";
+              ctx.textAlign = "left";
+              ctx.fillText(
+                `${g.isProject ? "REPO · " : ""}${g.title.toUpperCase()}`,
+                curX + 14,
+                curY + 20
+              );
+              ctx.restore();
+
+              g.nodes.forEach((n, ni) => {
+                const ic = ni % g.innerCols;
+                const ir = Math.floor(ni / g.innerCols);
+                const nx = curX + innerPadX + ic * (cardW + cardGapX) + cardW * 0.5;
+                const ny = curY + innerPadTop + ir * (cardH + cardGapY) + cardH * 0.5;
+                const off = nodeOffsets[n.id];
+                pos.set(n.id, { x: nx + (off?.x ?? 0), y: ny + (off?.y ?? 0) });
+              });
+
+              curX += g.fw + gapX;
+            }
+            curY += rowHeights[r] + gapY;
           }
         } else {
           const yBands = [cssH * 0.18, cssH * 0.5, cssH * 0.82];
@@ -2233,8 +2346,17 @@ export const SystemArchitectureView: React.FC = () => {
             visibleTopology.nodes.find((n) => n.id === e.from)?.role === "queue" ||
             visibleTopology.nodes.find((n) => n.id === e.to)?.role === "queue";
           const baseColor = edgeColorForKind(isAsync ? "async" : e.kind, isTraced || isHoverEdge);
+          const isSelectedEdge = Boolean(
+            selectedNodeId && (e.from === selectedNodeId || e.to === selectedNodeId)
+          );
+          const edgeFocused = isTraced || isHoverEdge || isSelectedEdge;
           ctx.save();
-          if (isDimmed) ctx.globalAlpha = 0.18;
+          if (isDimmed) {
+            ctx.globalAlpha = 0.14;
+          } else if (!edgeFocused && visibleTopology.edges.length > 8 && !visibleTopology.isFlowchart2D) {
+            // Calm edges at rest with progressive disclosure on hover/selection/trace
+            ctx.globalAlpha = 0.42;
+          }
 
           let p0: { x: number; y: number };
           let p1: { x: number; y: number };
@@ -2278,13 +2400,15 @@ export const SystemArchitectureView: React.FC = () => {
           ctx.stroke();
           ctx.setLineDash([]);
 
-          // Docked port sockets & arrowhead
+          // Docked port sockets & arrowhead (arrowheads emphasize focused/traced edges on dense maps)
           drawPortPin(ctx, p0.x, p0.y, 3.1, baseColor, true, isTraced || isHoverEdge, isLight);
           drawPortPin(ctx, p3.x, p3.y, 3.1, baseColor, true, isTraced || isHoverEdge, isLight);
-          const endAngle = visibleTopology.isFlowchart2D
-            ? Math.atan2(p3.y - p2.y, Math.max(8, p3.x - p2.x))
-            : Math.atan2(p3.y - p2.y, p3.x - p2.x);
-          drawArrowHead(ctx, p3.x, p3.y, endAngle, baseColor, isTraced ? 8.5 : 7);
+          if (edgeFocused || visibleTopology.edges.length <= 10 || visibleTopology.isFlowchart2D) {
+            const endAngle = visibleTopology.isFlowchart2D
+              ? Math.atan2(p3.y - p2.y, Math.max(8, p3.x - p2.x))
+              : Math.atan2(p3.y - p2.y, p3.x - p2.x);
+            drawArrowHead(ctx, p3.x, p3.y, endAngle, baseColor, isTraced ? 8.5 : 7);
+          }
 
           // Curve-locked comet pulse evaluated along the true cubic Bezier B(t)!
           if (!reducedMotion && (isTraced || liveFlow || isHoverEdge)) {
@@ -2304,7 +2428,7 @@ export const SystemArchitectureView: React.FC = () => {
 
           // Show protocol/zone edge labels only when highlighted (prevents clutter on large maps)
           const showLabel =
-            isTraced || isHoverEdge || visibleTopology.edges.length <= 10;
+            edgeFocused || visibleTopology.edges.length <= 6;
           if (showLabel) {
             const mx = (p0.x + 3 * p1.x + 3 * p2.x + p3.x) / 8;
             const my = (p0.y + 3 * p1.y + 3 * p2.y + p3.y) / 8;
@@ -3155,6 +3279,12 @@ export const SystemArchitectureView: React.FC = () => {
                   <div className="sys-popover-row">
                     <span>Group By</span>
                     <div className="orbit-switcher">
+                      <button
+                        className={`orbit-btn ${groupMode === "projects" ? "active" : ""}`}
+                        onClick={() => setGroupMode("projects")}
+                      >
+                        Projects
+                      </button>
                       <button
                         className={`orbit-btn ${groupMode === "zones" ? "active" : ""}`}
                         onClick={() => setGroupMode("zones")}
