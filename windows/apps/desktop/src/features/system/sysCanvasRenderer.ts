@@ -25,6 +25,9 @@ export interface SysNode {
   role: SysRole;
   zone?: ExecutionZone;
   zoneLabel?: string;
+  subgraphId?: string;
+  subgraphLabel?: string;
+  boundPath?: string;
   icon?: ServiceIconKind;
   color: string;
   repoPath?: string;
@@ -65,10 +68,24 @@ export const ROLE_META: Record<SysRole, { label: string; color: string; bg: stri
   output: { label: "OUTPUT", color: "#38bdf8", bg: "#0c2233" },
 };
 
-export function displayRoleLabel(node: Pick<SysNode, "role" | "zone">): string {
-  if (node.role === "queue" && node.zone === "local") {
-    return "LOCAL BUS";
+export function displayRoleLabel(node: Pick<SysNode, "role" | "zone" | "icon">): string {
+  if (node.role === "queue") {
+    return node.zone === "local" ? "LOCAL BUS" : "QUEUE";
   }
+  if (node.role === "database") {
+    if (node.icon === "kv") return "CACHE";
+    if (node.icon === "storage") return "STORAGE";
+    return "DATA";
+  }
+  if (node.role === "service") {
+    if (node.icon === "worker") return "COMPUTE";
+    if (node.icon === "api") return "API";
+    if (node.icon === "auth") return "AUTH";
+    if (node.icon === "mail") return "MAIL";
+    if (node.icon === "ai") return "AI";
+    if (node.icon === "cron") return "CRON";
+  }
+  if (node.role === "cli") return "CI / IAC";
   return ROLE_META[node.role].label;
 }
 
@@ -77,6 +94,7 @@ export function edgeColorForKind(kind: string | undefined, active: boolean): str
   if (kind === "branch_true") return active ? "#34d399" : "rgba(52, 211, 153, 0.55)";
   if (kind === "branch_false") return active ? "#fbbf24" : "rgba(251, 191, 36, 0.5)";
   if (kind === "io") return active ? "#38bdf8" : "rgba(56, 189, 248, 0.55)";
+  if (kind === "async") return active ? "#fb923c" : "rgba(251, 146, 60, 0.65)";
   return active ? "#a5b4fc" : "rgba(129, 140, 248, 0.46)";
 }
 
@@ -253,12 +271,12 @@ export function drawRoleNode(
   ctx.textAlign = "center";
   ctx.fillStyle = isLight ? "#0f172a" : "#f8fafc";
   ctx.font = `600 ${Math.max(8, 10.5 * scale).toFixed(1)}px Inter, 'Segoe UI', sans-serif`;
-  ctx.fillText(node.label.slice(0, 21), cx, cy + 3 * scale);
+  ctx.fillText(node.label.slice(0, 26), cx, cy + 3 * scale);
 
   if (scale >= 0.44) {
     ctx.fillStyle = isLight ? "#475569" : "#94a3b8";
     ctx.font = `${Math.max(7, 8.5 * scale).toFixed(1)}px 'JetBrains Mono', monospace`;
-    ctx.fillText(node.subtitle.slice(0, 23), cx, cy + 15 * scale);
+    ctx.fillText(node.subtitle.slice(0, 32), cx, cy + 15 * scale);
   }
 
   // Highlight modified/added nodes with a subtle diff ring and `+added/-removed` pill.

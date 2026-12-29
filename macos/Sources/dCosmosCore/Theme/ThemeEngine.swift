@@ -1,21 +1,41 @@
 import Foundation
 import SwiftUI
 
+public struct ThemeRGBA: Equatable, Sendable {
+    public let r: Double
+    public let g: Double
+    public let b: Double
+    public let a: Double
+
+    public init(_ r: Int, _ g: Int, _ b: Int, _ a: Double) {
+        self.r = Double(r) / 255.0
+        self.g = Double(g) / 255.0
+        self.b = Double(b) / 255.0
+        self.a = a
+    }
+
+    public var color: Color {
+        Color(red: r, green: g, blue: b).opacity(a)
+    }
+}
+
 public struct AccentSwatch: Identifiable, Equatable {
     public let id: String
     public let label: String
     public let hex: String
     public let deepHex: String
 
+    /// Synced with Windows `ACCENT_SWATCHES` in `windows/apps/desktop/src/features/settings/themes.ts`.
     public static let presets: [AccentSwatch] = [
         AccentSwatch(id: "indigo", label: "Observatory Indigo", hex: "#818CF8", deepHex: "#4F46E5"),
         AccentSwatch(id: "coral", label: "Cosmos Coral", hex: "#FB923C", deepHex: "#EA580C"),
-        AccentSwatch(id: "emerald", label: "Emerald Pulse", hex: "#34D399", deepHex: "#059669"),
-        AccentSwatch(id: "sky", label: "Blueprint Sky", hex: "#38BDF8", deepHex: "#0284C7"),
-        AccentSwatch(id: "amber", label: "Observatory Gold", hex: "#FACC15", deepHex: "#CA8A04"),
-        AccentSwatch(id: "violet", label: "Violet Nebula", hex: "#C084FC", deepHex: "#9333EA"),
-        AccentSwatch(id: "rose", label: "Rose Quartz", hex: "#FB7185", deepHex: "#E11D48"),
-        AccentSwatch(id: "teal", label: "Glacier Teal", hex: "#2DD4BF", deepHex: "#0D9488"),
+        AccentSwatch(id: "sky", label: "Sky", hex: "#38BDF8", deepHex: "#0284C7"),
+        AccentSwatch(id: "emerald", label: "Emerald", hex: "#34D399", deepHex: "#059669"),
+        AccentSwatch(id: "violet", label: "Violet", hex: "#A855F7", deepHex: "#7E22CE"),
+        AccentSwatch(id: "ice", label: "Winter Ice", hex: "#7DD3FC", deepHex: "#0EA5E9"),
+        AccentSwatch(id: "amber", label: "Amber", hex: "#FBBF24", deepHex: "#D97706"),
+        AccentSwatch(id: "rose", label: "Rose", hex: "#F43F5E", deepHex: "#E11D48"),
+        AccentSwatch(id: "pink", label: "Pink", hex: "#EC4899", deepHex: "#DB2777"),
     ]
 }
 
@@ -32,8 +52,14 @@ public struct CosmosTheme: Identifiable, Equatable {
     public let accentHex: String
     public let accentDeepHex: String
     public let goldHex: String
+    public let borderSubtle: ThemeRGBA
+    public let borderStrong: ThemeRGBA
     public let isLight: Bool
 
+    public var borderSubtleColor: Color { borderSubtle.color }
+    public var borderStrongColor: Color { borderStrong.color }
+
+    /// Synced with Windows `THEME_PRESETS` in `windows/apps/desktop/src/features/settings/themes.ts`.
     public static let presets: [CosmosTheme] = [
         CosmosTheme(
             id: "dcosmos-observatory",
@@ -48,6 +74,8 @@ public struct CosmosTheme: Identifiable, Equatable {
             accentHex: "#818CF8",
             accentDeepHex: "#4F46E5",
             goldHex: "#FACC15",
+            borderSubtle: ThemeRGBA(129, 140, 248, 0.18),
+            borderStrong: ThemeRGBA(129, 140, 248, 0.42),
             isLight: false
         ),
         CosmosTheme(
@@ -63,6 +91,8 @@ public struct CosmosTheme: Identifiable, Equatable {
             accentHex: "#38BDF8",
             accentDeepHex: "#0284C7",
             goldHex: "#FACC15",
+            borderSubtle: ThemeRGBA(56, 189, 248, 0.18),
+            borderStrong: ThemeRGBA(56, 189, 248, 0.40),
             isLight: false
         ),
         CosmosTheme(
@@ -78,6 +108,8 @@ public struct CosmosTheme: Identifiable, Equatable {
             accentHex: "#4F46E5",
             accentDeepHex: "#3730A3",
             goldHex: "#CA8A04",
+            borderSubtle: ThemeRGBA(15, 23, 42, 0.12),
+            borderStrong: ThemeRGBA(79, 70, 229, 0.35),
             isLight: true
         ),
         CosmosTheme(
@@ -93,6 +125,8 @@ public struct CosmosTheme: Identifiable, Equatable {
             accentHex: "#FB923C",
             accentDeepHex: "#EA580C",
             goldHex: "#FBBF24",
+            borderSubtle: ThemeRGBA(251, 146, 60, 0.18),
+            borderStrong: ThemeRGBA(251, 146, 60, 0.42),
             isLight: false
         ),
         CosmosTheme(
@@ -108,6 +142,8 @@ public struct CosmosTheme: Identifiable, Equatable {
             accentHex: "#34D399",
             accentDeepHex: "#059669",
             goldHex: "#2DD4BF",
+            borderSubtle: ThemeRGBA(52, 211, 153, 0.18),
+            borderStrong: ThemeRGBA(52, 211, 153, 0.40),
             isLight: false
         ),
         CosmosTheme(
@@ -123,6 +159,8 @@ public struct CosmosTheme: Identifiable, Equatable {
             accentHex: "#7DD3FC",
             accentDeepHex: "#0284C7",
             goldHex: "#FDE68A",
+            borderSubtle: ThemeRGBA(125, 211, 252, 0.20),
+            borderStrong: ThemeRGBA(125, 211, 252, 0.45),
             isLight: false
         ),
         CosmosTheme(
@@ -138,6 +176,8 @@ public struct CosmosTheme: Identifiable, Equatable {
             accentHex: "#7AA2F7",
             accentDeepHex: "#3D59A1",
             goldHex: "#BB9AF7",
+            borderSubtle: ThemeRGBA(122, 162, 247, 0.18),
+            borderStrong: ThemeRGBA(122, 162, 247, 0.40),
             isLight: false
         ),
         CosmosTheme(
@@ -153,6 +193,8 @@ public struct CosmosTheme: Identifiable, Equatable {
             accentHex: "#CBA6F7",
             accentDeepHex: "#8839EF",
             goldHex: "#F9E2AF",
+            borderSubtle: ThemeRGBA(203, 166, 247, 0.18),
+            borderStrong: ThemeRGBA(203, 166, 247, 0.38),
             isLight: false
         ),
         CosmosTheme(
@@ -168,6 +210,8 @@ public struct CosmosTheme: Identifiable, Equatable {
             accentHex: "#88C0D0",
             accentDeepHex: "#5E81AC",
             goldHex: "#EBCB8B",
+            borderSubtle: ThemeRGBA(136, 192, 208, 0.20),
+            borderStrong: ThemeRGBA(136, 192, 208, 0.40),
             isLight: false
         ),
         CosmosTheme(
@@ -183,6 +227,8 @@ public struct CosmosTheme: Identifiable, Equatable {
             accentHex: "#BD93F9",
             accentDeepHex: "#9580FF",
             goldHex: "#F1FA8C",
+            borderSubtle: ThemeRGBA(189, 147, 249, 0.20),
+            borderStrong: ThemeRGBA(189, 147, 249, 0.42),
             isLight: false
         ),
         CosmosTheme(
@@ -198,6 +244,8 @@ public struct CosmosTheme: Identifiable, Equatable {
             accentHex: "#FABD2F",
             accentDeepHex: "#D79921",
             goldHex: "#83A598",
+            borderSubtle: ThemeRGBA(250, 189, 47, 0.18),
+            borderStrong: ThemeRGBA(250, 189, 47, 0.38),
             isLight: false
         ),
         CosmosTheme(
@@ -213,6 +261,8 @@ public struct CosmosTheme: Identifiable, Equatable {
             accentHex: "#61AFEF",
             accentDeepHex: "#3B82F6",
             goldHex: "#E5C07B",
+            borderSubtle: ThemeRGBA(97, 175, 239, 0.18),
+            borderStrong: ThemeRGBA(97, 175, 239, 0.40),
             isLight: false
         ),
         CosmosTheme(
@@ -228,6 +278,8 @@ public struct CosmosTheme: Identifiable, Equatable {
             accentHex: "#EBBCBA",
             accentDeepHex: "#EB6F92",
             goldHex: "#F6C177",
+            borderSubtle: ThemeRGBA(235, 188, 186, 0.20),
+            borderStrong: ThemeRGBA(235, 188, 186, 0.42),
             isLight: false
         ),
         CosmosTheme(
@@ -243,6 +295,8 @@ public struct CosmosTheme: Identifiable, Equatable {
             accentHex: "#0A84FF",
             accentDeepHex: "#0066CC",
             goldHex: "#FFD60A",
+            borderSubtle: ThemeRGBA(255, 255, 255, 0.12),
+            borderStrong: ThemeRGBA(10, 132, 255, 0.44),
             isLight: false
         ),
         CosmosTheme(
@@ -258,6 +312,8 @@ public struct CosmosTheme: Identifiable, Equatable {
             accentHex: "#268BD2",
             accentDeepHex: "#1D6FA5",
             goldHex: "#B58900",
+            borderSubtle: ThemeRGBA(7, 54, 66, 0.14),
+            borderStrong: ThemeRGBA(38, 139, 210, 0.40),
             isLight: true
         ),
     ]
@@ -270,25 +326,37 @@ public struct CosmosTheme: Identifiable, Equatable {
 public struct ResolvedAppearance: Equatable {
     public let theme: CosmosTheme
     public let accentHex: String
+    public let accentDeepHex: String
     public let surfaceOpacity: Double
+    public let chromeAlpha: Double
     public let ambientEffect: AmbientEffect
     public let ambientEffectIntensity: Double
     public let hasProjectOverride: Bool
+
+    public var borderSubtleColor: Color { theme.borderSubtleColor }
+    public var borderStrongColor: Color { Color(hex: accentHex).opacity(0.48) }
 
     public static func resolve(settings: AppSettings, projectPath: String?) -> ResolvedAppearance {
         let key = projectPath.map { normalizeProjectPathKey($0) }
         let ov = key.flatMap { settings.projectAppearances[$0] }
         let theme = CosmosTheme.resolve(ov?.themeId ?? settings.themeId)
         let accent = ov?.accentColor ?? settings.accentColor ?? theme.accentHex
-        let opacity = ov?.surfaceOpacity ?? settings.surfaceOpacity
+        let matchingSwatch = AccentSwatch.presets.first {
+            $0.hex.caseInsensitiveCompare(accent) == .orderedSame
+        }
+        let accentDeep = matchingSwatch?.deepHex ?? theme.accentDeepHex
+        let opacity = min(1.0, max(0.2, ov?.surfaceOpacity ?? settings.surfaceOpacity))
+        let chromeAlpha = settings.translucentChrome ? min(0.96, max(0.2, opacity)) : 0.98
         let ambient = ov?.ambientEffect ?? settings.ambientEffect
-        let intensity = ov?.ambientEffectIntensity ?? settings.ambientEffectIntensity
+        let intensity = min(1.0, max(0.15, ov?.ambientEffectIntensity ?? settings.ambientEffectIntensity))
         return ResolvedAppearance(
             theme: theme,
             accentHex: accent,
-            surfaceOpacity: min(1.0, max(0.55, opacity)),
+            accentDeepHex: accentDeep,
+            surfaceOpacity: opacity,
+            chromeAlpha: chromeAlpha,
             ambientEffect: ambient,
-            ambientEffectIntensity: min(1.0, max(0.15, intensity)),
+            ambientEffectIntensity: intensity,
             hasProjectOverride: ov != nil
         )
     }

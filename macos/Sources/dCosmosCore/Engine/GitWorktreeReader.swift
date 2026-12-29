@@ -25,6 +25,11 @@ public struct AgentIntentRecord: Codable, Equatable {
 public struct WorktreeEntry: Equatable {
     public var path: String
     public var branch: String?
+
+    public init(path: String, branch: String? = nil) {
+        self.path = path
+        self.branch = branch
+    }
 }
 
 /// Safe arg-array `/usr/bin/git` runner + zero-spawn `.git/HEAD` OID reader.
@@ -79,6 +84,14 @@ public enum GitWorktreeReader {
         return isHexOid(trimmed) ? String(trimmed.prefix(7)) : nil
     }
 
+    private static func isDcosmosMetadataPath(_ normPath: String) -> Bool {
+        let low = normPath.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        return low == ".dcosmos"
+            || low.hasPrefix(".dcosmos/")
+            || low.contains("/.dcosmos/")
+            || low.hasSuffix("/.dcosmos")
+    }
+
     public static func dirtyFiles(at repoURL: URL) -> [String] {
         guard let out = runGit(at: repoURL, args: ["status", "--porcelain=v1", "-unormal"]) else {
             return []
@@ -87,7 +100,25 @@ public enum GitWorktreeReader {
             guard line.count > 3 else { return nil }
             let raw = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
             let path = raw.components(separatedBy: " -> ").last?.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) ?? raw
-            return normalizeRelPath(path)
+            let norm = normalizeRelPath(path)
+            if isDcosmosMetadataPath(norm) { return nil }
+            return norm
+        }
+    }
+
+    /// Returns dirty files prefixed with `"M <path>"` or `"?? <path>"`, excluding `.dcosmos/` metadata.
+    public static func dirtyFilesWithStatus(at repoURL: URL) -> [String] {
+        guard let out = runGit(at: repoURL, args: ["status", "--porcelain=v1", "-unormal"]) else {
+            return []
+        }
+        return out.split(separator: "\n").compactMap { line in
+            guard line.count > 3 else { return nil }
+            let status = String(line.prefix(2))
+            let raw = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            let path = raw.components(separatedBy: " -> ").last?.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) ?? raw
+            let norm = normalizeRelPath(path)
+            if norm.isEmpty || isDcosmosMetadataPath(norm) { return nil }
+            return status == "??" ? "?? \(norm)" : "M \(norm)"
         }
     }
 
@@ -121,7 +152,22 @@ public enum GitWorktreeReader {
                     let clean = oid.trimmingCharacters(in: .whitespacesAndNewlines)
                     if isHexOid(clean) { return clean }
                 }
-                let packedRefs = gitDir.appendingPathComponent("packed-refs")
+                // Check commondir for linked worktrees pointing to shared refs / packed-refs
+                let commonDir: URL = {
+                    let commonFile = gitDir.appendingPathComponent("commondir")
+                    guard let rawCommon = try? String(contentsOf: commonFile, encoding: .utf8) else {
+                        return gitDir
+                    }
+                    let c = rawCommon.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !c.isEmpty else { return gitDir }
+                    return c.hasPrefix("/") ? URL(fileURLWithPath: c) : gitDir.appendingPathComponent(c)
+                }()
+                if commonDir.path != gitDir.path,
+                   let oid = try? String(contentsOf: commonDir.appendingPathComponent(refRel), encoding: .utf8) {
+                    let clean = oid.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if isHexOid(clean) { return clean }
+                }
+                let packedRefs = commonDir.appendingPathComponent("packed-refs")
                 if let packed = try? String(contentsOf: packedRefs, encoding: .utf8) {
                     for line in packed.split(separator: "\n") {
                         let s = line.trimmingCharacters(in: .whitespaces)
@@ -240,6 +286,144 @@ public enum GitWorktreeReader {
         } else {
             try? line.write(to: logURL, atomically: true, encoding: .utf8)
         }
+    }
+
+    private static func parseHunkRange(_ token: String) -> (Int, Int) {
+        let trimmed = token.trimmingCharacters(in: CharacterSet(charactersIn: "-+"))
+        let parts = trimmed.split(separator: ",", maxSplits: 1)
+        if parts.count == 2 {
+            return (Int(parts[0]) ?? 1, Int(parts[1]) ?? 1)
+        }
+        return (Int(trimmed) ?? 1, 1)
+    }
+
+    /// Parses standard unified diff output (`git diff --unified=1`) into per-file line hunks.
+    public static func parseUnifiedDiffHunks(_ diffText: String) -> [String: [ModifiedLineHunk]] {
+        var map: [String: [ModifiedLineHunk]] = [:]
+        var curFile: String?
+        var curHunk: ModifiedLineHunk?
+        var patchLines: [String] = []
+
+        func flushHunk() {
+            if let file = curFile, var h = curHunk {
+                h.previewPatch = patchLines.joined(separator: "\n")
+                map[file, default: []].append(h)
+            }
+            curHunk = nil
+            patchLines.removeAll()
+        }
+
+        for rawLine in diffText.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine)
+            if line.hasPrefix("diff --git ") {
+                flushHunk()
+                let rest = String(line.dropFirst("diff --git ".count))
+                if let last = rest.split(separator: " ").last {
+                    var p = String(last).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                    if p.hasPrefix("b/") { p = String(p.dropFirst(2)) }
+                    curFile = normalizeRelPath(p)
+                }
+                continue
+            }
+            if line.hasPrefix("+++ ") {
+                var trimmed = String(line.dropFirst(4)).trimmingCharacters(in: CharacterSet(charactersIn: " \""))
+                if trimmed != "/dev/null" {
+                    if trimmed.hasPrefix("b/") { trimmed = String(trimmed.dropFirst(2)) }
+                    curFile = normalizeRelPath(trimmed)
+                }
+                continue
+            }
+            if line.hasPrefix("@@ ") {
+                flushHunk()
+                let rest = String(line.dropFirst(3))
+                if let endRange = rest.range(of: " @@") {
+                    let header = String(rest[..<endRange.lowerBound])
+                    let parts = header.split(separator: " ").map(String.init)
+                    let (oldStart, oldLines) = parts.count > 0 ? parseHunkRange(parts[0]) : (1, 0)
+                    let (newStart, newLines) = parts.count > 1 ? parseHunkRange(parts[1]) : (1, 0)
+                    curHunk = ModifiedLineHunk(
+                        oldStart: oldStart,
+                        oldLines: oldLines,
+                        newStart: newStart,
+                        newLines: newLines,
+                        added: 0,
+                        removed: 0,
+                        previewPatch: ""
+                    )
+                    patchLines.append(line)
+                }
+                continue
+            }
+            if var h = curHunk {
+                if line.hasPrefix("+") && !line.hasPrefix("+++") {
+                    h.added += 1
+                } else if line.hasPrefix("-") && !line.hasPrefix("---") {
+                    h.removed += 1
+                }
+                curHunk = h
+                if patchLines.count < 42 {
+                    patchLines.append(line)
+                }
+            }
+        }
+        flushHunk()
+        return map
+    }
+
+    /// Computes per-file modified line hunks for `"wip"` (uncommitted vs HEAD),
+    /// `"head"` (`HEAD~1..HEAD`), or `"branch"` (`merge-base(HEAD, main/master)..HEAD`).
+    public static func diffFileLineHunks(at repoURL: URL, scope: String) -> [String: [ModifiedLineHunk]] {
+        let diffOut: String
+        switch scope {
+        case "head":
+            diffOut = runGit(at: repoURL, args: ["diff", "--unified=1", "HEAD~1..HEAD"])
+                ?? runGit(at: repoURL, args: ["show", "--unified=1", "--format=", "HEAD"])
+                ?? ""
+        case "branch":
+            let baseCandidates = ["main", "master", "origin/main", "origin/master"]
+            let mergeBase = baseCandidates.lazy.compactMap { b -> String? in
+                guard let s = runGit(at: repoURL, args: ["merge-base", "HEAD", b])?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                      s.count >= 7 else { return nil }
+                return s
+            }.first
+            if let mb = mergeBase {
+                diffOut = runGit(at: repoURL, args: ["diff", "--unified=1", "\(mb)..HEAD"]) ?? ""
+            } else {
+                diffOut = ""
+            }
+        default:
+            diffOut = runGit(at: repoURL, args: ["diff", "--unified=1", "HEAD"]) ?? ""
+        }
+
+        var map = parseUnifiedDiffHunks(diffOut)
+
+        if scope != "head" && scope != "branch",
+           let status = runGit(at: repoURL, args: ["status", "--porcelain=v1", "-unormal"]) {
+            for rawLine in status.split(separator: "\n") {
+                let line = String(rawLine)
+                guard line.hasPrefix("?? ") else { continue }
+                let raw = String(line.dropFirst(3)).trimmingCharacters(in: CharacterSet(charactersIn: " \""))
+                let rel = normalizeRelPath(raw)
+                if rel.isEmpty || isDcosmosMetadataPath(rel) || map[rel] != nil { continue }
+                let abs = repoURL.appendingPathComponent(rel)
+                guard let text = try? String(contentsOf: abs, encoding: .utf8) else { continue }
+                let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+                let count = max(1, lines.count)
+                let preview = lines.prefix(24).map { "+\($0)" }.joined(separator: "\n")
+                map[rel, default: []].append(ModifiedLineHunk(
+                    oldStart: 0,
+                    oldLines: 0,
+                    newStart: 1,
+                    newLines: count,
+                    added: count,
+                    removed: 0,
+                    previewPatch: "@@ -0,0 +1,\(count) @@ (new file)\n\(preview)"
+                ))
+            }
+        }
+
+        return map
     }
 
     private static func isHexOid(_ s: String) -> Bool {

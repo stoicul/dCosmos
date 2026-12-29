@@ -49,7 +49,9 @@ export const SettingsModal: React.FC = () => {
   const updateStatus = useAppStore((s) => s.updateStatus);
   const checkForUpdates = useAppStore((s) => s.checkForUpdates);
   const installAvailableUpdate = useAppStore((s) => s.installAvailableUpdate);
+  const dcosmosDocsRoot = useAppStore((s) => s.dcosmosDocsRoot);
   const setDocsStorageConfig = useAppStore((s) => s.setDocsStorageConfig);
+  const setProjectDocsStorage = useAppStore((s) => s.setProjectDocsStorage);
   const createSeparateDocsRepo = useAppStore((s) => s.createSeparateDocsRepo);
 
   const [tab, setTab] = useState<SettingsTab>(settingsInitialTab);
@@ -584,7 +586,12 @@ export const SettingsModal: React.FC = () => {
             const activeWorkspaceProjects = getActiveWorkspaceProjects(workspaces, settings);
             const docsProjects =
               activeWorkspaceProjects.length > 0 ? activeWorkspaceProjects : workspaces;
-            const resolvedDocs = resolveDocsRepoConfig(settings, workspaces, activeRepo);
+            const resolvedDocs = resolveDocsRepoConfig(
+              settings,
+              workspaces,
+              activeRepo,
+              dcosmosDocsRoot
+            );
             const activeGroup = (settings.workspaceGroups ?? []).find(
               (g) => g.id === settings.activeWorkspaceId
             );
@@ -604,13 +611,19 @@ export const SettingsModal: React.FC = () => {
                     : " (Global Default)"}
                 </span>
                 <div className="muted-sm">
-                  Choose whether dCosmos stores <code>docs/architecture.md</code>,{" "}
-                  <code>.dcosmos/system-digest.md</code>, <code>.dcosmos/notes/</code>, and{" "}
-                  <code>docs/flows/</code> inside one of your existing project repositories, or in
-                  a dedicated separate docs repository.
+                  By default dCosmos stores generated architecture maps,{" "}
+                  <code>.dcosmos/system-digest.md</code>, <code>.dcosmos/notes/</code>, and saved
+                  journeys inside dCosmos&apos;s own app storage so your project repositories stay
+                  clean. You can change this globally, per workspace, or per repository below.
                 </div>
 
                 <div className="seg-row">
+                  <button
+                    className={`seg-btn ${currentMode === "dcosmos" ? "active" : ""}`}
+                    onClick={() => void setDocsStorageConfig({ docsStorageMode: "dcosmos" })}
+                  >
+                    <BookOpen size={12} /> dCosmos Storage (Default)
+                  </button>
                   <button
                     className={`seg-btn ${currentMode === "existingRepo" ? "active" : ""}`}
                     onClick={() => void setDocsStorageConfig({ docsStorageMode: "existingRepo" })}
@@ -621,11 +634,15 @@ export const SettingsModal: React.FC = () => {
                     className={`seg-btn ${currentMode === "separateRepo" ? "active" : ""}`}
                     onClick={() => void setDocsStorageConfig({ docsStorageMode: "separateRepo" })}
                   >
-                    <BookOpen size={12} /> Separate Docs Project
+                    <FolderPlus size={12} /> Separate Docs Project
                   </button>
                 </div>
 
-                {currentMode === "existingRepo" ? (
+                {currentMode === "dcosmos" ? (
+                  <div className="muted-sm">
+                    Stored inside dCosmos app data so your code repositories are not modified.
+                  </div>
+                ) : currentMode === "existingRepo" ? (
                   <div className="field-group">
                     <label>
                       {docsProjects.length > 1
@@ -769,20 +786,153 @@ export const SettingsModal: React.FC = () => {
                   </div>
                 )}
 
-                <div className="update-settings-row">
-                  <span className="muted-sm">
+                <div className="update-settings-row" style={{ gap: 8 }}>
+                  <span className="muted-sm" style={{ flex: 1 }}>
                     Active docs root:{" "}
                     <strong className="mono-xs">
                       {resolvedDocs.docsRepoPath ?? "None selected"}
                     </strong>{" "}
-                    {resolvedDocs.isPinned
-                      ? currentMode === "separateRepo"
-                        ? "(dedicated separate docs project)"
-                        : "(pinned workspace host repository)"
-                      : "(follows active project)"}
+                    {resolvedDocs.mode === "dcosmos"
+                      ? "(dCosmos app storage)"
+                      : resolvedDocs.isPinned
+                        ? currentMode === "separateRepo"
+                          ? "(dedicated separate docs project)"
+                          : "(pinned workspace host repository)"
+                        : "(follows active project)"}
                   </span>
+                  {resolvedDocs.docsRepoPath && (
+                    <button
+                      className="ghost-btn"
+                      onClick={() => void dcosmosBridge.openDocsFolder(resolvedDocs.docsRepoPath!)}
+                    >
+                      Open Folder
+                    </button>
+                  )}
                 </div>
               </div>
+
+              <div className="settings-section">
+                <span className="settings-section-title">AI Provider &amp; Model</span>
+                <div className="muted-sm">
+                  Choose the default local AI CLI provider and optional model override used by
+                  Generate Map, Explain Logic, Explain WIP, and Screen Memory actions.
+                </div>
+                <div className="field-row">
+                  <div className="field-group">
+                    <label>Default Provider</label>
+                    <select
+                      className="text-input"
+                      value={settings.aiProvider ?? ""}
+                      onChange={(e) =>
+                        void updateSettings({ aiProvider: e.target.value || null })
+                      }
+                    >
+                      <option value="">Auto (first available)</option>
+                      <option value="codex">Codex CLI</option>
+                      <option value="claude">Claude Code</option>
+                      <option value="gemini">Gemini CLI</option>
+                      <option value="agy">Antigravity CLI (agy)</option>
+                    </select>
+                  </div>
+                  <div className="field-group">
+                    <label>Model Override (optional)</label>
+                    <input
+                      className="text-input mono-xs"
+                      placeholder="CLI default (e.g. gpt-5, claude-sonnet-4)"
+                      value={settings.aiModel ?? ""}
+                      onChange={(e) =>
+                        void updateSettings({ aiModel: e.target.value.trim() || null })
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {docsProjects.length > 0 && (
+                <div className="settings-section">
+                  <span className="settings-section-title">Per-Repository Docs Overrides</span>
+                  <div className="muted-sm">
+                    Override the default docs location for individual repositories.
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    {docsProjects.map((w) => {
+                      const key = w.path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+                      const override = (settings.projectDocsStorage ?? {})[key];
+                      const modeVal = override?.docsStorageMode ?? "inherit";
+                      return (
+                        <div
+                          key={w.path}
+                          className="update-settings-row"
+                          style={{ gap: 8, alignItems: "center" }}
+                        >
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: 12, fontWeight: 500 }}>{w.name}</div>
+                            {override?.docsRepoPath && (
+                              <div
+                                className="mono-xs muted-sm"
+                                style={{
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {override.docsRepoPath}
+                              </div>
+                            )}
+                          </div>
+                          <select
+                            className="text-input"
+                            style={{ width: 170 }}
+                            value={modeVal}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              if (next === "inherit") {
+                                void setProjectDocsStorage(w.path, null);
+                              } else if (next === "dcosmos") {
+                                void setProjectDocsStorage(w.path, { docsStorageMode: "dcosmos" });
+                              } else if (next === "existingRepo") {
+                                void setProjectDocsStorage(w.path, {
+                                  docsStorageMode: "existingRepo",
+                                  docsRepoPath: w.path,
+                                });
+                              } else if (next === "separateRepo") {
+                                void setProjectDocsStorage(w.path, {
+                                  docsStorageMode: "separateRepo",
+                                  docsRepoPath: override?.docsRepoPath ?? settings.docsRepoPath,
+                                });
+                              }
+                            }}
+                          >
+                            <option value="inherit">Inherit Default</option>
+                            <option value="dcosmos">dCosmos Storage</option>
+                            <option value="existingRepo">Inside Repo</option>
+                            <option value="separateRepo">Separate Folder</option>
+                          </select>
+                          {override?.docsStorageMode === "separateRepo" && (
+                            <button
+                              className="ghost-btn"
+                              onClick={async () => {
+                                const chosen = await dcosmosBridge.pickFolderDialog(
+                                  override.docsRepoPath ?? settings.workspaceRoots[0],
+                                  `Select docs folder for ${w.name}`
+                                );
+                                if (chosen) {
+                                  await setProjectDocsStorage(w.path, {
+                                    docsStorageMode: "separateRepo",
+                                    docsRepoPath: chosen,
+                                  });
+                                }
+                              }}
+                            >
+                              Folder...
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div className="settings-section">
                 <span className="settings-section-title">Documentation &amp; Sync</span>

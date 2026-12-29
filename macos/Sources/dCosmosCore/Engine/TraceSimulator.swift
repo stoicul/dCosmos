@@ -1,11 +1,40 @@
 import Foundation
 
+public struct ConditionEvalResult: Equatable {
+    public let matched: Bool
+    public let confident: Bool
+    public let matchedKeys: [String]
+
+    public init(matched: Bool, confident: Bool, matchedKeys: [String]) {
+        self.matched = matched
+        self.confident = confident
+        self.matchedKeys = matchedKeys
+    }
+}
+
 public struct SimulatedStepState: Equatable {
     public let nodeId: String
     public let inputSummary: String
     public let outputSummary: String
     public let deltaSummary: String
     public let branchTaken: String?
+    public let outputSnapshot: [String: String]
+
+    public init(
+        nodeId: String,
+        inputSummary: String,
+        outputSummary: String,
+        deltaSummary: String,
+        branchTaken: String?,
+        outputSnapshot: [String: String] = [:]
+    ) {
+        self.nodeId = nodeId
+        self.inputSummary = inputSummary
+        self.outputSummary = outputSummary
+        self.deltaSummary = deltaSummary
+        self.branchTaken = branchTaken
+        self.outputSnapshot = outputSnapshot
+    }
 }
 
 public struct SimulatedTraceResult {
@@ -19,15 +48,18 @@ public enum TraceSimulator {
     public static func parseParamValue(_ raw: String) -> Any {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return "" }
+        if (trimmed.hasPrefix("\"") && trimmed.hasSuffix("\"") && trimmed.count >= 2) ||
+            (trimmed.hasPrefix("'") && trimmed.hasSuffix("'") && trimmed.count >= 2) {
+            return String(trimmed.dropFirst().dropLast())
+        }
         if trimmed == "true" { return true }
         if trimmed == "false" { return false }
-        if trimmed == "null" { return NSNull() }
+        if trimmed == "null" || trimmed == "nil" || trimmed == "undefined" { return NSNull() }
         if let num = Double(trimmed), trimmed.range(of: #"^-?\d+(\.\d+)?$"#, options: .regularExpression) != nil {
             return num
         }
         if (trimmed.hasPrefix("{") && trimmed.hasSuffix("}")) ||
-            (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")) ||
-            (trimmed.hasPrefix("\"") && trimmed.hasSuffix("\"")),
+            (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")),
            let data = trimmed.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) {
             return obj
@@ -36,60 +68,124 @@ public enum TraceSimulator {
     }
 
     public static func evaluateCondition(_ expr: String, context: [String: Any]) -> Bool {
-        let cleaned = expr.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleaned.isEmpty { return true }
-        if cleaned.hasPrefix("!") && !cleaned.hasPrefix("!=") {
-            return !evaluateCondition(String(cleaned.dropFirst()), context: context)
+        evaluateConditionWithConfidence(expr, inputs: context).matched
+    }
+
+    public static func evaluateConditionWithConfidence(_ expr: String, inputs: [String: Any]) -> ConditionEvalResult {
+        var cleaned = stripOuterParens(expr.trimmingCharacters(in: .whitespacesAndNewlines))
+        if cleaned.isEmpty {
+            return ConditionEvalResult(matched: true, confident: false, matchedKeys: [])
         }
 
-        let cmpPattern = #"^([a-zA-Z0-9_.]+)\s*(===|!==|==|!=|>=|<=|>|<)\s*(.+)$"#
+        // Split on top-level ||
+        let orParts = splitTopLevelLogical(cleaned, op: "||")
+        if orParts.count > 1 {
+            let results = orParts.map { evaluateConditionWithConfidence($0, inputs: inputs) }
+            let matched = results.contains(where: { $0.matched })
+            let confident = results.contains(where: { $0.confident })
+            let keys = uniqueOrdered(results.flatMap { $0.matchedKeys })
+            return ConditionEvalResult(matched: matched, confident: confident, matchedKeys: keys)
+        }
+
+        // Split on top-level &&
+        let andParts = splitTopLevelLogical(cleaned, op: "&&")
+        if andParts.count > 1 {
+            let results = andParts.map { evaluateConditionWithConfidence($0, inputs: inputs) }
+            let confidentResults = results.filter { $0.confident }
+            let matched: Bool
+            if confidentResults.isEmpty {
+                matched = false
+            } else {
+                matched = results.allSatisfy { $0.confident ? $0.matched : true }
+            }
+            let confident = !confidentResults.isEmpty && results.allSatisfy { $0.confident }
+            let keys = uniqueOrdered(results.flatMap { $0.matchedKeys })
+            return ConditionEvalResult(matched: matched, confident: confident, matchedKeys: keys)
+        }
+
+        // Logical negation
+        if cleaned.hasPrefix("!") && !cleaned.hasPrefix("!=") {
+            let inner = String(cleaned.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            let res = evaluateConditionWithConfidence(inner, inputs: inputs)
+            return ConditionEvalResult(
+                matched: res.confident ? !res.matched : false,
+                confident: res.confident,
+                matchedKeys: res.matchedKeys
+            )
+        }
+
+        cleaned = stripOuterParens(cleaned)
+
+        // Binary comparison: lhs (===|!==|==|!=|>=|<=|>|<) rhs
+        let cmpPattern = #"^(.+?)\s*(===|!==|==|!=|>=|<=|>|<)\s*(.+)$"#
         if let regex = try? NSRegularExpression(pattern: cmpPattern),
            let m = regex.firstMatch(in: cleaned, range: NSRange(location: 0, length: (cleaned as NSString).length)) {
             let ns = cleaned as NSString
-            let lhsPath = ns.substring(with: m.range(at: 1))
+            let lhsExpr = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
             let op = ns.substring(with: m.range(at: 2))
-            let rhsRaw = ns.substring(with: m.range(at: 3))
-            let lhs = resolvePath(context, path: lhsPath)
-            let rhs = parseParamValue(rhsRaw)
+            let rhsExpr = ns.substring(with: m.range(at: 3)).trimmingCharacters(in: .whitespaces)
+
+            let lhsRes = resolveValue(lhsExpr, inputs: inputs)
+            let rhsRes = resolveValue(rhsExpr, inputs: inputs)
+            let keys = uniqueOrdered(lhsRes.matchedKeys + rhsRes.matchedKeys)
+            let confident = lhsRes.found || rhsRes.found
+            guard confident else {
+                return ConditionEvalResult(matched: false, confident: false, matchedKeys: [])
+            }
+
+            let lhs = lhsRes.value
+            let rhs: Any? = rhsRes.found ? rhsRes.value : parseParamValue(rhsExpr)
+            let matched: Bool
             switch op {
             case "===", "==":
-                return areEqual(lhs, rhs)
+                matched = areEqual(lhs, rhs)
             case "!==", "!=":
-                return !areEqual(lhs, rhs)
+                matched = !areEqual(lhs, rhs)
             case ">":
-                return (asDouble(lhs) ?? 0) > (asDouble(rhs) ?? 0)
+                matched = (asDouble(lhs) ?? 0) > (asDouble(rhs) ?? 0)
             case "<":
-                return (asDouble(lhs) ?? 0) < (asDouble(rhs) ?? 0)
+                matched = (asDouble(lhs) ?? 0) < (asDouble(rhs) ?? 0)
             case ">=":
-                return (asDouble(lhs) ?? 0) >= (asDouble(rhs) ?? 0)
+                matched = (asDouble(lhs) ?? 0) >= (asDouble(rhs) ?? 0)
             case "<=":
-                return (asDouble(lhs) ?? 0) <= (asDouble(rhs) ?? 0)
+                matched = (asDouble(lhs) ?? 0) <= (asDouble(rhs) ?? 0)
             default:
-                break
+                matched = false
             }
+            return ConditionEvalResult(matched: matched, confident: true, matchedKeys: keys)
         }
 
-        if cleaned.range(of: #"^[a-zA-Z0-9_.]+$"#, options: .regularExpression) != nil {
-            return isTruthy(resolvePath(context, path: cleaned))
+        // Direct path / identifier / .length truthiness
+        if cleaned.range(of: #"^[a-zA-Z0-9_.$?]+$"#, options: .regularExpression) != nil {
+            let cleanPath = cleaned.replacingOccurrences(of: "?.", with: ".")
+            let res = resolveValue(cleanPath, inputs: inputs)
+            return ConditionEvalResult(
+                matched: res.found ? isTruthy(res.value) : false,
+                confident: res.found,
+                matchedKeys: res.matchedKeys
+            )
         }
 
-        for (k, v) in context {
-            if cleaned.contains(k) {
-                if let b = v as? Bool, !b { return false }
-                if v is NSNull { return false }
-                if let s = v as? String, s.isEmpty { return false }
-            }
+        // Fallback: scan for any known input keys mentioned in expression
+        var matchedKeys: [String] = []
+        var anyFalsy = false
+        for (k, v) in inputs where k.count >= 2 && cleaned.range(of: "\\b\(NSRegularExpression.escapedPattern(for: k))\\b", options: .regularExpression) != nil {
+            matchedKeys.append(k)
+            if !isTruthy(v) { anyFalsy = true }
         }
-        return true
+        if !matchedKeys.isEmpty {
+            return ConditionEvalResult(matched: !anyFalsy, confident: true, matchedKeys: uniqueOrdered(matchedKeys))
+        }
+        return ConditionEvalResult(matched: false, confident: false, matchedKeys: [])
     }
 
     public static func simulate(
         nodes: [LogicFlowNode],
         edges: [LogicFlowEdge],
         startNodeId: String,
-        inputs: [String: Any]?
+        inputs: [String: Any]? = nil
     ) -> SimulatedTraceResult {
-        let nodeMap = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
+        let nodeMap = Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var order: [String] = []
         var edgeIds = Set<String>()
         var nodeSet = Set<String>()
@@ -129,16 +225,25 @@ public enum TraceSimulator {
             var outputState = currentState
             var deltaSummary = "Passed state downstream"
             var branchTaken: String?
+            var decisionConfident = true
 
             switch node.role {
             case .trigger:
                 deltaSummary = "Initialized \(inputs.count) input(s)"
             case .decision:
                 let cond = node.conditionExpr ?? (node.detail.isEmpty ? node.label : node.detail)
-                let result = evaluateCondition(cond, context: currentState)
-                branchTaken = result ? "yes" : "no"
-                outputState["_lastBranch"] = "\(cond) => \(result)"
-                deltaSummary = "Evaluated (\(cond)) -> \(result ? "YES" : "NO")"
+                let eval = evaluateConditionWithConfidence(cond, inputs: currentState)
+                decisionConfident = eval.confident
+                if eval.confident {
+                    branchTaken = eval.matched ? "yes" : "no"
+                    outputState["_lastBranch"] = "\(cond) => \(eval.matched)"
+                    let keysNote = eval.matchedKeys.isEmpty ? "" : " [\(eval.matchedKeys.joined(separator: ", "))]"
+                    deltaSummary = "Evaluated (\(cond)) -> \(eval.matched ? "YES" : "NO")\(keysNote)"
+                } else {
+                    branchTaken = "continue"
+                    outputState["_lastBranch"] = "\(cond) => unconfident (continue)"
+                    deltaSummary = "Skipped unconfident guard (\(cond)) -> happy path"
+                }
             case .error:
                 outputState["_status"] = "error"
                 outputState["_error"] = node.label
@@ -174,7 +279,8 @@ public enum TraceSimulator {
                 inputSummary: inputSummary,
                 outputSummary: summarizeState(outputState),
                 deltaSummary: deltaSummary,
-                branchTaken: branchTaken
+                branchTaken: branchTaken,
+                outputSnapshot: snapshotStrings(outputState)
             )
 
             let outgoing = edges.filter { $0.from == cid }
@@ -182,7 +288,14 @@ public enum TraceSimulator {
 
             var chosen: LogicFlowEdge?
             if node.role == .decision, let branch = branchTaken {
-                if branch == "yes" {
+                if !decisionConfident || branch == "continue" {
+                    // Follow the non-error continuation branch instead of crashing into 404/error
+                    chosen = outgoing.first(where: { edge in
+                        let toRole = nodeMap[edge.to]?.role
+                        return edge.kind != "error" && toRole != .error
+                    }) ?? outgoing.first(where: { $0.kind == "branch_false" || $0.label?.lowercased() == "no" })
+                    ?? outgoing.first
+                } else if branch == "yes" {
                     chosen = outgoing.first(where: {
                         $0.kind == "branch_true" || $0.kind == "error" ||
                         $0.label?.lowercased() == "yes" || $0.label?.lowercased() == "true"
@@ -191,7 +304,7 @@ public enum TraceSimulator {
                     chosen = outgoing.first(where: {
                         $0.kind == "branch_false" ||
                         $0.label?.lowercased() == "no" || $0.label?.lowercased() == "false"
-                    }) ?? outgoing.last
+                    }) ?? outgoing.first(where: { nodeMap[$0.to]?.role != .error }) ?? outgoing.last
                 }
             } else {
                 chosen = outgoing.first(where: { $0.kind != "error" }) ?? outgoing.first
@@ -205,8 +318,76 @@ public enum TraceSimulator {
         return SimulatedTraceResult(order: order, edgeIds: edgeIds, nodeSet: nodeSet, stepStates: stepStates)
     }
 
-    private static func resolvePath(_ ctx: [String: Any], path: String) -> Any? {
+    // MARK: - Private Resolution Helpers
+
+    private struct ResolvedValue {
+        let found: Bool
+        let value: Any?
+        let matchedKeys: [String]
+    }
+
+    private static func resolveValue(_ rawExpr: String, inputs: [String: Any]) -> ResolvedValue {
+        let expr = rawExpr.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "?.", with: ".")
+        if expr.isEmpty { return ResolvedValue(found: false, value: nil, matchedKeys: []) }
+
+        // Literals
+        if expr == "true" { return ResolvedValue(found: true, value: true, matchedKeys: []) }
+        if expr == "false" { return ResolvedValue(found: true, value: false, matchedKeys: []) }
+        if expr == "null" || expr == "nil" || expr == "undefined" {
+            return ResolvedValue(found: true, value: NSNull(), matchedKeys: [])
+        }
+        if (expr.hasPrefix("\"") && expr.hasSuffix("\"") && expr.count >= 2) ||
+            (expr.hasPrefix("'") && expr.hasSuffix("'") && expr.count >= 2) {
+            return ResolvedValue(found: true, value: String(expr.dropFirst().dropLast()), matchedKeys: [])
+        }
+        if expr.range(of: #"^-?\d+(\.\d+)?$"#, options: .regularExpression) != nil, let d = Double(expr) {
+            return ResolvedValue(found: true, value: d, matchedKeys: [])
+        }
+
+        // .length suffix
+        if expr.hasSuffix(".length") {
+            let basePath = String(expr.dropLast(".length".count))
+            let base = resolvePathWithFallback(inputs, path: basePath)
+            guard base.found else { return ResolvedValue(found: false, value: nil, matchedKeys: []) }
+            let len = lengthOf(base.value)
+            return ResolvedValue(found: true, value: Double(len), matchedKeys: base.matchedKeys)
+        }
+
+        return resolvePathWithFallback(inputs, path: expr)
+    }
+
+    private static func resolvePathWithFallback(_ ctx: [String: Any], path: String) -> ResolvedValue {
+        // 1. Exact dotted path
+        if let exact = resolveExactPath(ctx, path: path) {
+            return ResolvedValue(found: true, value: exact, matchedKeys: [path])
+        }
+
+        // 2. Direct full-key lookup (e.g. flat param dict with "body.email")
+        if let direct = ctx[path] {
+            return ResolvedValue(found: true, value: direct, matchedKeys: [path])
+        }
+
+        // 3. Bare leaf suffix matching (e.g. req.body.email -> email)
         let parts = path.split(separator: ".").map(String.init)
+        if let leaf = parts.last, !leaf.isEmpty {
+            if let leafVal = ctx[leaf] {
+                return ResolvedValue(found: true, value: leafVal, matchedKeys: [leaf])
+            }
+            for (k, v) in ctx {
+                if k.lowercased() == leaf.lowercased() || k.lowercased().hasSuffix(".\(leaf.lowercased())") {
+                    return ResolvedValue(found: true, value: v, matchedKeys: [k])
+                }
+                if let nested = v as? [String: Any], let nv = nested[leaf] {
+                    return ResolvedValue(found: true, value: nv, matchedKeys: ["\(k).\(leaf)"])
+                }
+            }
+        }
+        return ResolvedValue(found: false, value: nil, matchedKeys: [])
+    }
+
+    private static func resolveExactPath(_ ctx: [String: Any], path: String) -> Any? {
+        let parts = path.split(separator: ".").map(String.init)
+        guard !parts.isEmpty else { return nil }
         var cur: Any? = ctx
         for p in parts {
             if let dict = cur as? [String: Any], let next = dict[p] {
@@ -216,6 +397,78 @@ public enum TraceSimulator {
             }
         }
         return cur
+    }
+
+    private static func lengthOf(_ value: Any?) -> Int {
+        guard let v = value else { return 0 }
+        if v is NSNull { return 0 }
+        if let s = v as? String { return s.count }
+        if let a = v as? [Any] { return a.count }
+        if let d = v as? [String: Any] { return d.count }
+        return 0
+    }
+
+    private static func stripOuterParens(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasPrefix("(") && s.hasSuffix(")") {
+            var depth = 0
+            var wrapsWhole = true
+            let chars = Array(s)
+            for (i, ch) in chars.enumerated() {
+                if ch == "(" { depth += 1 }
+                else if ch == ")" {
+                    depth -= 1
+                    if depth == 0 && i < chars.count - 1 {
+                        wrapsWhole = false
+                        break
+                    }
+                }
+            }
+            if wrapsWhole && depth == 0 {
+                s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                break
+            }
+        }
+        return s
+    }
+
+    private static func splitTopLevelLogical(_ raw: String, op: String) -> [String] {
+        var parts: [String] = []
+        var depth = 0
+        var inSingle = false
+        var inDouble = false
+        let chars = Array(raw)
+        let opChars = Array(op)
+        var start = 0
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "\"" && !inSingle { inDouble.toggle() }
+            else if ch == "'" && !inDouble { inSingle.toggle() }
+            else if !inSingle && !inDouble {
+                if ch == "(" { depth += 1 }
+                else if ch == ")" { depth = max(0, depth - 1) }
+                else if depth == 0 && i + opChars.count <= chars.count &&
+                    Array(chars[i..<(i + opChars.count)]) == opChars {
+                    let seg = String(chars[start..<i]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !seg.isEmpty { parts.append(seg) }
+                    i += opChars.count
+                    start = i
+                    continue
+                }
+            }
+            i += 1
+        }
+        if parts.isEmpty { return [raw] }
+        let tail = String(chars[start...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty { parts.append(tail) }
+        return parts
+    }
+
+    private static func uniqueOrdered(_ items: [String]) -> [String] {
+        var seen = Set<String>()
+        return items.filter { seen.insert($0).inserted }
     }
 
     private static func isTruthy(_ value: Any?) -> Bool {
@@ -250,5 +503,18 @@ public enum TraceSimulator {
         dict.keys.sorted().map { k in
             "\(k): \(String(describing: dict[k] ?? "nil"))"
         }.joined(separator: ", ")
+    }
+
+    private static func snapshotStrings(_ dict: [String: Any]) -> [String: String] {
+        var out: [String: String] = [:]
+        for k in dict.keys.sorted() {
+            if let v = dict[k] {
+                if v is NSNull { out[k] = "null" }
+                else { out[k] = String(describing: v) }
+            } else {
+                out[k] = "nil"
+            }
+        }
+        return out
     }
 }

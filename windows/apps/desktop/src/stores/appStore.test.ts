@@ -249,15 +249,34 @@ describe("dCosmos appStore & semantic zoom", () => {
         "D:\\development\\familyOS\\admin",
       ]);
 
-    // Default follows activeRepo when not pinned
+    // Default is dCosmos app storage when not pinned
     let resolved = resolveDocsRepoConfig(
       useAppStore.getState().settings,
       useAppStore.getState().workspaces,
-      "D:\\development\\familyOS\\admin"
+      "D:\\development\\familyOS\\admin",
+      "C:\\Users\\dev\\AppData\\Roaming\\dCosmos\\docs"
+    );
+    expect(resolved.mode).toBe("dcosmos");
+    expect(resolved.isDefaultDcosmos).toBe(true);
+    expect(resolved.docsRepoPath).toContain("dCosmos\\docs\\workspace-multiproj-");
+
+    // Per-repo override takes precedence over workspace/global default
+    await useAppStore.getState().setProjectDocsStorage("D:\\development\\familyOS\\admin", {
+      docsStorageMode: "existingRepo",
+      docsRepoPath: "D:\\development\\familyOS\\admin",
+    });
+    resolved = resolveDocsRepoConfig(
+      useAppStore.getState().settings,
+      useAppStore.getState().workspaces,
+      "D:\\development\\familyOS\\admin",
+      "C:\\Users\\dev\\AppData\\Roaming\\dCosmos\\docs"
     );
     expect(resolved.mode).toBe("existingRepo");
-    expect(resolved.isPinned).toBe(false);
+    expect(resolved.scope).toBe("project");
     expect(resolved.docsRepoPath).toBe("D:\\development\\familyOS\\admin");
+
+    // Clear per-repo override
+    await useAppStore.getState().setProjectDocsStorage("D:\\development\\familyOS\\admin", null);
 
     // Pin to an existing project repository in the multi-project workspace
     await useAppStore.getState().setDocsStorageConfig({

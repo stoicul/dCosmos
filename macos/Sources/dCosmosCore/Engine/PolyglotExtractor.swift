@@ -21,7 +21,11 @@ public final class SymbolCache {
     public private(set) var missCount: Int = 0
 
     private var cacheFileURL: URL {
-        repoURL.appendingPathComponent(".git/dcosmos/cache-swift.json")
+        let dotGit = repoURL.appendingPathComponent(".git")
+        if FileManager.default.fileExists(atPath: dotGit.path) {
+            return repoURL.appendingPathComponent(".git/dcosmos/cache-swift.json")
+        }
+        return repoURL.appendingPathComponent(".dcosmos/cache/symbol-cache.json")
     }
 
     public init(repoURL: URL) {
@@ -103,35 +107,53 @@ public enum PolyglotExtractor {
         var livePaths = Set<String>()
         let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
 
-        if let enumerator = fm.enumerator(
+        func processFileURL(_ url: URL, rel: String) {
+            let normRel = normalizeRelPath(rel)
+            guard isSupportedSourceFile(normRel) else { return }
+            let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey])
+            if (vals?.isDirectory ?? false) || (vals?.fileSize ?? 0) > 2 * 1024 * 1024 { return }
+            guard let data = try? Data(contentsOf: url) else { return }
+            livePaths.insert(normRel)
+            let hash = SymbolCache.hashBytes(data)
+            if cache.getIfFresh(relPath: normRel, hashHex: hash) != nil {
+                return
+            }
+            let mtimeNs = Int64((vals?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1_000_000_000)
+            let text = String(decoding: data, as: UTF8.self)
+            if let facts = extractFileContent(relPath: normRel, content: text) {
+                cache.put(relPath: normRel, hashHex: hash, mtimeNs: mtimeNs, facts: facts)
+            }
+        }
+
+        let dotGit = root.appendingPathComponent(".git")
+        if fm.fileExists(atPath: dotGit.path),
+           let listed = GitWorktreeReader.runGit(at: root, args: ["ls-files", "--cached", "--others", "--exclude-standard"]) {
+            for raw in listed.components(separatedBy: "\n") {
+                let rel = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rel.isEmpty else { continue }
+                let segs = rel.split(separator: "/").map(String.init)
+                if segs.dropLast().contains(where: { ignoredDirs.contains($0) }) { continue }
+                let fileURL = root.appendingPathComponent(rel)
+                if fm.fileExists(atPath: fileURL.path) {
+                    processFileURL(fileURL, rel: rel)
+                }
+            }
+        } else if let enumerator = fm.enumerator(
             at: root,
             includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey],
-            options: [.skipsPackageDescendants]
+            options: [.skipsPackageDescendants, .skipsHiddenFiles]
         ) {
             for case let url as URL in enumerator {
                 let name = url.lastPathComponent
-                let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey])
-                let isDir = vals?.isDirectory ?? false
-                if isDir {
+                let vals = try? url.resourceValues(forKeys: [.isDirectoryKey])
+                if vals?.isDirectory ?? false {
                     if ignoredDirs.contains(name) {
                         enumerator.skipDescendants()
                     }
                     continue
                 }
-                let rel = normalizeRelPath(url.path.replacingOccurrences(of: rootPrefix, with: ""))
-                guard isSupportedSourceFile(rel) else { continue }
-                if (vals?.fileSize ?? 0) > 2 * 1024 * 1024 { continue }
-                guard let data = try? Data(contentsOf: url) else { continue }
-                livePaths.insert(rel)
-                let hash = SymbolCache.hashBytes(data)
-                if cache.getIfFresh(relPath: rel, hashHex: hash) != nil {
-                    continue
-                }
-                let mtimeNs = Int64((vals?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1_000_000_000)
-                let text = String(decoding: data, as: UTF8.self)
-                if let facts = extractFileContent(relPath: rel, content: text) {
-                    cache.put(relPath: rel, hashHex: hash, mtimeNs: mtimeNs, facts: facts)
-                }
+                let rel = url.path.replacingOccurrences(of: rootPrefix, with: "")
+                processFileURL(url, rel: rel)
             }
         }
 
@@ -211,7 +233,10 @@ public enum PolyglotExtractor {
         var imports: [String] = []
         var symbols: [ExtractedSymbol] = []
         var routes: [String] = []
+        var states: [String] = []
         var pendingTauriCmd = false
+        var activeStateEnum = false
+        var braceDepth = 0
         let lines = content.components(separatedBy: "\n")
 
         for (idx, raw) in lines.enumerated() {
@@ -233,19 +258,35 @@ public enum PolyglotExtractor {
                 pendingTauriCmd = false
             }
             if let st = captureFirst(#"(?:pub(?:\([^)]*\))?\s+)?(struct|enum|trait)\s+([A-Za-z0-9_]+)"#, group: 2, in: t) {
-                symbols.append(ExtractedSymbol(name: st, kind: t.contains("enum ") ? "enum" : "struct", line: lineNo, isPublic: t.hasPrefix("pub")))
+                let isEnum = t.contains("enum ")
+                symbols.append(ExtractedSymbol(name: st, kind: isEnum ? "enum" : "struct", line: lineNo, isPublic: t.hasPrefix("pub")))
+                if isEnum && isStateEnumName(st) {
+                    activeStateEnum = true
+                    braceDepth = t.filter({ $0 == "{" }).count - t.filter({ $0 == "}" }).count
+                    continue
+                }
+            } else if activeStateEnum {
+                if !t.isEmpty && !t.hasPrefix("//") && !t.hasPrefix("#") && !t.hasPrefix("}"),
+                   let variant = captureFirst(#"^([A-Z][A-Za-z0-9_]*)"#, in: t) {
+                    states.append(variant)
+                }
+                braceDepth += t.filter({ $0 == "{" }).count - t.filter({ $0 == "}" }).count
+                if braceDepth <= 0 { activeStateEnum = false }
             }
             if let rt = captureFirst(#"#\[(?:get|post|put|delete|patch)\("([^"]+)"\)"#, in: t) {
                 routes.append(rt)
             }
         }
-        return ExtractedFileFacts(relPath: relPath, language: "rust", packageOrCrate: inferCrateName(relPath), imports: imports, symbols: symbols, routes: routes)
+        appendSqlRefSymbols(in: content, into: &symbols)
+        return ExtractedFileFacts(relPath: relPath, language: "rust", packageOrCrate: inferCrateName(relPath), imports: imports, symbols: symbols, states: Array(Set(states)).sorted(), routes: routes)
     }
 
     private static func extractSwift(relPath: String, content: String) -> ExtractedFileFacts {
         var imports: [String] = []
         var symbols: [ExtractedSymbol] = []
         var states: [String] = []
+        var activeStateEnum = false
+        var braceDepth = 0
         for (idx, raw) in content.components(separatedBy: "\n").enumerated() {
             let t = raw.trimmingCharacters(in: .whitespaces)
             let lineNo = idx + 1
@@ -256,11 +297,19 @@ public enum PolyglotExtractor {
                 symbols.append(ExtractedSymbol(name: name, kind: "fn", line: lineNo, isPublic: !t.hasPrefix("private")))
             }
             if let name = captureFirst(#"(?:public|internal|final)?\s*(?:struct|class|enum|actor|protocol)\s+([A-Za-z0-9_]+)"#, in: t) {
-                let kind = t.contains("enum ") ? "enum" : "struct"
-                symbols.append(ExtractedSymbol(name: name, kind: kind, line: lineNo, isPublic: !t.hasPrefix("private")))
-            }
-            if t.hasPrefix("case "), let c = captureFirst(#"case\s+([A-Za-z0-9_]+)"#, in: t) {
-                states.append(c)
+                let isEnum = t.contains("enum ")
+                symbols.append(ExtractedSymbol(name: name, kind: isEnum ? "enum" : "struct", line: lineNo, isPublic: !t.hasPrefix("private")))
+                if isEnum && isStateEnumName(name) {
+                    activeStateEnum = true
+                    braceDepth = t.filter({ $0 == "{" }).count - t.filter({ $0 == "}" }).count
+                    continue
+                }
+            } else if activeStateEnum {
+                if t.hasPrefix("case "), let c = captureFirst(#"case\s+([A-Za-z0-9_]+)"#, in: t) {
+                    states.append(c)
+                }
+                braceDepth += t.filter({ $0 == "{" }).count - t.filter({ $0 == "}" }).count
+                if braceDepth <= 0 { activeStateEnum = false }
             }
         }
         return ExtractedFileFacts(relPath: relPath, language: "swift", packageOrCrate: inferSwiftModule(relPath), imports: imports, symbols: symbols, states: Array(Set(states)).sorted())
@@ -271,6 +320,9 @@ public enum PolyglotExtractor {
         var symbols: [ExtractedSymbol] = []
         var routes: [String] = []
         var httpCalls: [String] = []
+        var states: [String] = []
+        var activeStateEnum = false
+        var braceDepth = 0
         for (idx, raw) in content.components(separatedBy: "\n").enumerated() {
             let t = raw.trimmingCharacters(in: .whitespaces)
             let lineNo = idx + 1
@@ -281,7 +333,26 @@ public enum PolyglotExtractor {
                 symbols.append(ExtractedSymbol(name: fn, kind: "fn", line: lineNo, isPublic: t.contains("export ")))
             }
             if let cls = captureFirst(#"(?:export\s+)?(?:class|interface|type|enum)\s+([A-Za-z0-9_]+)"#, in: t) {
-                symbols.append(ExtractedSymbol(name: cls, kind: t.contains("enum ") ? "enum" : "struct", line: lineNo, isPublic: t.contains("export ")))
+                let isEnum = t.contains("enum ")
+                symbols.append(ExtractedSymbol(name: cls, kind: isEnum ? "enum" : "struct", line: lineNo, isPublic: t.contains("export ")))
+                if isEnum && isStateEnumName(cls) {
+                    activeStateEnum = true
+                    braceDepth = t.filter({ $0 == "{" }).count - t.filter({ $0 == "}" }).count
+                    continue
+                }
+                // TS union type: type OrderState = 'pending' | 'paid' | 'shipped';
+                if t.contains("type "), isStateEnumName(cls), let eqIdx = t.firstIndex(of: "=") {
+                    let rhs = String(t[t.index(after: eqIdx)...])
+                    for lit in captureAll(#"["']([A-Za-z0-9_-]+)["']"#, in: rhs) {
+                        states.append(lit)
+                    }
+                }
+            } else if activeStateEnum {
+                if let member = captureFirst(#"^([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|,|$)"#, in: t) {
+                    states.append(member)
+                }
+                braceDepth += t.filter({ $0 == "{" }).count - t.filter({ $0 == "}" }).count
+                if braceDepth <= 0 { activeStateEnum = false }
             }
             if let invokeCmd = captureFirst(#"invoke(?:<[^>]+>)?\(\s*["']([A-Za-z0-9_]+)["']"#, in: t) {
                 symbols.append(ExtractedSymbol(name: invokeCmd, kind: "ipc", line: lineNo, isPublic: true))
@@ -293,16 +364,27 @@ public enum PolyglotExtractor {
                 httpCalls.append(url)
             }
         }
-        return ExtractedFileFacts(relPath: relPath, language: "typescript", packageOrCrate: inferTsPackage(relPath), imports: imports, symbols: symbols, routes: routes, httpCalls: httpCalls)
+        appendSqlRefSymbols(in: content, into: &symbols)
+        return ExtractedFileFacts(relPath: relPath, language: "typescript", packageOrCrate: inferTsPackage(relPath), imports: imports, symbols: symbols, states: Array(Set(states)).sorted(), routes: routes, httpCalls: httpCalls)
     }
 
     private static func extractPython(relPath: String, content: String) -> ExtractedFileFacts {
         var imports: [String] = []
         var symbols: [ExtractedSymbol] = []
         var routes: [String] = []
+        var states: [String] = []
+        var activeStateIndent: Int?
         for (idx, raw) in content.components(separatedBy: "\n").enumerated() {
             let t = raw.trimmingCharacters(in: .whitespaces)
+            let indent = raw.prefix(while: { $0 == " " || $0 == "\t" }).count
             let lineNo = idx + 1
+            if let baseIndent = activeStateIndent {
+                if !t.isEmpty && indent <= baseIndent {
+                    activeStateIndent = nil
+                } else if let member = captureFirst(#"^([A-Za-z_][A-Za-z0-9_]*)\s*="#, in: t) {
+                    states.append(member)
+                }
+            }
             if let imp = captureFirst(#"^(?:from|import)\s+([A-Za-z0-9_.]+)"#, in: t) {
                 imports.append(imp)
             }
@@ -311,17 +393,23 @@ public enum PolyglotExtractor {
             }
             if let cls = captureFirst(#"^class\s+([A-Za-z0-9_]+)"#, in: t) {
                 symbols.append(ExtractedSymbol(name: cls, kind: "struct", line: lineNo, isPublic: true))
+                if isStateEnumName(cls) && t.lowercased().contains("enum") {
+                    activeStateIndent = indent
+                }
             }
             if let rt = captureFirst(#"@(?:app|router)\.(?:get|post|put|delete|route)\(\s*["']([^"']+)["']"#, in: t) {
                 routes.append(rt)
             }
         }
-        return ExtractedFileFacts(relPath: relPath, language: "python", imports: imports, symbols: symbols, routes: routes)
+        appendSqlRefSymbols(in: content, into: &symbols)
+        return ExtractedFileFacts(relPath: relPath, language: "python", imports: imports, symbols: symbols, states: Array(Set(states)).sorted(), routes: routes)
     }
 
     private static func extractGo(relPath: String, content: String) -> ExtractedFileFacts {
         var imports: [String] = []
         var symbols: [ExtractedSymbol] = []
+        var states: [String] = []
+        var stateTypeNames = Set<String>()
         for (idx, raw) in content.components(separatedBy: "\n").enumerated() {
             let t = raw.trimmingCharacters(in: .whitespaces)
             let lineNo = idx + 1
@@ -332,12 +420,19 @@ public enum PolyglotExtractor {
                 let isPub = fn.first?.isUppercase ?? false
                 symbols.append(ExtractedSymbol(name: fn, kind: "fn", line: lineNo, isPublic: isPub))
             }
-            if let st = captureFirst(#"^type\s+([A-Za-z0-9_]+)\s+(?:struct|interface)"#, in: t) {
+            if let st = captureFirst(#"^type\s+([A-Za-z0-9_]+)\s+(?:struct|interface|string|int)"#, in: t) {
                 let isPub = st.first?.isUppercase ?? false
-                symbols.append(ExtractedSymbol(name: st, kind: "struct", line: lineNo, isPublic: isPub))
+                symbols.append(ExtractedSymbol(name: st, kind: isStateEnumName(st) ? "enum" : "struct", line: lineNo, isPublic: isPub))
+                if isStateEnumName(st) { stateTypeNames.insert(st) }
+            }
+            if let cName = captureFirst(#"^([A-Za-z0-9_]+)\s+([A-Za-z0-9_]+)\s*="#, group: 1, in: t),
+               let cType = captureFirst(#"^([A-Za-z0-9_]+)\s+([A-Za-z0-9_]+)\s*="#, group: 2, in: t),
+               stateTypeNames.contains(cType) || isStateEnumName(cType) {
+                states.append(cName)
             }
         }
-        return ExtractedFileFacts(relPath: relPath, language: "go", imports: imports, symbols: symbols)
+        appendSqlRefSymbols(in: content, into: &symbols)
+        return ExtractedFileFacts(relPath: relPath, language: "go", imports: imports, symbols: symbols, states: Array(Set(states)).sorted())
     }
 
     private static func extractSQL(relPath: String, content: String) -> ExtractedFileFacts {
@@ -576,7 +671,7 @@ public enum PolyglotExtractor {
         }
 
         var edgeMap: [String: BlueprintEdge] = [:]
-        let allFileIds = Dictionary(uniqueKeysWithValues: facts.map { (slugIdentifier($0.relPath), $0) })
+        let allFileIds = Dictionary(facts.map { (slugIdentifier($0.relPath), $0) }, uniquingKeysWith: { first, _ in first })
 
         for f in facts {
             let srcId = slugIdentifier(f.relPath)
@@ -606,6 +701,12 @@ public enum PolyglotExtractor {
                     }
                 }
             }
+            for sym in f.symbols where sym.kind == "sql_ref" {
+                if let tableNodeId = tableNodes[sym.name], tableNodeId != srcId {
+                    let e = BlueprintEdge(sourceId: srcId, targetId: tableNodeId, kind: .readsWrites, label: sym.name)
+                    edgeMap[e.id] = e
+                }
+            }
         }
 
         return BlueprintGraph(
@@ -618,12 +719,22 @@ public enum PolyglotExtractor {
 
     private static func buildCodeGraph(repoRoot: String, facts: [ExtractedFileFacts]) -> BlueprintGraph {
         var nodes: [BlueprintNode] = []
+        var edges: [BlueprintEdge] = []
         for f in facts.prefix(24) {
             let fileLabel = f.relPath.split(separator: "/").last.map(String.init) ?? f.relPath
-            for sym in f.symbols.prefix(6) {
+            let modId = slugIdentifier("mod_\(f.relPath)")
+            nodes.append(BlueprintNode(
+                id: modId,
+                kind: .module,
+                label: fileLabel,
+                subtitle: f.language,
+                boundPaths: [f.relPath]
+            ))
+            let pubSyms = f.symbols.filter { $0.kind != "sql_ref" && $0.isPublic }.prefix(8)
+            for sym in pubSyms {
                 let id = slugIdentifier("\(f.relPath)_\(sym.name)_\(sym.line)")
                 let kind: NodeKind = sym.kind == "ipc" ? .ipcCommand : (sym.kind == "route" ? .routeOrEndpoint : .module)
-                nodes.append(BlueprintNode(
+                var symNode = BlueprintNode(
                     id: id,
                     kind: kind,
                     label: sym.name,
@@ -631,10 +742,13 @@ public enum PolyglotExtractor {
                     boundPaths: [f.relPath],
                     symbolName: sym.name,
                     lineRange: [sym.line, sym.line]
-                ))
+                )
+                symNode.parentId = modId
+                nodes.append(symNode)
+                edges.append(BlueprintEdge(sourceId: modId, targetId: id, kind: .calls, label: sym.kind))
             }
         }
-        return BlueprintGraph(repoRoot: repoRoot, lens: .c4Code, nodes: nodes)
+        return BlueprintGraph(repoRoot: repoRoot, lens: .c4Code, nodes: nodes, edges: edges)
     }
 
     private static func buildErGraph(repoRoot: String, facts: [ExtractedFileFacts]) -> BlueprintGraph {
@@ -674,7 +788,76 @@ public enum PolyglotExtractor {
     }
 
     private static func buildSequenceGraph(repoRoot: String, facts: [ExtractedFileFacts]) -> BlueprintGraph {
-        let base = rollupToOrbit(buildModuleGraph(repoRoot: repoRoot, facts: facts, lens: .c4Component), targetLens: .c4Container)
+        // Trace real 3-tier call chains: Client UI (invoke/fetch) -> Backend IPC/Route -> SQL Table
+        let component = buildModuleGraph(repoRoot: repoRoot, facts: facts, lens: .c4Component)
+        let ipcEdges = component.edges.filter { $0.kind == .ipc || $0.kind == .http }
+        let dbEdges = component.edges.filter { $0.kind == .readsWrites }
+
+        if !ipcEdges.isEmpty || !dbEdges.isEmpty {
+            let nodeById = Dictionary(component.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var seqNodeIds = Set<String>()
+            var seqEdges: [BlueprintEdge] = []
+            var steps: [SequenceStep] = []
+            var idx = 1
+
+            for e in ipcEdges.prefix(16) {
+                seqNodeIds.insert(e.sourceId)
+                seqNodeIds.insert(e.targetId)
+                seqEdges.append(e)
+                steps.append(SequenceStep(
+                    index: idx,
+                    fromNodeId: e.sourceId,
+                    toNodeId: e.targetId,
+                    message: e.label ?? e.kind.rawValue,
+                    protocolName: e.kind == .ipc ? "IPC" : "HTTP"
+                ))
+                idx += 1
+
+                for dbe in dbEdges where dbe.sourceId == e.targetId {
+                    seqNodeIds.insert(dbe.targetId)
+                    seqEdges.append(dbe)
+                    steps.append(SequenceStep(
+                        index: idx,
+                        fromNodeId: dbe.sourceId,
+                        toNodeId: dbe.targetId,
+                        message: dbe.label ?? "SQL",
+                        protocolName: "DB"
+                    ))
+                    idx += 1
+                }
+            }
+
+            // Include standalone DB edges if no IPC edge linked them yet
+            if steps.isEmpty {
+                for dbe in dbEdges.prefix(16) {
+                    seqNodeIds.insert(dbe.sourceId)
+                    seqNodeIds.insert(dbe.targetId)
+                    seqEdges.append(dbe)
+                    steps.append(SequenceStep(
+                        index: idx,
+                        fromNodeId: dbe.sourceId,
+                        toNodeId: dbe.targetId,
+                        message: dbe.label ?? "SQL",
+                        protocolName: "DB"
+                    ))
+                    idx += 1
+                }
+            }
+
+            let seqNodes = seqNodeIds.sorted().compactMap { nodeById[$0] }
+            if !seqNodes.isEmpty {
+                return BlueprintGraph(
+                    repoRoot: repoRoot,
+                    lens: .sequence,
+                    nodes: seqNodes,
+                    edges: seqEdges,
+                    sequenceSteps: steps
+                )
+            }
+        }
+
+        // Fallback to container-level edges
+        let base = rollupToOrbit(component, targetLens: .c4Container)
         var steps: [SequenceStep] = []
         for (i, e) in base.edges.enumerated() {
             let proto: String
@@ -745,7 +928,7 @@ public enum PolyglotExtractor {
 
         for rootPath in roots {
             let trimmed = rootPath.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
+            guard !trimmed.isEmpty, trimmed != "/" else { continue }
             let rootURL = URL(fileURLWithPath: trimmed)
             if isLikelyProjectDir(rootURL) {
                 addRepoURL(rootURL)
@@ -765,7 +948,6 @@ public enum PolyglotExtractor {
     }
 
     public static func makeWorkspaceEntry(at url: URL) -> WorkspaceEntry {
-        let fm = FileManager.default
         let name = url.lastPathComponent
         let branch = GitWorktreeReader.currentBranch(at: url)
         let dirty = GitWorktreeReader.dirtyFiles(at: url)
@@ -788,31 +970,112 @@ public enum PolyglotExtractor {
         )
     }
 
+    private static let excludedSubprojectNames: Set<String> = [
+        "tests", "test", "fixtures", "scripts", "vendor", "assets", "public"
+    ]
+
     public static func detectSubprojects(at root: URL) -> [SubprojectEntry] {
         let fm = FileManager.default
         var found: [String: SubprojectEntry] = [:]
-        guard let children = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else {
-            return []
-        }
-        for child in children {
-            let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            guard isDir, !ignoredDirs.contains(child.lastPathComponent) else { continue }
-            if let kind = classifyProjectDir(child) {
-                let rel = child.lastPathComponent
-                found[rel] = SubprojectEntry(path: child.path, relPath: rel, name: child.lastPathComponent, kind: kind)
+
+        func recordSubproject(relPath: String) {
+            let cleanRel = normalizeRelPath(relPath).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !cleanRel.isEmpty else { return }
+            let segs = cleanRel.split(separator: "/").map(String.init)
+            if segs.contains(where: { ignoredDirs.contains($0) || excludedSubprojectNames.contains($0.lowercased()) }) {
+                return
             }
-            if let grand = try? fm.contentsOfDirectory(at: child, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
-                for g in grand {
-                    let gDir = (try? g.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                    guard gDir, !ignoredDirs.contains(g.lastPathComponent) else { continue }
-                    if let kind = classifyProjectDir(g) {
-                        let rel = "\(child.lastPathComponent)/\(g.lastPathComponent)"
-                        found[rel] = SubprojectEntry(path: g.path, relPath: rel, name: g.lastPathComponent, kind: kind)
+            let dir = root.appendingPathComponent(cleanRel)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { return }
+            guard let kind = classifyProjectDir(dir) else { return }
+            found[cleanRel] = SubprojectEntry(path: dir.path, relPath: cleanRel, name: dir.lastPathComponent, kind: kind)
+        }
+
+        // 1. Parse package.json `workspaces`
+        let pkgJSON = root.appendingPathComponent("package.json")
+        if let data = try? Data(contentsOf: pkgJSON),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            var patterns: [String] = []
+            if let arr = obj["workspaces"] as? [String] {
+                patterns = arr
+            } else if let dict = obj["workspaces"] as? [String: Any], let arr = dict["packages"] as? [String] {
+                patterns = arr
+            }
+            for pat in patterns {
+                for rel in expandWorkspaceGlob(root: root, pattern: pat) {
+                    recordSubproject(relPath: rel)
+                }
+            }
+        }
+
+        // 2. Parse pnpm-workspace.yaml
+        let pnpmYAML = root.appendingPathComponent("pnpm-workspace.yaml")
+        if let raw = try? String(contentsOf: pnpmYAML, encoding: .utf8) {
+            for line in raw.components(separatedBy: "\n") {
+                let t = line.trimmingCharacters(in: .whitespaces)
+                if t.hasPrefix("- ") {
+                    let pat = t.dropFirst(2).trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+                    for rel in expandWorkspaceGlob(root: root, pattern: pat) {
+                        recordSubproject(relPath: rel)
                     }
                 }
             }
         }
+
+        // 3. Parse Cargo.toml `[workspace] members` (root + depth-1)
+        func parseCargoWorkspace(at cargoDir: URL, prefix: String) {
+            let toml = cargoDir.appendingPathComponent("Cargo.toml")
+            guard let raw = try? String(contentsOf: toml, encoding: .utf8) else { return }
+            if let block = captureFirst(#"(?s)\[workspace\].*?members\s*=\s*\[(.*?)\]"#, in: raw) {
+                for pat in captureAll(#"["']([^"']+)["']"#, in: block) {
+                    for rel in expandWorkspaceGlob(root: cargoDir, pattern: pat) {
+                        recordSubproject(relPath: prefix.isEmpty ? rel : "\(prefix)/\(rel)")
+                    }
+                }
+            }
+        }
+        parseCargoWorkspace(at: root, prefix: "")
+
+        // 4. Scan depth-1 and depth-2 directories (including depth-1 Cargo.toml workspaces, .csproj/.fsproj, docs-site configs)
+        guard let children = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else {
+            return found.values.sorted { $0.relPath < $1.relPath }
+        }
+        for child in children {
+            let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let childName = child.lastPathComponent
+            guard isDir, !ignoredDirs.contains(childName), !excludedSubprojectNames.contains(childName.lowercased()) else { continue }
+            parseCargoWorkspace(at: child, prefix: childName)
+            recordSubproject(relPath: childName)
+            if let grand = try? fm.contentsOfDirectory(at: child, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+                for g in grand {
+                    let gDir = (try? g.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    let gName = g.lastPathComponent
+                    guard gDir, !ignoredDirs.contains(gName), !excludedSubprojectNames.contains(gName.lowercased()) else { continue }
+                    recordSubproject(relPath: "\(childName)/\(gName)")
+                }
+            }
+        }
         return found.values.sorted { $0.relPath < $1.relPath }
+    }
+
+    private static func expandWorkspaceGlob(root: URL, pattern: String) -> [String] {
+        let clean = pattern.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard !clean.isEmpty, !clean.hasPrefix("!") else { return [] }
+        let fm = FileManager.default
+        if clean.hasSuffix("/*") {
+            let baseRel = String(clean.dropLast(2))
+            let baseURL = root.appendingPathComponent(baseRel)
+            guard let children = try? fm.contentsOfDirectory(at: baseURL, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else {
+                return []
+            }
+            return children.compactMap { child in
+                let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                guard isDir else { return nil }
+                return "\(baseRel)/\(child.lastPathComponent)"
+            }
+        }
+        return [clean]
     }
 
     private static func isLikelyProjectDir(_ dir: URL) -> Bool {
@@ -830,6 +1093,15 @@ public enum PolyglotExtractor {
         if fm.fileExists(atPath: dir.appendingPathComponent("package.json").path) { return "node" }
         if fm.fileExists(atPath: dir.appendingPathComponent("pyproject.toml").path) { return "python" }
         if fm.fileExists(atPath: dir.appendingPathComponent("go.mod").path) { return "go" }
+        if fm.fileExists(atPath: dir.appendingPathComponent("mkdocs.yml").path)
+            || fm.fileExists(atPath: dir.appendingPathComponent("docusaurus.config.js").path)
+            || fm.fileExists(atPath: dir.appendingPathComponent("docusaurus.config.ts").path)
+            || fm.fileExists(atPath: dir.appendingPathComponent(".vitepress").path)
+            || fm.fileExists(atPath: dir.appendingPathComponent("astro.config.mjs").path) { return "docs" }
+        if let items = try? fm.contentsOfDirectory(atPath: dir.path),
+           items.contains(where: { $0.hasSuffix(".csproj") || $0.hasSuffix(".fsproj") }) {
+            return "dotnet"
+        }
         if fm.fileExists(atPath: dir.appendingPathComponent(".dcosmos").path) { return "dcosmos" }
         return nil
     }
@@ -884,6 +1156,33 @@ public enum PolyglotExtractor {
               group < m.numberOfRanges,
               m.range(at: group).location != NSNotFound else { return nil }
         return ns.substring(with: m.range(at: group)).trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func captureAll(_ pattern: String, group: Int = 1, in text: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = text as NSString
+        return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+            guard group < m.numberOfRanges, m.range(at: group).location != NSNotFound else { return nil }
+            return ns.substring(with: m.range(at: group)).trimmingCharacters(in: .whitespaces)
+        }
+    }
+
+    private static func isStateEnumName(_ name: String) -> Bool {
+        let low = name.lowercased()
+        return low.hasSuffix("state") || low.hasSuffix("status") || low.hasSuffix("phase")
+    }
+
+    private static func appendSqlRefSymbols(in content: String, into symbols: inout [ExtractedSymbol]) {
+        let pattern = #"(?i)\b(?:FROM|INTO|UPDATE)\s+[`"\[]?([A-Za-z_][A-Za-z0-9_]*)[`"\]]?"#
+        let sqlKeywords: Set<String> = ["select", "where", "values", "set", "table", "if", "not", "null", "self", "import"]
+        var seen = Set<String>()
+        for tbl in captureAll(pattern, group: 1, in: content) {
+            let low = tbl.lowercased()
+            if sqlKeywords.contains(low) || low.count < 2 { continue }
+            if seen.insert(tbl).inserted {
+                symbols.append(ExtractedSymbol(name: tbl, kind: "sql_ref", line: 0, isPublic: false))
+            }
+        }
     }
 
     private static func inferCrateName(_ relPath: String) -> String? {

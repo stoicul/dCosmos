@@ -212,7 +212,12 @@ export interface ProjectAppearanceOverride {
   ambientEffectIntensity?: number | null;
 }
 
-export type DocsStorageMode = "existingRepo" | "separateRepo";
+export type DocsStorageMode = "dcosmos" | "existingRepo" | "separateRepo";
+
+export interface ProjectDocsStorageOverride {
+  docsStorageMode: DocsStorageMode;
+  docsRepoPath?: string | null;
+}
 
 export interface WorkspaceGroup {
   id: string;
@@ -242,6 +247,9 @@ export interface AppSettings {
   anchorStorage: "inline" | "sidecar";
   docsStorageMode: DocsStorageMode;
   docsRepoPath: string | null;
+  projectDocsStorage?: Record<string, ProjectDocsStorageOverride>;
+  aiProvider?: string | null;
+  aiModel?: string | null;
 }
 
 export interface OpenWorkspacePayload {

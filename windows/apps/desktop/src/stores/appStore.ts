@@ -13,6 +13,7 @@ import type {
   LocalAiCli,
   ManagedBlockPatch,
   ProjectAppearanceOverride,
+  ProjectDocsStorageOverride,
   UpdateStatus,
   WorkspaceEntry,
   WorkspaceGroup,
@@ -88,25 +89,142 @@ function dedupePaths(paths: string[], prepend?: string, max = 20): string[] {
   return out;
 }
 
+export interface ActiveAiTask {
+  id: string;
+  action: string;
+  provider: string;
+  model?: string | null;
+  status: "running" | "succeeded" | "failed";
+  startedAtMs: number;
+  finishedAtMs?: number | null;
+  lastLine?: string | null;
+  outputPath?: string | null;
+  folderPath?: string | null;
+  error?: string | null;
+}
+
 export interface ResolvedDocsStorage {
   mode: DocsStorageMode;
   docsRepoPath: string | null;
   isPinned: boolean;
-  scope: "workspace" | "global";
+  scope: "project" | "workspace" | "global";
   workspaceName: string | null;
+  projectPath?: string | null;
+  isDefaultDcosmos?: boolean;
+}
+
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+function slugifyScopeLabel(label: string): string {
+  const cleaned = label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  return cleaned || "default";
+}
+
+function repoBaseName(repoPath: string): string {
+  const parts = repoPath.replace(/[\\/]+$/, "").split(/[\\/]/);
+  return parts[parts.length - 1] || "repo";
+}
+
+export function computeDcosmosScopedDocsPath(
+  dcosmosDocsRoot: string,
+  scopePrefix: "global" | "workspace" | "repo",
+  key: string,
+  label: string
+): string {
+  const root = dcosmosDocsRoot.replace(/[\\/]+$/, "");
+  const sep = root.includes("\\") ? "\\" : "/";
+  const folder = `${scopePrefix}-${slugifyScopeLabel(label)}-${fnv1aHex(key)}`;
+  return `${root}${sep}${folder}`;
 }
 
 export function resolveDocsRepoConfig(
   settings: AppSettings,
   workspaces: WorkspaceEntry[],
-  activeRepo: string | null
+  activeRepo: string | null,
+  dcosmosDocsRoot = "dCosmos/docs"
 ): ResolvedDocsStorage {
   const activeGroup = (settings.workspaceGroups ?? []).find(
     (g) => g.id === settings.activeWorkspaceId
   );
+
+  // 1. Per-repo override takes highest precedence when an activeRepo is selected
+  if (activeRepo) {
+    const repoKey = normalizePathKey(activeRepo);
+    const repoOverride = (settings.projectDocsStorage ?? {})[repoKey];
+    if (repoOverride) {
+      const mode: DocsStorageMode = repoOverride.docsStorageMode ?? "dcosmos";
+      if (mode === "dcosmos") {
+        return {
+          mode: "dcosmos",
+          docsRepoPath: computeDcosmosScopedDocsPath(
+            dcosmosDocsRoot,
+            "repo",
+            repoKey,
+            repoBaseName(activeRepo)
+          ),
+          isPinned: true,
+          scope: "project",
+          workspaceName: activeGroup?.name ?? null,
+          projectPath: activeRepo,
+          isDefaultDcosmos: true,
+        };
+      }
+      if (mode === "existingRepo") {
+        const pinned = repoOverride.docsRepoPath?.trim() || null;
+        return {
+          mode: "existingRepo",
+          docsRepoPath: pinned ?? activeRepo,
+          isPinned: Boolean(pinned),
+          scope: "project",
+          workspaceName: activeGroup?.name ?? null,
+          projectPath: activeRepo,
+          isDefaultDcosmos: false,
+        };
+      }
+      const sepPath = repoOverride.docsRepoPath?.trim() || settings.docsRepoPath?.trim() || null;
+      return {
+        mode: "separateRepo",
+        docsRepoPath: sepPath,
+        isPinned: Boolean(sepPath),
+        scope: "project",
+        workspaceName: activeGroup?.name ?? null,
+        projectPath: activeRepo,
+        isDefaultDcosmos: false,
+      };
+    }
+  }
+
+  // 2. Active workspace group override
   if (activeGroup) {
     const mode: DocsStorageMode =
-      activeGroup.docsStorageMode ?? settings.docsStorageMode ?? "existingRepo";
+      activeGroup.docsStorageMode ?? settings.docsStorageMode ?? "dcosmos";
+    if (mode === "dcosmos") {
+      return {
+        mode: "dcosmos",
+        docsRepoPath: computeDcosmosScopedDocsPath(
+          dcosmosDocsRoot,
+          "workspace",
+          activeGroup.id,
+          activeGroup.name
+        ),
+        isPinned: false,
+        scope: "workspace",
+        workspaceName: activeGroup.name,
+        projectPath: null,
+        isDefaultDcosmos: true,
+      };
+    }
     const pinnedPath =
       activeGroup.docsRepoPath?.trim() ||
       (mode === "separateRepo" ? settings.docsRepoPath?.trim() : null) ||
@@ -118,6 +236,8 @@ export function resolveDocsRepoConfig(
         isPinned: true,
         scope: "workspace",
         workspaceName: activeGroup.name,
+        projectPath: null,
+        isDefaultDcosmos: false,
       };
     }
     const activeRepoInGroup =
@@ -133,10 +253,27 @@ export function resolveDocsRepoConfig(
       isPinned: false,
       scope: "workspace",
       workspaceName: activeGroup.name,
+      projectPath: null,
+      isDefaultDcosmos: false,
     };
   }
 
-  const mode: DocsStorageMode = settings.docsStorageMode ?? "existingRepo";
+  // 3. Global default (defaults to dCosmos App Storage)
+  const mode: DocsStorageMode = settings.docsStorageMode ?? "dcosmos";
+  if (mode === "dcosmos") {
+    const key = activeRepo ? normalizePathKey(activeRepo) : "global";
+    const label = activeRepo ? repoBaseName(activeRepo) : "global";
+    const prefix = activeRepo ? "repo" : "global";
+    return {
+      mode: "dcosmos",
+      docsRepoPath: computeDcosmosScopedDocsPath(dcosmosDocsRoot, prefix, key, label),
+      isPinned: false,
+      scope: "global",
+      workspaceName: null,
+      projectPath: activeRepo,
+      isDefaultDcosmos: true,
+    };
+  }
   const pinnedPath = settings.docsRepoPath?.trim() || null;
   return {
     mode,
@@ -144,6 +281,8 @@ export function resolveDocsRepoConfig(
     isPinned: Boolean(pinnedPath),
     scope: "global",
     workspaceName: null,
+    projectPath: activeRepo,
+    isDefaultDcosmos: false,
   };
 }
 
@@ -163,6 +302,7 @@ export function getActiveWorkspaceProjects(
 
 interface AppState {
   settings: AppSettings;
+  dcosmosDocsRoot: string;
   workspaces: WorkspaceEntry[];
   openTabs: string[];
   activeRepo: string | null;
@@ -203,6 +343,7 @@ interface AppState {
   loading: boolean;
   error: string | null;
   toast: string | null;
+  activeAiTask: ActiveAiTask | null;
   debugConsoleOpen: boolean;
   debugLogs: DebugLogEntry[];
   appVersion: string;
@@ -256,6 +397,10 @@ interface AppState {
     docsStorageMode?: DocsStorageMode;
     docsRepoPath?: string | null;
   }) => Promise<void>;
+  setProjectDocsStorage: (
+    projectPath: string,
+    override: ProjectDocsStorageOverride | null
+  ) => Promise<void>;
   createSeparateDocsRepo: (
     parentDir: string,
     name: string,
@@ -294,6 +439,16 @@ interface AppState {
   openAddProjectModal: (tab?: AddProjectTab) => void;
   closeAddProjectModal: () => void;
   showToast: (msg: string) => void;
+  beginAiTask: (params: {
+    action: string;
+    provider: string;
+    model?: string | null;
+    folderPath?: string | null;
+  }) => void;
+  updateAiTaskLog: (line: string) => void;
+  finishAiTask: (outputPath?: string | null, folderPath?: string | null) => void;
+  failAiTask: (error: string) => void;
+  dismissAiTask: () => void;
   setDebugConsoleOpen: (open: boolean) => void;
   toggleDebugConsole: () => void;
   appendDebugLog: (
@@ -308,6 +463,7 @@ interface AppState {
 
 export const useAppStore = create<AppState>((set, get) => ({
   settings: DEFAULT_SETTINGS,
+  dcosmosDocsRoot: "dCosmos/docs",
   workspaces: [],
   openTabs: [],
   activeRepo: null,
@@ -348,6 +504,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   loading: false,
   error: null,
   toast: null,
+  activeAiTask: null,
   debugConsoleOpen: false,
   debugLogs: [],
   appVersion: "0.4.0",
@@ -428,16 +585,20 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   bootstrap: async () => {
-    const raw = await dcosmosBridge.loadSettings();
+    const [raw, dcosmosDocsRoot] = await Promise.all([
+      dcosmosBridge.loadSettings(),
+      dcosmosBridge.getDcosmosDocsRoot().catch(() => "dCosmos/docs"),
+    ]);
     const settings: AppSettings = {
       ...DEFAULT_SETTINGS,
       ...raw,
       projectAppearances: raw.projectAppearances ?? {},
+      projectDocsStorage: raw.projectDocsStorage ?? {},
       workspaceGroups: raw.workspaceGroups ?? [],
       activeWorkspaceId: raw.activeWorkspaceId ?? null,
       hiddenRepos: raw.hiddenRepos ?? [],
     };
-    set({ settings });
+    set({ settings, dcosmosDocsRoot });
     if (settings.backdropEffect) {
       await dcosmosBridge.applyBackdropEffect(settings.backdropEffect);
     }
@@ -891,23 +1052,46 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (activeId && (cur.workspaceGroups ?? []).some((g) => g.id === activeId)) {
       const nextGroups = (cur.workspaceGroups ?? []).map((g) => {
         if (g.id !== activeId) return g;
+        const clearPath =
+          partial.docsStorageMode === "dcosmos" && partial.docsRepoPath === undefined;
         return {
           ...g,
           ...(partial.docsStorageMode !== undefined
             ? { docsStorageMode: partial.docsStorageMode }
             : {}),
-          ...(partial.docsRepoPath !== undefined ? { docsRepoPath: partial.docsRepoPath } : {}),
+          ...(clearPath
+            ? { docsRepoPath: null }
+            : partial.docsRepoPath !== undefined
+              ? { docsRepoPath: partial.docsRepoPath }
+              : {}),
         };
       });
       await get().updateSettings({ workspaceGroups: nextGroups });
     } else {
+      const clearPath =
+        partial.docsStorageMode === "dcosmos" && partial.docsRepoPath === undefined;
       await get().updateSettings({
         ...(partial.docsStorageMode !== undefined
           ? { docsStorageMode: partial.docsStorageMode }
           : {}),
-        ...(partial.docsRepoPath !== undefined ? { docsRepoPath: partial.docsRepoPath } : {}),
+        ...(clearPath
+          ? { docsRepoPath: null }
+          : partial.docsRepoPath !== undefined
+            ? { docsRepoPath: partial.docsRepoPath }
+            : {}),
       });
     }
+  },
+
+  setProjectDocsStorage: async (projectPath, override) => {
+    const key = normalizePathKey(projectPath);
+    const next = { ...(get().settings.projectDocsStorage ?? {}) };
+    if (override) {
+      next[key] = override;
+    } else {
+      delete next[key];
+    }
+    await get().updateSettings({ projectDocsStorage: next });
   },
 
   createSeparateDocsRepo: async (parentDir, name, template) => {
@@ -1197,6 +1381,59 @@ export const useAppStore = create<AppState>((set, get) => ({
     }, 3200);
   },
 
+  beginAiTask: ({ action, provider, model, folderPath }) =>
+    set({
+      activeAiTask: {
+        id: `${Date.now()}`,
+        action,
+        provider,
+        model: model?.trim() || null,
+        status: "running",
+        startedAtMs: Date.now(),
+        finishedAtMs: null,
+        lastLine: `Starting ${provider}…`,
+        outputPath: null,
+        folderPath: folderPath ?? null,
+        error: null,
+      },
+    }),
+
+  updateAiTaskLog: (line) =>
+    set((s) => {
+      const clean = line.trim();
+      if (!clean || !s.activeAiTask || s.activeAiTask.status !== "running") return s;
+      return { activeAiTask: { ...s.activeAiTask, lastLine: clean } };
+    }),
+
+  finishAiTask: (outputPath, folderPath) =>
+    set((s) => {
+      if (!s.activeAiTask) return s;
+      return {
+        activeAiTask: {
+          ...s.activeAiTask,
+          status: "succeeded",
+          finishedAtMs: Date.now(),
+          outputPath: outputPath ?? s.activeAiTask.outputPath,
+          folderPath: folderPath ?? s.activeAiTask.folderPath,
+        },
+      };
+    }),
+
+  failAiTask: (error) =>
+    set((s) => {
+      if (!s.activeAiTask) return s;
+      return {
+        activeAiTask: {
+          ...s.activeAiTask,
+          status: "failed",
+          finishedAtMs: Date.now(),
+          error,
+        },
+      };
+    }),
+
+  dismissAiTask: () => set({ activeAiTask: null }),
+
   setDebugConsoleOpen: (debugConsoleOpen) => set({ debugConsoleOpen }),
   toggleDebugConsole: () => set((s) => ({ debugConsoleOpen: !s.debugConsoleOpen })),
   appendDebugLog: (source, level, message, timestampMs) =>
@@ -1209,7 +1446,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         message,
       };
       const next = [...s.debugLogs, entry];
-      return { debugLogs: next.length > 400 ? next.slice(next.length - 400) : next };
+      const nextTask =
+        source === "agent" && s.activeAiTask?.status === "running" && message.trim()
+          ? { ...s.activeAiTask, lastLine: message.trim() }
+          : s.activeAiTask;
+      return {
+        debugLogs: next.length > 400 ? next.slice(next.length - 400) : next,
+        activeAiTask: nextTask,
+      };
     }),
   clearDebugLogs: () => set({ debugLogs: [] }),
 

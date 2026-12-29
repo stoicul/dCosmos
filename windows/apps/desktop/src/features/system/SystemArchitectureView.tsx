@@ -107,6 +107,9 @@ interface SysNode {
   role: SysRole;
   zone?: ExecutionZone;
   zoneLabel?: string;
+  subgraphId?: string;
+  subgraphLabel?: string;
+  boundPath?: string;
   icon?: ServiceIconKind;
   color: string;
   repoPath?: string;
@@ -145,22 +148,79 @@ const ROLE_META: Record<SysRole, { label: string; color: string; bg: string }> =
   output: { label: "OUTPUT", color: "#38bdf8", bg: "#0c2233" },
 };
 
-function displayRoleLabel(node: Pick<SysNode, "role" | "zone">): string {
-  if (node.role === "queue" && node.zone === "local") {
-    return "LOCAL BUS";
+function displayRoleLabel(node: Pick<SysNode, "role" | "zone" | "icon">): string {
+  if (node.role === "queue") {
+    return node.zone === "local" ? "LOCAL BUS" : "QUEUE";
   }
+  if (node.role === "database") {
+    if (node.icon === "kv") return "CACHE";
+    if (node.icon === "storage") return "STORAGE";
+    return "DATA";
+  }
+  if (node.role === "service") {
+    if (node.icon === "worker") return "COMPUTE";
+    if (node.icon === "api") return "API";
+    if (node.icon === "auth") return "AUTH";
+    if (node.icon === "mail") return "MAIL";
+    if (node.icon === "ai") return "AI";
+    if (node.icon === "cron") return "CRON";
+  }
+  if (node.role === "cli") return "CI / IAC";
   return ROLE_META[node.role].label;
+}
+
+function splitRichLabel(raw: string): { title: string; subtitle: string | null } {
+  const normalized = raw
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"');
+  const parts = normalized
+    .split("\n")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return { title: raw.trim(), subtitle: null };
+  const cleanedTitle = parts[0].replace(/^[^\p{L}\p{N}_(/]+/u, "").trim() || parts[0];
+  return {
+    title: cleanedTitle,
+    subtitle: parts.length > 1 ? parts.slice(1).join(" · ") : null,
+  };
+}
+
+function roleColorForNode(role: SysRole, icon: ServiceIconKind): string {
+  if (role === "client" || role === "trigger") return "#facc15";
+  if (role === "queue") return "#fb923c";
+  if (role === "database") {
+    if (icon === "kv") return "#22d3ee";
+    if (icon === "storage") return "#2dd4bf";
+    return "#34d399";
+  }
+  if (role === "service" || role === "step") {
+    if (icon === "api" || icon === "worker") return "#38bdf8";
+    if (icon === "auth") return "#f472b6";
+    if (icon === "ai") return "#a78bfa";
+    if (icon === "mail") return "#fb923c";
+    return "#818cf8";
+  }
+  return ROLE_META[role].color;
 }
 
 function classifyRole(label: string, shape: string): { role: SysRole; layer: 0 | 1 | 2 } {
   const low = label.toLowerCase();
-  if (shape.startsWith("{")) {
+  // Check hexagon queue syntax `{{...}}` BEFORE single-brace diamond `{...}`!
+  if (shape.startsWith("{{") || shape === "hexagon") {
+    return { role: "queue", layer: 2 };
+  }
+  if (shape.startsWith("{") || shape === "diamond") {
     return { role: "decision", layer: 0 };
   }
   if (
-    /\b(?:users?|developers?|clients?|browsers?|triggers?|incoming)\b/.test(low) ||
+    /\b(?:users?|developers?|clients?|browsers?|portals?|frontends?|admin\s+ui|cloudfront|cdn|triggers?|incoming)\b/.test(low) ||
     /\bedge(?:\s+entry|\s+client)?\b/.test(low) ||
-    shape.startsWith("([")
+    shape.startsWith("([") ||
+    shape === "stadium"
   ) {
     return { role: "client", layer: 0 };
   }
@@ -168,27 +228,30 @@ function classifyRole(label: string, shape: string): { role: SysRole; layer: 0 |
     return { role: "error", layer: 2 };
   }
   if (
-    /\b(?:db|database|postgres(?:ql)?|mysql|sqlite|redis|mongo(?:db)?|cache|symbol-cache|kv|d1|r2|jsonl|log)\b/.test(
+    /\b(?:queue|queues|sqs|sns|eventbridge|event\s+bridge|kinesis|step\s+functions?|service\s+bus|kafka|rabbitmq|pubsub|pub\/sub|nats|bullmq|dlq|topic|stream|broker)\b/.test(
       low
     ) ||
-    shape.startsWith("[(")
-  ) {
-    return { role: "database", layer: 2 };
-  }
-  if (
-    /\b(?:queue|queues|kafka|rabbitmq|sqs|pubsub|pub\/sub|nats|bullmq|broker)\b/.test(low) ||
     /\b(?:event|message)[\s_-]?bus\b/.test(low)
   ) {
     return { role: "queue", layer: 2 };
   }
-  if (/\b(?:cli|executable|terminal|codex|claude code|gemini cli|mcp)\b/.test(low)) {
+  if (
+    /\b(?:db|database|postgres(?:ql)?|rds|aurora|mysql|sqlite|redis|elasticache|memcached|mongo(?:db)?|dynamodb|cosmosdb|cosmos\s+db|clickhouse|olap|snowflake|bigquery|redshift|athena|opensearch|elasticsearch|warehouse|cache|symbol-cache|kv|d1|r2|s3|gcs|blob|bucket|storage|jsonl|log)\b/.test(
+      low
+    ) ||
+    shape.startsWith("[(") ||
+    shape === "cylinder"
+  ) {
+    return { role: "database", layer: 2 };
+  }
+  if (/\b(?:cli|executable|terminal|pulumi|terraform|cdk|github\s+actions?|ci\/cd|pipeline|codex|claude code|gemini cli|mcp)\b/.test(low)) {
     return { role: "cli", layer: 1 };
   }
   if (/\b(?:docs?|markdown|mdx|mermaid|wiki|toml|config)\b/.test(low)) {
     return { role: "docs", layer: 2 };
   }
   if (
-    /\b(?:cloud|aws|azure|gcp|external|github actions?|github api|github rest)\b/.test(low) ||
+    /\b(?:stripe|resend|sendgrid|openai|anthropic|twilio|datadog|sentry|external|saas|3rd[\s-]?party)\b/.test(low) ||
     (/\bapi\b/.test(low) && /\b(?:3rd|ext|external)\b/.test(low))
   ) {
     return { role: "cloud", layer: 2 };
@@ -434,41 +497,71 @@ function drawRoleNode(
   ctx.textAlign = "center";
   ctx.fillStyle = isLight ? "#0f172a" : "#f8fafc";
   ctx.font = `600 ${Math.max(8, 10.5 * scale).toFixed(1)}px Inter, 'Segoe UI', sans-serif`;
-  ctx.fillText(node.label.slice(0, 21), cx, cy + 3 * scale);
+  ctx.fillText(node.label.slice(0, 26), cx, cy + 3 * scale);
 
   if (scale >= 0.44) {
     ctx.fillStyle = isLight ? "#475569" : "#94a3b8";
     ctx.font = `${Math.max(7, 8.5 * scale).toFixed(1)}px 'JetBrains Mono', monospace`;
-    ctx.fillText(node.subtitle.slice(0, 23), cx, cy + 15 * scale);
+    ctx.fillText(node.subtitle.slice(0, 32), cx, cy + 15 * scale);
   }
 
   ctx.restore();
 }
 
 function parseMermaidTopology(rawMd: string): { nodes: SysNode[]; edges: SysEdge[] } {
-  const start = rawMd.indexOf("```mermaid");
+  const cleanedMd = rawMd.replace(/[\u200B\uFEFF]/g, "");
+  const start = cleanedMd.indexOf("```mermaid");
   if (start === -1) return { nodes: [], edges: [] };
-  const after = rawMd.indexOf("\n", start);
-  const end = rawMd.indexOf("```", after);
+  const after = cleanedMd.indexOf("\n", start);
+  const end = cleanedMd.indexOf("```", after);
   if (after === -1 || end === -1) return { nodes: [], edges: [] };
-  const block = rawMd.slice(after + 1, end);
+  const block = cleanedMd.slice(after + 1, end);
   const iconOverrides = parseIconDirectives(block);
   const zoneOverrides = parseZoneDirectives(block);
+  const bindPaths = new Map<string, string>();
+  const bindRe = /%%\s*@dcosmos-bind\s+([a-zA-Z0-9_-]+)([^\n\r]*)/gi;
+  let bm: RegExpExecArray | null;
+  while ((bm = bindRe.exec(block)) !== null) {
+    const pMatch = /path="([^"]+)"/i.exec(bm[2]);
+    if (pMatch?.[1]) bindPaths.set(bm[1].trim(), pMatch[1].trim());
+  }
 
   const nodeMap = new Map<string, SysNode>();
   const edges: SysEdge[] = [];
   let activeSubgraph: { id: string; kind: ExecutionZone; label: string } | null = null;
 
+  const cleanShapeLabel = (s: string) =>
+    s
+      .replace(/^\[\(/, "")
+      .replace(/\)\]$/, "")
+      .replace(/^\(\[/, "")
+      .replace(/\]\)$/, "")
+      .replace(/^\{\{/, "")
+      .replace(/\}\}$/, "")
+      .replace(/^\[\[/, "")
+      .replace(/\]\]$/, "")
+      .replace(/^\{/, "")
+      .replace(/\}$/, "")
+      .replace(/^\[/, "")
+      .replace(/\]$/, "")
+      .replace(/^\(/, "")
+      .replace(/\)$/, "")
+      .replace(/^["']|["']$/g, "")
+      .trim();
+
   const ensureNode = (rawId: string, rawLabel?: string, shape = ""): string => {
     const id = rawId.trim().replace(/[^a-zA-Z0-9_-]/g, "");
     if (!id) return "";
+    const rich = rawLabel ? splitRichLabel(rawLabel) : null;
     if (!nodeMap.has(id)) {
-      const label = (rawLabel ?? id).replace(/^["']|["']$/g, "").trim() || id;
-      const { role, layer } = classifyRole(label, shape);
+      const label = rich?.title || id;
+      const hintText = `${label} ${rich?.subtitle ?? ""}`;
+      const { role, layer } = classifyRole(hintText, shape);
       const meta = ROLE_META[role];
-      const subtitle = role === "client" ? "entry" : role === "service" ? "service" : meta.label.toLowerCase();
-      const zone = activeSubgraph?.kind ?? inferExecutionZone(label, subtitle, role);
+      const zone = activeSubgraph?.kind ?? inferExecutionZone(label, rich?.subtitle ?? "", role);
       const zoneLabel = activeSubgraph?.label ?? ZONE_STYLE[zone].label;
+      const subtitle = rich?.subtitle ?? (activeSubgraph?.label || (role === "client" ? "entry" : meta.label.toLowerCase()));
+      const icon = iconOverrides.get(id) ?? inferServiceIcon(label, subtitle, role);
       nodeMap.set(id, {
         id,
         label,
@@ -477,25 +570,57 @@ function parseMermaidTopology(rawMd: string): { nodes: SysNode[]; edges: SysEdge
         role,
         zone,
         zoneLabel,
-        icon: iconOverrides.get(id) ?? inferServiceIcon(label, subtitle, role),
-        color: meta.color,
+        subgraphId: activeSubgraph?.id,
+        subgraphLabel: activeSubgraph?.label,
+        boundPath: bindPaths.get(id),
+        icon,
+        color: roleColorForNode(role, icon),
       });
-    } else if (activeSubgraph) {
+    } else {
       const existing = nodeMap.get(id)!;
-      existing.zone = activeSubgraph.kind;
-      existing.zoneLabel = activeSubgraph.label;
+      if (rich?.title && existing.label === existing.id) {
+        const hintText = `${rich.title} ${rich.subtitle ?? ""}`;
+        const { role, layer } = classifyRole(hintText, shape);
+        const icon = iconOverrides.get(id) ?? inferServiceIcon(rich.title, rich.subtitle ?? "", role);
+        existing.label = rich.title;
+        if (rich.subtitle) existing.subtitle = rich.subtitle;
+        existing.role = role;
+        existing.layer = layer;
+        existing.icon = icon;
+        existing.color = roleColorForNode(role, icon);
+      }
+      if (activeSubgraph && !existing.subgraphId) {
+        existing.zone = activeSubgraph.kind;
+        existing.zoneLabel = activeSubgraph.label;
+        existing.subgraphId = activeSubgraph.id;
+        existing.subgraphLabel = activeSubgraph.label;
+      }
     }
     return id;
   };
 
+  const SHAPE_PAT =
+    "\\(\\[[^\\]]*\\]\\)|\\[\\([^\\)]*\\)\\]|\\{\\{[^\\}]*\\}\\}|\\[\\[[^\\]]*\\]\\]|\\{[^\\}]*\\}|\\[[^\\]]*\\]|\\([^\\)]*\\)";
+  const edgeRe = new RegExp(
+    `^([a-zA-Z0-9_-]+)(?:\\s*(${SHAPE_PAT}))?\\s*(-->|-.->|==>)(?:\\|([^|]*)\\|)?\\s*([a-zA-Z0-9_-]+)(?:\\s*(${SHAPE_PAT}))?`
+  );
+  const standaloneRe = new RegExp(`^([a-zA-Z0-9_-]+)\\s*(${SHAPE_PAT})$`);
+
   let edgeIdx = 0;
   for (const line of block.split(/\r?\n/)) {
     const trimmed = line.trim();
+    const low = trimmed.toLowerCase();
     if (
       !trimmed ||
       trimmed.startsWith("%%") ||
-      trimmed.startsWith("flowchart") ||
-      trimmed.startsWith("graph")
+      low.startsWith("flowchart") ||
+      low.startsWith("graph ") ||
+      low.startsWith("direction ") ||
+      low.startsWith("classdef ") ||
+      low.startsWith("class ") ||
+      low.startsWith("style ") ||
+      low.startsWith("linkstyle ") ||
+      low.startsWith("click ")
     ) {
       continue;
     }
@@ -523,26 +648,11 @@ function parseMermaidTopology(rawMd: string): { nodes: SysNode[]; edges: SysEdge
       activeSubgraph = null;
       continue;
     }
-    const edgeMatch =
-      /^([a-zA-Z0-9_-]+)(?:\s*(\[\([^\]]*\)\]|\(\[[^\]]*\]\)|\{[^}]*\}|\[[^\]]*\]|\([^)]*\)))?\s*(?:-->|-.->|==>)(?:\|([^|]*)\|)?\s*([a-zA-Z0-9_-]+)(?:\s*(\[\([^\]]*\)\]|\(\[[^\]]*\]\)|\{[^}]*\}|\[[^\]]*\]|\([^)]*\)))?/.exec(
-        trimmed
-      );
+    const edgeMatch = edgeRe.exec(trimmed);
     if (edgeMatch) {
-      const [, aId, aShape = "", eLabel, bId, bShape = ""] = edgeMatch;
-      const cleanLabel = (s: string) =>
-        s
-          .replace(/^\[\(/, "")
-          .replace(/\)\]$/, "")
-          .replace(/^\(\[/, "")
-          .replace(/\]\)$/, "")
-          .replace(/^\{/, "")
-          .replace(/\}$/, "")
-          .replace(/^\[/, "")
-          .replace(/\]$/, "")
-          .replace(/^\(/, "")
-          .replace(/\)$/, "");
-      const from = ensureNode(aId, aShape ? cleanLabel(aShape) : undefined, aShape);
-      const to = ensureNode(bId, bShape ? cleanLabel(bShape) : undefined, bShape);
+      const [, aId, aShape = "", arrow, eLabel, bId, bShape = ""] = edgeMatch;
+      const from = ensureNode(aId, aShape ? cleanShapeLabel(aShape) : undefined, aShape);
+      const to = ensureNode(bId, bShape ? cleanShapeLabel(bShape) : undefined, bShape);
       if (from && to) {
         const lbl = eLabel?.trim() || undefined;
         const lowLbl = lbl?.toLowerCase() ?? "";
@@ -553,9 +663,17 @@ function parseMermaidTopology(rawMd: string): { nodes: SysNode[]; edges: SysEdge
             ? "branch_true"
             : lowLbl === "no" || lowLbl === "false"
             ? "branch_false"
+            : arrow === "-.->"
+            ? "async"
             : "flow";
         edges.push({ id: `m_${edgeIdx++}_${from}_${to}`, from, to, label: lbl, kind });
       }
+      continue;
+    }
+    const soloMatch = standaloneRe.exec(trimmed);
+    if (soloMatch) {
+      const [, nId, nShape] = soloMatch;
+      ensureNode(nId, cleanShapeLabel(nShape), nShape);
     }
   }
 
@@ -693,9 +811,10 @@ export const SystemArchitectureView: React.FC = () => {
   const drillStack = useAppStore((s) => s.systemDrillStack);
   const setDrillStack = useAppStore((s) => s.setSystemDrillStack);
 
+  const dcosmosDocsRoot = useAppStore((s) => s.dcosmosDocsRoot);
   const docsStorage = useMemo(
-    () => resolveDocsRepoConfig(settings, workspaces, activeRepo),
-    [settings, workspaces, activeRepo]
+    () => resolveDocsRepoConfig(settings, workspaces, activeRepo, dcosmosDocsRoot),
+    [settings, workspaces, activeRepo, dcosmosDocsRoot]
   );
   const systemDocsRepo = docsStorage.docsRepoPath;
   const pinnedElementDocsRepo = docsStorage.isPinned ? docsStorage.docsRepoPath : null;
@@ -1034,10 +1153,14 @@ export const SystemArchitectureView: React.FC = () => {
   useEffect(() => {
     void loadLocalAiClisOnce().then((list) => {
       setClis(list);
-      const firstAvail = list.find((c) => c.available);
+      const preferred = settings.aiProvider;
+      const matchPreferred = preferred
+        ? list.find((c) => c.id === preferred && c.available)
+        : undefined;
+      const firstAvail = matchPreferred ?? list.find((c) => c.available);
       if (firstAvail) setSelectedCli(firstAvail.id);
     });
-  }, [loadLocalAiClisOnce]);
+  }, [loadLocalAiClisOnce, settings.aiProvider]);
 
   // Reset transient System Architecture state whenever the user switches workspaces.
   const prevWorkspaceIdRef = useRef<string | null | undefined>(settings.activeWorkspaceId);
@@ -1188,7 +1311,20 @@ export const SystemArchitectureView: React.FC = () => {
       const matchedPaths = new Set<string>();
       const linkedNodes = parsed.nodes.map((n) => {
         const lowLabel = n.label.toLowerCase();
-        const match = workspaces.find((ws) => lowLabel.includes(ws.name.toLowerCase()));
+        const bound = n.boundPath?.toLowerCase();
+        const match =
+          (bound
+            ? workspaces.find(
+                (ws) =>
+                  ws.name.toLowerCase() === bound ||
+                  ws.path.replace(/\\/g, "/").toLowerCase().endsWith(`/${bound}`)
+              )
+            : undefined) ??
+          workspaces.find(
+            (ws) =>
+              lowLabel.includes(ws.name.toLowerCase()) ||
+              (lowLabel.length >= 4 && ws.name.toLowerCase().includes(lowLabel))
+          );
         if (match) matchedPaths.add(match.path);
         return match ? { ...n, repoPath: match.path } : n;
       });
@@ -2092,7 +2228,11 @@ export const SystemArchitectureView: React.FC = () => {
             Boolean(activeTrace && !isTraced) ||
             Boolean(curHovered && !activeTrace && !isHoverEdge);
 
-          const baseColor = edgeColorForKind(e.kind, isTraced || isHoverEdge);
+          const isAsync =
+            e.kind === "async" ||
+            visibleTopology.nodes.find((n) => n.id === e.from)?.role === "queue" ||
+            visibleTopology.nodes.find((n) => n.id === e.to)?.role === "queue";
+          const baseColor = edgeColorForKind(isAsync ? "async" : e.kind, isTraced || isHoverEdge);
           ctx.save();
           if (isDimmed) ctx.globalAlpha = 0.18;
 
@@ -2100,15 +2240,19 @@ export const SystemArchitectureView: React.FC = () => {
           let p1: { x: number; y: number };
           let p2: { x: number; y: number };
           let p3: { x: number; y: number };
-          if (visibleTopology.isFlowchart2D) {
-            p0 = { x: a.x + 82, y: a.y };
-            p3 = { x: b.x - 82, y: b.y };
-            const spanX = Math.max(48, Math.abs(p3.x - p0.x) * 0.5);
-            p1 = { x: p0.x + spanX, y: p0.y };
-            p2 = { x: p3.x - spanX, y: p3.y };
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          if (visibleTopology.isFlowchart2D || Math.abs(dx) >= Math.abs(dy) * 1.15) {
+            const goingRight = dx >= 0;
+            p0 = { x: a.x + (goingRight ? 82 : -82), y: a.y };
+            p3 = { x: b.x + (goingRight ? -82 : 82), y: b.y };
+            const spanX = Math.max(48, Math.abs(p3.x - p0.x) * 0.45);
+            p1 = { x: p0.x + (goingRight ? spanX : -spanX), y: p0.y };
+            p2 = { x: p3.x + (goingRight ? -spanX : spanX), y: p3.y };
           } else {
-            p0 = { x: a.x, y: a.y + 26 };
-            p3 = { x: b.x, y: b.y - 26 };
+            const goingDown = dy >= 0;
+            p0 = { x: a.x, y: a.y + (goingDown ? 26 : -26) };
+            p3 = { x: b.x, y: b.y + (goingDown ? -26 : 26) };
             const midY = (p0.y + p3.y) * 0.5;
             p1 = { x: p0.x, y: midY };
             p2 = { x: p3.x, y: midY };
@@ -2124,13 +2268,15 @@ export const SystemArchitectureView: React.FC = () => {
             ctx.stroke();
           }
 
-          // Core spline filament
+          // Core spline filament (dashed for async/queue edges)
           ctx.beginPath();
+          if (isAsync) ctx.setLineDash([6, 4]);
           ctx.moveTo(p0.x, p0.y);
           ctx.bezierCurveTo(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
           ctx.strokeStyle = baseColor;
-          ctx.lineWidth = isTraced ? 2.6 : isHoverEdge ? 2.2 : 1.6;
+          ctx.lineWidth = isTraced ? 2.6 : isHoverEdge ? 2.2 : 1.45;
           ctx.stroke();
+          ctx.setLineDash([]);
 
           // Docked port sockets & arrowhead
           drawPortPin(ctx, p0.x, p0.y, 3.1, baseColor, true, isTraced || isHoverEdge, isLight);
@@ -2156,23 +2302,28 @@ export const SystemArchitectureView: React.FC = () => {
             );
           }
 
-          const mx = (p0.x + 3 * p1.x + 3 * p2.x + p3.x) / 8;
-          const my = (p0.y + 3 * p1.y + 3 * p2.y + p3.y) / 8;
-          if (e.label) {
-            drawPillLabel(ctx, e.label, mx, my, baseColor, isLight, "600 9px 'JetBrains Mono', monospace");
-          } else if (useZonePlanes) {
-            const na = visibleTopology.nodes.find((n) => n.id === e.from);
-            const nb = visibleTopology.nodes.find((n) => n.id === e.to);
-            if (na?.zone && nb?.zone && na.zone !== nb.zone) {
-              drawPillLabel(
-                ctx,
-                `${na.zone.toUpperCase()} → ${nb.zone.toUpperCase()}`,
-                mx,
-                my,
-                "#38bdf8",
-                isLight,
-                "600 8px 'JetBrains Mono', monospace"
-              );
+          // Show protocol/zone edge labels only when highlighted (prevents clutter on large maps)
+          const showLabel =
+            isTraced || isHoverEdge || visibleTopology.edges.length <= 10;
+          if (showLabel) {
+            const mx = (p0.x + 3 * p1.x + 3 * p2.x + p3.x) / 8;
+            const my = (p0.y + 3 * p1.y + 3 * p2.y + p3.y) / 8;
+            if (e.label) {
+              drawPillLabel(ctx, e.label, mx, my, baseColor, isLight, "600 9px 'JetBrains Mono', monospace");
+            } else if (useZonePlanes) {
+              const na = visibleTopology.nodes.find((n) => n.id === e.from);
+              const nb = visibleTopology.nodes.find((n) => n.id === e.to);
+              if (na?.zone && nb?.zone && na.zone !== nb.zone) {
+                drawPillLabel(
+                  ctx,
+                  `${na.zone.toUpperCase()} → ${nb.zone.toUpperCase()}`,
+                  mx,
+                  my,
+                  "#38bdf8",
+                  isLight,
+                  "600 8px 'JetBrains Mono', monospace"
+                );
+              }
             }
           }
           ctx.restore();
@@ -2513,6 +2664,18 @@ export const SystemArchitectureView: React.FC = () => {
       return;
     }
     const useMode = modeOverride ?? explainMode;
+    const actionLabel =
+      currentCrumb.kind === "system" && !modeOverride && (useMode === "logic-flow" || (useMode === "summary" && !archRaw))
+        ? "Generating System Architecture"
+        : currentCrumb.kind !== "system" && useMode === "logic-flow"
+          ? `Generating logic flow for ${currentCrumb.elementName}`
+          : `Explaining ${currentCrumb.kind === "system" ? currentCrumb.label : currentCrumb.elementName}`;
+    useAppStore.getState().beginAiTask({
+      action: actionLabel,
+      provider: selectedCli,
+      model: settings.aiModel,
+      folderPath: docsTargetRepo,
+    });
     setGenerating(true);
     try {
       if (currentCrumb.kind === "system" && !modeOverride && useMode === "logic-flow") {
@@ -2520,26 +2683,30 @@ export const SystemArchitectureView: React.FC = () => {
         await dcosmosBridge.generateSystemMapWithCli(
           docsTargetRepo,
           selectedCli,
-          workspaces.map((w) => w.path)
+          workspaces.map((w) => w.path),
+          settings.aiModel
         );
         const raw = await dcosmosBridge
           .readDocFile(docsTargetRepo, "docs/architecture.md")
           .catch(() => "");
         if (raw) setArchRaw(raw);
         await refreshActiveRepo();
+        useAppStore.getState().finishAiTask("docs/architecture.md", docsTargetRepo);
         showToast("Updated docs/architecture.md via " + selectedCli);
       } else if (currentCrumb.kind === "system" && !modeOverride && useMode === "summary" && !archRaw) {
         showToast(`Running ${selectedCli} — generating system map & icons…`);
         await dcosmosBridge.generateSystemMapWithCli(
           docsTargetRepo,
           selectedCli,
-          workspaces.map((w) => w.path)
+          workspaces.map((w) => w.path),
+          settings.aiModel
         );
         const raw = await dcosmosBridge
           .readDocFile(docsTargetRepo, "docs/architecture.md")
           .catch(() => "");
         if (raw) setArchRaw(raw);
         await refreshActiveRepo();
+        useAppStore.getState().finishAiTask("docs/architecture.md", docsTargetRepo);
         showToast("Updated docs/architecture.md via " + selectedCli);
       } else if (currentCrumb.kind !== "system" && useMode === "logic-flow") {
         const elName = currentCrumb.elementName;
@@ -2550,11 +2717,13 @@ export const SystemArchitectureView: React.FC = () => {
           elName,
           scope,
           selectedCli,
-          pinnedElementDocsRepo
+          pinnedElementDocsRepo,
+          settings.aiModel
         );
         const raw = await dcosmosBridge.readDocFile(pinnedElementDocsRepo ?? codeTargetRepo ?? docsTargetRepo, relDoc);
         setAiFlowRaw(raw);
         setUseAiFlowOverlay(true);
+        useAppStore.getState().finishAiTask(relDoc, pinnedElementDocsRepo ?? codeTargetRepo ?? docsTargetRepo);
         showToast(`Generated ${relDoc} via ${selectedCli}`);
       } else {
         const elName =
@@ -2569,15 +2738,18 @@ export const SystemArchitectureView: React.FC = () => {
           useMode,
           currentSourceFiles,
           selectedCli,
-          effectiveDocsRepo
+          effectiveDocsRepo,
+          settings.aiModel
         );
         setMemoryNote(note);
         setMemoryDraft(note.body);
         setMemoryEditing(false);
         setMemoryOpen(true);
+        useAppStore.getState().finishAiTask(note.relPath, effectiveDocsRepo ?? codeTargetRepo ?? docsTargetRepo);
         showToast(`Saved ${useMode} memory to ${note.relPath}`);
       }
     } catch (err) {
+      useAppStore.getState().failAiTask(String(err));
       appendDebugLog("agent", "error", String(err));
       showToast(String(err));
     } finally {
@@ -3806,7 +3978,7 @@ export const SystemArchitectureView: React.FC = () => {
                             const rp = activeDrillRepo ?? activeRepo!;
                             setExplainingWip(true);
                             void dcosmosBridge
-                              .explainWipWithCli(rp, selectedCli)
+                              .explainWipWithCli(rp, selectedCli, settings.aiModel)
                               .then((text) => {
                                 setWipReport((prev) =>
                                   prev ? { ...prev, aiWipSummary: text } : prev
@@ -3884,7 +4056,11 @@ export const SystemArchitectureView: React.FC = () => {
                   <select
                     className="canvas-pane-select"
                     value={selectedCli}
-                    onChange={(e) => setSelectedCli(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setSelectedCli(next);
+                      void useAppStore.getState().updateSettings({ aiProvider: next || null });
+                    }}
                     aria-label="Subscription AI CLI"
                   >
                     {availableClis.map((c) => (

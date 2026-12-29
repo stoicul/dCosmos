@@ -60,28 +60,29 @@ export function parseIconDirectives(mermaidBlock: string): Map<string, ServiceIc
 export function inferServiceIcon(label: string, subtitle: string, role: string): ServiceIconKind {
   const text = `${label} ${subtitle}`.toLowerCase();
   if (
-    role === "database" ||
-    /_db(?:$|[^a-z0-9])/.test(text) ||
-    /(?:^|[^a-z0-9])(?:database|postgres(?:ql)?|mysql|sqlite|d1|prisma)(?:$|[^a-z0-9])/.test(text)
-  ) {
-    return "database";
-  }
-  if (/(?:^|[^a-z0-9])(?:kv|redis|cache|symbol-cache)(?:$|[^a-z0-9])/.test(text)) {
-    return "kv";
-  }
-  if (
-    /(?:^|[^a-z0-9])(?:queue|queues|kafka|pubsub|pub\/sub|rabbitmq|sqs|nats|bullmq|broker)(?:$|[^a-z0-9])/.test(text) ||
+    role === "queue" ||
+    /(?:^|[^a-z0-9])(?:sqs|sns|eventbridge|event\s+bridge|kinesis|service\s+bus|dlq|queue|queues|kafka|pubsub|pub\/sub|rabbitmq|nats|bullmq|broker)(?:$|[^a-z0-9])/.test(text) ||
     /\b(?:event|message)[\s_-]?bus\b/.test(text)
   ) {
     return "queue";
   }
-  if (/(?:^|[^a-z0-9])(?:r2|s3|bucket|blob|storage)(?:$|[^a-z0-9])/.test(text)) {
+  if (/(?:^|[^a-z0-9])(?:kv|redis|elasticache|memcached|cache|symbol-cache)(?:$|[^a-z0-9])/.test(text)) {
+    return "kv";
+  }
+  if (/(?:^|[^a-z0-9])(?:r2|s3|gcs|bucket|blob|storage)(?:$|[^a-z0-9])/.test(text)) {
     return "storage";
   }
-  if (/(?:^|[^a-z0-9])(?:email|mail|smtp|inbox|resend|sendgrid)(?:$|[^a-z0-9])/.test(text)) {
+  if (
+    role === "database" ||
+    /_db(?:$|[^a-z0-9])/.test(text) ||
+    /(?:^|[^a-z0-9])(?:database|postgres(?:ql)?|rds|aurora|mysql|sqlite|dynamodb|cosmosdb|cosmos\s+db|clickhouse|olap|snowflake|bigquery|opensearch|warehouse|d1|prisma)(?:$|[^a-z0-9])/.test(text)
+  ) {
+    return "database";
+  }
+  if (/(?:^|[^a-z0-9])(?:email|mail|smtp|inbox|ses|resend|sendgrid)(?:$|[^a-z0-9])/.test(text)) {
     return "mail";
   }
-  if (/(?:^|[^a-z0-9])(?:auth|oauth|oidc|login|jwt|iam|guard)(?:$|[^a-z0-9])/.test(text)) {
+  if (/(?:^|[^a-z0-9])(?:auth|cognito|auth0|clerk|oauth|oidc|login|jwt|iam|guard)(?:$|[^a-z0-9])/.test(text)) {
     return "auth";
   }
   if (/(?:^|[^a-z0-9])(?:stripe|billing|payment|invoice)(?:$|[^a-z0-9])/.test(text)) {
@@ -93,7 +94,7 @@ export function inferServiceIcon(label: string, subtitle: string, role: string):
   if (/(?:^|[^a-z0-9])db(?:$|[^a-z0-9])/.test(text)) {
     return "database";
   }
-  if (/\b(?:worker|workers|cloudflare|wrangler|lambda|deno deploy)\b/.test(text)) {
+  if (/\b(?:lambda|ecs|fargate|azure\s+functions?|cloud\s+run|serverless|worker|workers|cloudflare|wrangler|deno deploy)\b/.test(text)) {
     return "worker";
   }
   if (/\b(?:executable|cli|terminal|shell|stdio)\b/.test(text)) {
@@ -108,17 +109,20 @@ export function inferServiceIcon(label: string, subtitle: string, role: string):
   if (/\b(?:ios|android|mobile|flutter)\b/.test(text)) {
     return "mobile";
   }
-  if (/\b(?:web|frontend|admin|astro|next\.?js|react|vue|svelte)\b/.test(text) || role === "client") {
+  if (/\b(?:api\s+gateway|alb|graphql|api|http|rest|fetch|gateway|backend)\b/.test(text)) {
+    return "api";
+  }
+  if (/\b(?:web|portal|frontend|admin|cloudfront|astro|next\.?js|react|vue|svelte)\b/.test(text) || role === "client") {
     return "web";
   }
   if (/\b(?:docs?|markdown|mdx|wiki|mermaid)\b/.test(text) || role === "docs") {
     return "docs";
   }
+  if (/\b(?:pulumi|terraform|cdk|github\s+actions?|ci\/cd)\b/.test(text)) {
+    return "cloud";
+  }
   if (/\b(?:git|worktrees?|repo(?:sitory)?)\b/.test(text)) {
     return "git";
-  }
-  if (/\b(?:api|http|rest|fetch|gateway|backend)\b/.test(text)) {
-    return "api";
   }
   if (/\b(?:cloud|aws|gcp|azure)\b/.test(text) || role === "cloud") {
     return "cloud";

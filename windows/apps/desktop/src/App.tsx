@@ -96,7 +96,16 @@ export const App: React.FC = () => {
     window.addEventListener("mouseup", onUp);
   };
   const toast = useAppStore((s) => s.toast);
+  const activeAiTask = useAppStore((s) => s.activeAiTask);
+  const dismissAiTask = useAppStore((s) => s.dismissAiTask);
   const loading = useAppStore((s) => s.loading);
+  const [aiTick, setAiTick] = useState(0);
+
+  useEffect(() => {
+    if (activeAiTask?.status !== "running") return;
+    const id = window.setInterval(() => setAiTick((t) => t + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [activeAiTask?.status, activeAiTask?.id]);
   const activityPulse = useAppStore((s) => s.activityPulse);
   const debugConsoleOpen = useAppStore((s) => s.debugConsoleOpen);
   const debugLogs = useAppStore((s) => s.debugLogs);
@@ -672,6 +681,87 @@ export const App: React.FC = () => {
       </main>
 
       <DebugConsoleDrawer />
+
+      {activeAiTask && (() => {
+        void aiTick;
+        const endMs = activeAiTask.finishedAtMs ?? Date.now();
+        const elapsedSec = Math.max(0, Math.floor((endMs - activeAiTask.startedAtMs) / 1000));
+        const modelLabel = activeAiTask.model ? ` (${activeAiTask.model})` : "";
+        const tint =
+          activeAiTask.status === "succeeded"
+            ? "#34D399"
+            : activeAiTask.status === "failed"
+              ? "#FB7185"
+              : "#38BDF8";
+        return (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              height: 28,
+              padding: "0 12px",
+              fontSize: 11,
+              background: `${tint}1c`,
+              borderTop: `1px solid ${tint}55`,
+            }}
+          >
+            <strong style={{ color: activeAiTask.status === "failed" ? "#FB7185" : undefined }}>
+              {activeAiTask.provider}
+              {modelLabel}{" "}
+              {activeAiTask.status === "running"
+                ? `· ${activeAiTask.action}… (${elapsedSec}s)`
+                : activeAiTask.status === "succeeded"
+                  ? `finished in ${elapsedSec}s`
+                  : `failed after ${elapsedSec}s`}
+            </strong>
+            <span
+              className="mono-xs muted-sm"
+              style={{
+                flex: 1,
+                minWidth: 0,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {activeAiTask.status === "running"
+                ? activeAiTask.lastLine ?? ""
+                : activeAiTask.status === "succeeded"
+                  ? activeAiTask.outputPath
+                    ? `saved ${activeAiTask.outputPath}`
+                    : ""
+                  : activeAiTask.error ?? ""}
+            </span>
+            {activeAiTask.status === "succeeded" && activeAiTask.folderPath && (
+              <button
+                className="ghost-btn"
+                style={{ padding: "2px 7px", fontSize: 10.5 }}
+                onClick={() => void dcosmosBridge.openDocsFolder(activeAiTask.folderPath!)}
+              >
+                Open Folder
+              </button>
+            )}
+            <button
+              className="ghost-btn"
+              style={{ padding: "2px 7px", fontSize: 10.5 }}
+              onClick={() => useAppStore.getState().setDebugConsoleOpen(true)}
+            >
+              Console
+            </button>
+            {activeAiTask.status !== "running" && (
+              <button
+                className="ghost-btn"
+                style={{ padding: "2px 6px", fontSize: 10.5 }}
+                onClick={dismissAiTask}
+                title="Dismiss"
+              >
+                ×
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       <footer className="statusbar">
         <span>

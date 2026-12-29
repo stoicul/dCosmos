@@ -9,6 +9,12 @@ describe("serviceIcons", () => {
     expect(inferServiceIcon("auth-gateway", "oauth2", "service")).toBe("auth");
     expect(inferServiceIcon("dcosmos-desktop", "tauri", "service")).toBe("desktop");
     expect(inferServiceIcon("macOS dCosmos executable (check, sync, MCP)", "stdio", "cli")).toBe("cli");
+    expect(inferServiceIcon("Job Queue", "AWS SQS", "queue")).toBe("queue");
+    expect(inferServiceIcon("OLAP Store", "ClickHouse", "database")).toBe("database");
+    expect(inferServiceIcon("Session Cache", "ElastiCache Redis", "database")).toBe("kv");
+    expect(inferServiceIcon("Artifact Bucket", "AWS S3", "database")).toBe("storage");
+    expect(inferServiceIcon("Core API", "Bun · AWS ECS Fargate", "service")).toBe("worker");
+    expect(inferServiceIcon("Cloud IaC", "Pulumi AWS", "cli")).toBe("cloud");
     expect(inferServiceIcon("business-rules", "service", "service")).toBe("service");
   });
 

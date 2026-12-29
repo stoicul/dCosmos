@@ -2,6 +2,25 @@
 
 All notable changes to **dCosmos** will be documented in this file.
 
+## [0.6.0] - 2026-12-29
+
+### Added
+- **dCosmos App Storage Default & Per-Repository Docs Overrides (macOS + Windows):**
+  - Generated docs (`docs/architecture.md`, `.dcosmos/system-digest.md`, `.dcosmos/notes/`, `.dcosmos/journeys/`) now default to dCosmos's own app storage (`~/Library/Application Support/dCosmos/docs/` on macOS, `%APPDATA%\dCosmos\docs\` on Windows) so project repositories stay clean.
+  - Added global, workspace, and per-repository storage overrides (`dCosmos Storage`, `Inside Existing Repo`, `Separate Folder`) plus a one-click **Open Folder** action in Settings → Docs.
+- **Persisted AI Provider & Model Selection + Continuous Agent Status Bar (macOS + Windows):**
+  - Added `aiProvider` and `aiModel` settings (passed via `--model <model>` to local AI CLIs and `--allowedTools Read,Glob,Grep` + `--add-dir` for headless Claude Code inspection).
+  - Added a persistent AI Agent Status Bar above the bottom status bar showing the active provider/model, live elapsed timer, latest streamed log line, and completion/failure actions (**Open Folder**, **Console**, **Dismiss**).
+- **Detailed Cloud & Tech-Stack System Architecture (macOS + Windows):**
+  - Added static infrastructure & tech pre-scanners (`serverless*.yml`, `Pulumi*.yaml`, `ecs-*.json`, `docker-compose*.yml`, `Dockerfile`, `wrangler.*`, `host.json`, `*.tf`, `cdk.json`, `.github/workflows`, and package manifests) feeding a rich cloud-architecture prompt.
+  - Upgraded Mermaid parsing for hexagon queues (`{{...}}`), cylinders (`[(...)]`), stadiums (`([...])`), two-line `<br/>` tech subtitles, `%% @dcosmos-bind` repo links, and semantic role/icon colors.
+- **Spacious Project-Framed 2D & 3D Architecture Layout:**
+  - Added **Group By → Projects** (new default) framing services by repository with wide alleys for cross-project interactions in both 2D and 3D views.
+  - De-cluttered edges at rest with progressive disclosure: protocol label pills, bloom, and arrowheads illuminate on hover, selection, or trace.
+- **macOS Full Parity & UX Fixes:**
+  - Added native macOS Journey Studio, Tech Glossary & Badges, Canvas Graphics, and App Icon generator.
+  - Fixed stuck sidebar refresh spinner (`isRescanningWorkspaces`), stale delayed depth spinner, empty **View → Markdown Source** modal, and zero-width characters in generated Markdown fences.
+
 ## [0.4.0] - 2026-12-27
 
 ### Added

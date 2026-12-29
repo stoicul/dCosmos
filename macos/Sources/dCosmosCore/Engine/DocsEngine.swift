@@ -24,7 +24,7 @@ public enum DocsEngine {
                 continue
             }
             let ext = url.pathExtension.lowercased()
-            guard ext == "md" || ext == "mdx" else { continue }
+            guard ["md", "mdx", "markdown", "rst", "adoc", "asciidoc", "qmd"].contains(ext) else { continue }
             let rel = normalizeRelPath(url.path.replacingOccurrences(of: prefix, with: ""))
             guard let raw = try? String(contentsOf: url, encoding: .utf8) else { continue }
             let blocks = DocSurgicalSplicer.findMermaidBlocks(in: raw)
@@ -215,7 +215,7 @@ public enum DocsEngine {
     @discardableResult
     public static func evaluateRules(graph: inout BlueprintGraph, rules: [ForbidDependencyRule]) -> Int {
         guard !rules.isEmpty else { return 0 }
-        let nodePaths = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0.boundPaths) })
+        let nodePaths = Dictionary(graph.nodes.map { ($0.id, $0.boundPaths) }, uniquingKeysWith: { first, _ in first })
         var violations = 0
         for idx in graph.edges.indices {
             graph.edges[idx].violatesRuleId = nil
@@ -239,6 +239,88 @@ public enum DocsEngine {
         baseRef: String,
         currentFacts: [ExtractedFileFacts]
     ) -> BlueprintDiff {
+        let currentMap = Dictionary(currentFacts.map { ($0.relPath, $0) }, uniquingKeysWith: { first, _ in first })
+        var added: [String] = []
+        var modified: [String] = []
+        var removedNodes: [BlueprintNode] = []
+        var deltas: [String: String] = [:]
+
+        // Fast path: ask git only for changed paths against baseRef
+        if let nameStatus = GitWorktreeReader.runGit(at: repoURL, args: ["diff", "--name-status", baseRef]) {
+            var changedStatuses: [String: String] = [:]
+            for raw in nameStatus.components(separatedBy: "\n") {
+                let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !line.isEmpty else { continue }
+                let parts = line.split(separator: "\t").map(String.init)
+                guard parts.count >= 2 else { continue }
+                let status = parts[0]
+                if status.hasPrefix("R"), parts.count >= 3 {
+                    let oldPath = normalizeRelPath(parts[1])
+                    let newPath = normalizeRelPath(parts[2])
+                    changedStatuses[oldPath] = "D"
+                    changedStatuses[newPath] = "A"
+                } else {
+                    changedStatuses[normalizeRelPath(parts[1])] = String(status.prefix(1))
+                }
+            }
+
+            // Include untracked files when diffing working tree against HEAD
+            if baseRef == "HEAD",
+               let untracked = GitWorktreeReader.runGit(at: repoURL, args: ["ls-files", "--others", "--exclude-standard"]) {
+                for raw in untracked.components(separatedBy: "\n") {
+                    let rel = normalizeRelPath(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+                    guard !rel.isEmpty, PolyglotExtractor.isSupportedSourceFile(rel) else { continue }
+                    if changedStatuses[rel] == nil { changedStatuses[rel] = "A" }
+                }
+            }
+
+            for (rel, status) in changedStatuses.sorted(by: { $0.key < $1.key }) {
+                guard PolyglotExtractor.isSupportedSourceFile(rel) else { continue }
+                let slug = slugIdentifier(rel)
+                if status == "D" {
+                    let label = rel.split(separator: "/").last.map(String.init) ?? rel
+                    var removed = BlueprintNode(id: slug, kind: .module, label: label, subtitle: "removed", boundPaths: [rel])
+                    removed.diffState = .removed
+                    removedNodes.append(removed)
+                    deltas[slug] = "-deleted file"
+                    continue
+                }
+                guard let curr = currentMap[rel] else { continue }
+                if status == "A" || GitWorktreeReader.readFileAtRef(at: repoURL, ref: baseRef, relPath: rel) == nil {
+                    added.append(slug)
+                    let pub = curr.symbols.filter { $0.isPublic }.count
+                    deltas[slug] = pub > 0 ? "+new file (\(pub) public symbols)" : "+new file"
+                    continue
+                }
+                if let oldText = GitWorktreeReader.readFileAtRef(at: repoURL, ref: baseRef, relPath: rel),
+                   let base = PolyglotExtractor.extractFileContent(relPath: rel, content: oldText) {
+                    let baseSyms = Set(base.symbols.map { $0.name })
+                    let currSyms = Set(curr.symbols.map { $0.name })
+                    let addedS = currSyms.subtracting(baseSyms).count
+                    let removedS = baseSyms.subtracting(currSyms).count
+                    let impChanged = Set(base.imports) != Set(curr.imports)
+                    modified.append(slug)
+                    var parts: [String] = []
+                    if addedS > 0 { parts.append("+\(addedS) sym") }
+                    if removedS > 0 { parts.append("-\(removedS) sym") }
+                    if impChanged { parts.append("~imports") }
+                    deltas[slug] = parts.isEmpty ? "~edited" : parts.joined(separator: ", ")
+                } else {
+                    modified.append(slug)
+                    deltas[slug] = "~edited"
+                }
+            }
+
+            return BlueprintDiff(
+                baseRef: baseRef,
+                addedNodeIds: added,
+                modifiedNodeIds: modified,
+                removedNodes: removedNodes,
+                contractDeltas: deltas
+            )
+        }
+
+        // Fallback if git diff failed (e.g., non-git directory or invalid ref)
         var baseFacts: [ExtractedFileFacts] = []
         for f in currentFacts {
             if let oldText = GitWorktreeReader.readFileAtRef(at: repoURL, ref: baseRef, relPath: f.relPath),
@@ -246,11 +328,7 @@ public enum DocsEngine {
                 baseFacts.append(parsed)
             }
         }
-        let baseMap = Dictionary(uniqueKeysWithValues: baseFacts.map { ($0.relPath, $0) })
-        var added: [String] = []
-        var modified: [String] = []
-        var deltas: [String: String] = [:]
-
+        let baseMap = Dictionary(baseFacts.map { ($0.relPath, $0) }, uniquingKeysWith: { first, _ in first })
         for curr in currentFacts {
             let slug = slugIdentifier(curr.relPath)
             guard let base = baseMap[curr.relPath] else {
@@ -273,7 +351,13 @@ public enum DocsEngine {
                 deltas[slug] = parts.joined(separator: ", ")
             }
         }
-        return BlueprintDiff(baseRef: baseRef, addedNodeIds: added, modifiedNodeIds: modified, contractDeltas: deltas)
+        return BlueprintDiff(
+            baseRef: baseRef,
+            addedNodeIds: added,
+            modifiedNodeIds: modified,
+            removedNodes: removedNodes,
+            contractDeltas: deltas
+        )
     }
 
     public static func mergeDiff(_ diff: BlueprintDiff, into graph: inout BlueprintGraph) {
@@ -311,7 +395,8 @@ public enum DocsEngine {
         let managed = docs.reduce(0) { $0 + $1.managedBlockCount }
         let drifted = docs.reduce(0) { $0 + $1.driftedBlockCount }
         let broken = docs.reduce(0) { $0 + $1.brokenRefs.count }
-        let score = max(0, 100 - drifted * 8 - broken * 5 - ruleViolations * 10)
+        let score = max(0, 100 - min(85, drifted * 6 + broken * 4 + ruleViolations * 10))
+        let detectedFrameworks = Array(Set(docs.map { $0.framework.displayName })).sorted()
 
         let checks = [
             DoctorCheckItem(
@@ -337,6 +422,14 @@ public enum DocsEngine {
                 label: "Architecture Boundary Rules (.dcosmos/rules.toml)",
                 status: ruleViolations == 0 ? "ok" : "error",
                 detail: "\(ruleViolations) rule violation(s)"
+            ),
+            DoctorCheckItem(
+                id: "framework",
+                label: "Docs Framework Detection",
+                status: detectedFrameworks.isEmpty ? "warn" : "ok",
+                detail: detectedFrameworks.isEmpty
+                    ? "No documentation files detected"
+                    : "Detected: \(detectedFrameworks.joined(separator: ", "))"
             ),
         ]
 
@@ -364,10 +457,10 @@ public enum DocsEngine {
         let script = """
         #!/bin/sh
         # dCosmos automated architecture & docs check
-        if command -v dCosmos >/dev/null 2>&1; then
-          dCosmos --check
-        elif command -v dcosmos >/dev/null 2>&1; then
-          dcosmos check --strict
+        if command -v dcosmos-cli >/dev/null 2>&1; then
+          dcosmos-cli check --ci
+        elif [ -x "/Applications/dCosmos.app/Contents/MacOS/dCosmos" ]; then
+          /Applications/dCosmos.app/Contents/MacOS/dCosmos --check --ci
         fi
         """
         try script.write(to: hookURL, atomically: true, encoding: .utf8)
@@ -380,23 +473,91 @@ public enum DocsEngine {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let target = dir.appendingPathComponent("dcosmos-docs.yml")
         let yml = """
-        name: dCosmos Docs & Architecture Sync
+        name: dCosmos Architecture & Docs Sync
 
         on:
           pull_request:
+            types: [opened, synchronize, reopened]
           push:
-            branches: [main]
+            branches: [main, master]
+
+        permissions:
+          contents: write
+          pull-requests: write
 
         jobs:
           dcosmos-check:
+            name: Check Drift & Rules
             runs-on: ubuntu-latest
             steps:
-              - uses: actions/checkout@v4
+              - name: Checkout repository
+                uses: actions/checkout@v4
                 with:
                   fetch-depth: 0
-              - name: Check Architecture Drift
+
+              - name: Verify dCosmos CLI
+                id: cli
                 run: |
-                  echo "Run dcosmos check / sync against managed %% @dcosmos-sync blocks"
+                  if command -v dcosmos-cli >/dev/null 2>&1; then
+                    echo "available=true" >> "$GITHUB_OUTPUT"
+                  else
+                    echo "available=false" >> "$GITHUB_OUTPUT"
+                    echo "::warning::dcosmos-cli not installed on runner; skipping automated check."
+                  fi
+
+              - name: Run Architecture & Docs Drift Check
+                if: steps.cli.outputs.available == 'true'
+                run: dcosmos-cli check --ci
+
+              - name: Generate Structural Diff Summary
+                if: github.event_name == 'pull_request' && steps.cli.outputs.available == 'true'
+                run: |
+                  BASE_REF="origin/${GITHUB_BASE_REF:-main}"
+                  dcosmos-cli diff --base "$BASE_REF" --format markdown > dcosmos-diff.md
+
+              - name: Post or Update PR Diff Comment
+                if: github.event_name == 'pull_request' && steps.cli.outputs.available == 'true'
+                uses: actions/github-script@v7
+                with:
+                  script: |
+                    const fs = require('fs');
+                    const bodyPath = 'dcosmos-diff.md';
+                    if (!fs.existsSync(bodyPath)) return;
+                    const marker = '<!-- dcosmos-arch-diff -->';
+                    const body = marker + '\\n' + fs.readFileSync(bodyPath, 'utf8');
+                    const { data: comments } = await github.rest.issues.listComments({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      issue_number: context.issue.number,
+                    });
+                    const existing = comments.find(c => c.body && c.body.includes(marker));
+                    if (existing) {
+                      await github.rest.issues.updateComment({
+                        owner: context.repo.owner,
+                        repo: context.repo.repo,
+                        comment_id: existing.id,
+                        body,
+                      });
+                    } else {
+                      await github.rest.issues.createComment({
+                        owner: context.repo.owner,
+                        repo: context.repo.repo,
+                        issue_number: context.issue.number,
+                        body,
+                      });
+                    }
+
+              - name: Auto-Sync Managed Doc Blocks on Push
+                if: github.event_name == 'push' && steps.cli.outputs.available == 'true'
+                run: |
+                  dcosmos-cli sync --write
+                  if [ -n "$(git status --porcelain)" ]; then
+                    git config user.name "github-actions[bot]"
+                    git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                    git add -A
+                    git commit -m "chore(docs): auto-sync dCosmos managed diagrams"
+                    git push
+                  fi
         """
         try yml.write(to: target, atomically: true, encoding: .utf8)
         return ".github/workflows/dcosmos-docs.yml"

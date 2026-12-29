@@ -44,8 +44,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   workspaceRoots: [],
   autoSyncManagedDocs: false,
   anchorStorage: "inline",
-  docsStorageMode: "existingRepo",
+  docsStorageMode: "dcosmos",
   docsRepoPath: null,
+  projectDocsStorage: {},
+  aiProvider: null,
+  aiModel: null,
 };
 
 function makeMockPayload(repoPath: string, lens: DiagramLens): OpenWorkspacePayload {
@@ -433,6 +436,16 @@ export const dcosmosBridge = {
     return invoke<AppSettings>("load_settings");
   },
 
+  async getDcosmosDocsRoot(): Promise<string> {
+    if (!isTauriRuntime()) return "dCosmos/docs";
+    return invoke<string>("get_dcosmos_docs_root");
+  },
+
+  async openDocsFolder(path: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("open_docs_folder", { path });
+  },
+
   async saveSettings(settings: AppSettings): Promise<void> {
     if (!isTauriRuntime()) return;
     return invoke("save_settings", { settings });
@@ -465,7 +478,8 @@ export const dcosmosBridge = {
   async generateSystemMapWithCli(
     repoPath: string,
     cliId: string,
-    workspacePaths?: string[]
+    workspacePaths?: string[],
+    model?: string | null
   ): Promise<string> {
     if (!isTauriRuntime()) {
       return "docs/architecture.md";
@@ -474,6 +488,7 @@ export const dcosmosBridge = {
       repoPath,
       cliId,
       workspacePaths: workspacePaths ?? null,
+      model: model?.trim() || null,
     });
   },
 
@@ -713,7 +728,8 @@ export const dcosmosBridge = {
     elementName: string,
     scopePath: string | null,
     cliId: string,
-    docsRepoPath?: string | null
+    docsRepoPath?: string | null,
+    model?: string | null
   ): Promise<string> {
     if (!isTauriRuntime()) {
       return `docs/flows/${elementName.toLowerCase().replace(/[^a-z0-9]+/g, "_")}.md`;
@@ -724,6 +740,7 @@ export const dcosmosBridge = {
       scopePath,
       cliId,
       docsRepoPath: docsRepoPath ?? null,
+      model: model?.trim() || null,
     });
   },
 
@@ -801,7 +818,8 @@ export const dcosmosBridge = {
     mode: ExplainMode,
     sourceFiles: string[],
     cliId: string,
-    docsRepoPath?: string | null
+    docsRepoPath?: string | null,
+    model?: string | null
   ): Promise<ScreenMemoryNote> {
     if (!isTauriRuntime()) {
       const mockBody = `### ${elementName} (${mode})\n\n- **Context:** \`${screenKey}\`\n- **Mode:** \`${mode}\`\n- Generated preview note for browser dev mode.`;
@@ -824,6 +842,7 @@ export const dcosmosBridge = {
       sourceFiles,
       cliId,
       docsRepoPath: docsRepoPath ?? null,
+      model: model?.trim() || null,
     });
   },
 
@@ -942,11 +961,19 @@ export const dcosmosBridge = {
     });
   },
 
-  async explainWipWithCli(repoPath: string, cliId: string): Promise<string> {
+  async explainWipWithCli(
+    repoPath: string,
+    cliId: string,
+    model?: string | null
+  ): Promise<string> {
     if (!isTauriRuntime()) {
       return "### WIP Preview Summary\n\nPreview mode — run inside the desktop app with a local AI CLI to generate an ephemeral `.git/dcosmos/wip-preview.md` summary.";
     }
-    return invoke<string>("explain_wip_with_cli", { repoPath, cliId });
+    return invoke<string>("explain_wip_with_cli", {
+      repoPath,
+      cliId,
+      model: model?.trim() || null,
+    });
   },
 
   async readDocFile(repoPath: string, docRelPath: string): Promise<string> {

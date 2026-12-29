@@ -1460,6 +1460,40 @@ fn open_external_app(target_path: String, app_kind: String) -> Result<(), String
     Ok(())
 }
 
+fn dcosmos_docs_root_path() -> PathBuf {
+    settings_file_path()
+        .parent()
+        .map(|p| p.join("docs"))
+        .unwrap_or_else(|| PathBuf::from(".").join("dCosmos").join("docs"))
+}
+
+#[tauri::command]
+fn get_dcosmos_docs_root() -> String {
+    dcosmos_docs_root_path().to_string_lossy().to_string()
+}
+
+#[tauri::command]
+fn open_docs_folder(path: String) -> Result<(), String> {
+    let target = Path::new(&path);
+    fs::create_dir_all(target).map_err(|e| format!("Failed to create folder: {e}"))?;
+    #[cfg(windows)]
+    Command::new("explorer")
+        .arg(target)
+        .spawn()
+        .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+    #[cfg(target_os = "macos")]
+    Command::new("open")
+        .arg(target)
+        .spawn()
+        .map_err(|e| format!("Failed to open Finder: {e}"))?;
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    Command::new("xdg-open")
+        .arg(target)
+        .spawn()
+        .map_err(|e| format!("Failed to open folder: {e}"))?;
+    Ok(())
+}
+
 #[tauri::command]
 fn load_settings() -> AppSettings {
     let mut s = load_settings_from_disk();
@@ -1566,12 +1600,302 @@ async fn detect_local_ai_clis() -> Vec<LocalAiCli> {
     .unwrap_or_default()
 }
 
+fn append_cli_model_arg(args: &mut Vec<String>, model: Option<&str>) {
+    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        args.push("--model".into());
+        args.push(m.to_string());
+    }
+}
+
+fn collect_workspace_infra_dossier(paths: &[String]) -> String {
+    use std::collections::BTreeSet;
+    let skip_dirs = [
+        "node_modules", ".git", "dist", "build", "target", ".build", ".next", ".turbo", ".astro",
+        "coverage", "tmp", "__pycache__", ".venv", "venv",
+    ];
+    let tech_deps = [
+        ("@aws-sdk/client-sqs", "AWS SQS"),
+        ("@aws-sdk/client-sns", "AWS SNS"),
+        ("@aws-sdk/client-s3", "AWS S3"),
+        ("@aws-sdk/client-dynamodb", "DynamoDB"),
+        ("@aws-sdk/client-eventbridge", "EventBridge"),
+        ("@aws-sdk/client-lambda", "AWS Lambda"),
+        ("@aws-sdk/client-ses", "AWS SES"),
+        ("@aws-sdk/client-kinesis", "Kinesis"),
+        ("@aws-sdk/client-ecs", "AWS ECS"),
+        ("@aws-sdk/client-rds", "AWS RDS"),
+        ("@aws-sdk/client-step-functions", "Step Functions"),
+        ("@aws-sdk/client-sfn", "Step Functions"),
+        ("@aws-sdk/client-cloudfront", "CloudFront"),
+        ("@aws-sdk/client-cognito", "Cognito"),
+        ("@pulumi/aws", "Pulumi AWS"),
+        ("@pulumi/azure", "Pulumi Azure"),
+        ("@pulumi/cloudflare", "Pulumi Cloudflare"),
+        ("@azure/service-bus", "Azure Service Bus"),
+        ("@azure/storage-blob", "Azure Blob Storage"),
+        ("@azure/storage-queue", "Azure Queue Storage"),
+        ("@azure/cosmos", "Azure Cosmos DB"),
+        ("@azure/functions", "Azure Functions"),
+        ("clickhouse", "ClickHouse"),
+        ("ioredis", "Redis"),
+        ("redis", "Redis"),
+        ("kafkajs", "Kafka"),
+        ("amqplib", "RabbitMQ"),
+        ("bullmq", "BullMQ"),
+        ("drizzle-orm", "Drizzle ORM"),
+        ("prisma", "Prisma"),
+        ("typeorm", "TypeORM"),
+        ("sequelize", "Sequelize"),
+        ("mongoose", "MongoDB"),
+        ("mongodb", "MongoDB"),
+        ("\"pg\"", "PostgreSQL"),
+        ("postgres", "PostgreSQL"),
+        ("psycopg", "PostgreSQL"),
+        ("sqlalchemy", "SQLAlchemy"),
+        ("mysql2", "MySQL"),
+        ("better-sqlite3", "SQLite"),
+        ("serverless", "Serverless Framework"),
+        ("hono", "Hono"),
+        ("express", "Express"),
+        ("fastify", "Fastify"),
+        ("@nestjs/core", "NestJS"),
+        ("react", "React"),
+        ("next", "Next.js"),
+        ("vite", "Vite"),
+        ("astro", "Astro"),
+        ("stripe", "Stripe"),
+        ("resend", "Resend"),
+        ("nodemailer", "SMTP/Email"),
+        ("openai", "OpenAI"),
+        ("@anthropic-ai", "Anthropic"),
+        ("boto3", "AWS Boto3"),
+        ("azure-functions", "Azure Functions"),
+        ("fastapi", "FastAPI"),
+        ("graphql", "GraphQL"),
+        ("opensearch", "OpenSearch"),
+        ("elasticsearch", "Elasticsearch"),
+    ];
+    let compose_services = [
+        ("postgres", "PostgreSQL"),
+        ("clickhouse", "ClickHouse"),
+        ("redis", "Redis"),
+        ("rabbitmq", "RabbitMQ"),
+        ("kafka", "Kafka"),
+        ("localstack", "LocalStack/AWS"),
+        ("minio", "MinIO/S3"),
+        ("azurite", "Azurite/Azure"),
+        ("mongo", "MongoDB"),
+        ("mysql", "MySQL"),
+        ("opensearch", "OpenSearch"),
+        ("elastic", "Elasticsearch"),
+    ];
+
+    fn walk_files(root: &Path, dir: &Path, depth: usize, skip: &[&str], out: &mut Vec<(String, PathBuf)>) {
+        if depth > 2 || out.len() >= 28 {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let low = name.to_ascii_lowercase();
+            if path.is_dir() {
+                if skip.contains(&name.as_str()) {
+                    continue;
+                }
+                if name == ".github" || depth < 2 {
+                    walk_files(root, &path, depth + 1, skip, out);
+                }
+                continue;
+            }
+            let in_workflows = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n == "workflows")
+                .unwrap_or(false);
+            let is_match = (low.starts_with("serverless") && (low.ends_with(".yml") || low.ends_with(".yaml")))
+                || (low.starts_with("pulumi") && (low.ends_with(".yaml") || low.ends_with(".yml")))
+                || (low.starts_with("ecs-") && low.ends_with(".json"))
+                || low == "container.template.json"
+                || (low.starts_with("docker-compose") && (low.ends_with(".yml") || low.ends_with(".yaml")))
+                || low == "dockerfile"
+                || low == "wrangler.toml"
+                || low == "wrangler.json"
+                || low == "wrangler.jsonc"
+                || low == "host.json"
+                || low == "local.settings.json"
+                || low.ends_with(".tf")
+                || low == "cdk.json"
+                || low == "sam.yaml"
+                || low == "template.yaml"
+                || low == "vercel.json"
+                || low == "fly.toml"
+                || low == "package.json"
+                || low == "pyproject.toml"
+                || low == "requirements.txt"
+                || low == "cargo.toml"
+                || low == "go.mod"
+                || low == "bun.lock"
+                || low == "bunfig.toml"
+                || (in_workflows && (low.ends_with(".yml") || low.ends_with(".yaml")));
+            if is_match {
+                let rel = path
+                    .strip_prefix(root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or(name);
+                out.push((rel, path));
+            }
+        }
+    }
+
+    let mut lines = Vec::new();
+    for p in paths {
+        let root = Path::new(p);
+        if !root.is_dir() {
+            continue;
+        }
+        let name = root.file_name().and_then(|n| n.to_str()).unwrap_or("repo");
+        let mut files = Vec::new();
+        walk_files(root, root, 0, &skip_dirs, &mut files);
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut infra_files = Vec::new();
+        let mut tech: BTreeSet<String> = BTreeSet::new();
+        let mut resources: BTreeSet<String> = BTreeSet::new();
+
+        for (rel, full) in &files {
+            let low = rel.to_ascii_lowercase();
+            let is_manifest = low.ends_with("package.json")
+                || low.ends_with("pyproject.toml")
+                || low.ends_with("requirements.txt")
+                || low.ends_with("cargo.toml")
+                || low.ends_with("go.mod");
+            if !is_manifest {
+                infra_files.push(rel.clone());
+            }
+            let Ok(bytes) = fs::read(full) else { continue };
+            let cap = bytes.len().min(24_000);
+            let raw_low = String::from_utf8_lossy(&bytes[..cap]).to_ascii_lowercase();
+
+            if low.ends_with("bun.lock") || low.ends_with("bunfig.toml") {
+                tech.insert("Bun".into());
+            }
+            if low == "dockerfile" || low.starts_with("dockerfile") {
+                tech.insert("Docker".into());
+            }
+            if low.contains("ecs-") || low.contains("container.template.json") {
+                tech.insert("AWS ECS".into());
+                if raw_low.contains("fargate") {
+                    tech.insert("Fargate".into());
+                }
+            }
+            if low.contains("serverless") {
+                tech.insert("Serverless Framework".into());
+                if raw_low.contains("name: aws") || raw_low.contains("aws:") {
+                    tech.insert("AWS".into());
+                }
+                if raw_low.contains("azure") {
+                    tech.insert("Azure".into());
+                }
+                if raw_low.contains("sqs:") {
+                    tech.insert("AWS SQS".into());
+                }
+                if raw_low.contains("sns:") {
+                    tech.insert("AWS SNS".into());
+                }
+                if raw_low.contains("eventbridge:") {
+                    tech.insert("EventBridge".into());
+                }
+                if raw_low.contains("s3:") {
+                    tech.insert("AWS S3".into());
+                }
+                if raw_low.contains("schedule:") {
+                    tech.insert("Cron/Schedule".into());
+                }
+                if raw_low.contains("httpapi:") || raw_low.contains("http:") {
+                    tech.insert("API Gateway".into());
+                }
+                if raw_low.contains("servicebus") {
+                    tech.insert("Azure Service Bus".into());
+                }
+                if raw_low.contains("python") {
+                    tech.insert("Python".into());
+                }
+            }
+            if low.contains("pulumi") {
+                tech.insert("Pulumi IaC".into());
+                if raw_low.contains("aws") {
+                    tech.insert("AWS".into());
+                }
+                if raw_low.contains("azure") {
+                    tech.insert("Azure".into());
+                }
+                if raw_low.contains("cloudflare") {
+                    tech.insert("Cloudflare".into());
+                }
+            }
+            if low.contains("docker-compose") {
+                tech.insert("Docker Compose".into());
+                for (tok, lbl) in &compose_services {
+                    if raw_low.contains(tok) {
+                        tech.insert((*lbl).into());
+                        resources.insert(format!("svc:{lbl}"));
+                    }
+                }
+            }
+            if low.contains("wrangler.") {
+                tech.insert("Cloudflare Workers".into());
+                if raw_low.contains("kv_namespaces") {
+                    tech.insert("Cloudflare KV".into());
+                }
+                if raw_low.contains("d1_databases") {
+                    tech.insert("Cloudflare D1".into());
+                }
+                if raw_low.contains("r2_buckets") {
+                    tech.insert("Cloudflare R2".into());
+                }
+                if raw_low.contains("queues") {
+                    tech.insert("Cloudflare Queues".into());
+                }
+            }
+            if low == "host.json" || low == "local.settings.json" {
+                tech.insert("Azure Functions".into());
+            }
+            if low.ends_with(".tf") {
+                tech.insert("Terraform".into());
+            }
+            if low == "cdk.json" {
+                tech.insert("AWS CDK".into());
+            }
+            if low.contains("workflows/") {
+                tech.insert("GitHub Actions".into());
+            }
+            if is_manifest {
+                for (tok, lbl) in &tech_deps {
+                    if raw_low.contains(tok) {
+                        tech.insert((*lbl).into());
+                    }
+                }
+            }
+        }
+
+        let infra_str = infra_files.into_iter().take(10).collect::<Vec<_>>().join(", ");
+        let tech_str = tech.into_iter().take(14).collect::<Vec<_>>().join(", ");
+        let res_str = resources.into_iter().take(10).collect::<Vec<_>>().join(", ");
+        lines.push(format!(
+            "- {name} ({p}) | infra: [{infra_str}] | tech: [{tech_str}] | resources: [{res_str}]"
+        ));
+    }
+    lines.join("\n")
+}
+
 #[tauri::command]
 async fn generate_system_map_with_cli(
     app: AppHandle,
     repo_path: String,
     cli_id: String,
     workspace_paths: Option<Vec<String>>,
+    model: Option<String>,
 ) -> Result<String, String> {
     let app_for_log = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1608,18 +1932,36 @@ async fn generate_system_map_with_cli(
             })
             .take(12)
             .collect();
-        let scope_note = if extra_projects.is_empty() {
-            format!("Analyze the repository '{repo_name}' (and any obvious external services, databases, cloud configs, or sibling projects referenced in config/code).")
-        } else {
-            format!(
-                "Analyze this multi-project workspace (projects: {}) and write the unified system map into {}/docs/architecture.md.",
-                extra_projects.join(", "),
-                repo_path
-            )
+        let all_scan_paths: Vec<String> = {
+            let mut v = vec![repo_path.clone()];
+            for p in &extra_projects {
+                v.push(p.clone());
+            }
+            v
         };
-
+        let dossier = collect_workspace_infra_dossier(&all_scan_paths);
         let prompt = format!(
-            "{scope_note} Create or update docs/architecture.md with YAML frontmatter (title, type: system-map) and a single ```mermaid flowchart LR block showing the high-level cross-project architecture with clear labels for services, databases, queues, and external APIs. Group services inside Mermaid `subgraph` blocks by execution zone (Edge, Cloud, Local, External) and add `%% @dcosmos-zone id=\"<subgraphId>\" kind=\"edge|cloud|local|ci|external\" label=\"<label>\"` plus `%% @dcosmos-icon id=\"<nodeId>\" icon=\"<icon>\"` directives (icons: mail, worker, cloud, database, kv, storage, queue, cron, auth, api, web, desktop, mobile, ai, billing, docs, git, cli, service). Keep surrounding prose concise."
+            "You are a principal cloud & systems architect producing a detailed, publication-grade system architecture diagram for dCosmos.\n\n\
+            IMPORTANT: First inspect the actual infrastructure and config files across the workspace repositories listed below (e.g. `serverless*.yml`, `Pulumi*.yaml`, `infra/src/*`, `ecs-*.json`, `docker-compose*.yml`, `Dockerfile`, `wrangler.*`, `host.json`, `*.tf`, `package.json`, `pyproject.toml`, `README.md`). Use ONLY technologies, queues, databases, caches, buckets, cloud providers, and integrations confirmed by the workspace files — do NOT invent services.\n\n\
+            Show the **ACTUAL TECHNOLOGY & CLOUD ARCHITECTURE** and how everything fits together — NOT code flow, NOT function names, NOT a flat list of repository folder names, and NOT env-var dumps.\n\n\
+            Target file: {repo_path}/docs/architecture.md (also return the clean Markdown starting with YAML frontmatter `---`).\n\n\
+            Workspace repositories & pre-scanned infra signals:\n{dossier}\n\n\
+            Requirements:\n\
+            1. YAML frontmatter with `title`, `type: system-map`, and `updated`.\n\
+            2. A single ```mermaid flowchart LR block with **12-28 well-chosen architectural nodes**:\n\
+               - Clients, portals & edge/CDN: stadium `([\"Name<br/>Actual Tech\"])`\n\
+               - API gateways, containers, microservices & serverless compute: rectangle `[\"Name<br/>Actual Tech\"]`\n\
+               - Queues, topics, streams & event buses (AWS SQS, SNS, EventBridge, Azure Service Bus, Kafka, RabbitMQ, BullMQ, DLQs): hexagon `{{\"Name<br/>Actual Tech\"}}`\n\
+               - Databases, OLAP warehouses, caches & object storage (PostgreSQL/RDS, ClickHouse, DynamoDB, CosmosDB, Redis, S3, R2, Blob): cylinder `[(\"Name<br/>Actual Tech\")]`\n\
+               - IaC, CI/CD & external SaaS: rectangle `[\"Name<br/>Actual Tech\"]`\n\
+            3. Node labels MUST be two lines separated by `<br/>` ONLY: `\"Clear System Name<br/>Actual Tech Stack\"`. No `<small>`, `<b>`, `<i>`, emoji, or other HTML tags.\n\
+            4. Group nodes into clean architectural `subgraph` blocks (Clients & Edge, Compute & APIs, Messaging & Queues, Data & Analytics, External SaaS, IaC & CI/CD). No `classDef`, `class`, or `style` statements.\n\
+            5. Include dCosmos metadata directives inside the Mermaid block:\n\
+               - `%% @dcosmos-zone id=\"<subgraphId>\" kind=\"local|edge|cloud|ci|external\" label=\"<Clean Zone Label>\"`\n\
+               - `%% @dcosmos-icon id=\"<nodeId>\" icon=\"web|api|worker|queue|database|kv|storage|cloud|auth|mail|cron|ai|billing|docs|git|cli|desktop|mobile|service\"`\n\
+               - `%% @dcosmos-bind <nodeId> path=\"<repoFolderName>\"` for compute/portal nodes backed by a workspace repo.\n\
+            6. Label EVERY edge with the real protocol or transport (`HTTPS / REST`, `SQS Publish`, `SQS Trigger`, `EventBridge`, `SQL`, `OLAP / HTTP`, `Redis`, `S3 Read/Write`, `Webhook`, `Pulumi Deploy`). Use solid `-->` for sync calls and dotted `-.->` for async queues/events/CI.\n\
+            7. Follow the Mermaid block with concise Markdown tables: **Architecture Layers & Tech Stack**, **Data, Storage & Messaging Infrastructure**, and **Key End-to-End Flows**."
         );
 
         let agy_prompt = format!(
@@ -1635,6 +1977,7 @@ async fn generate_system_map_with_cli(
                     "-C".into(),
                     repo_path.clone(),
                 ];
+                append_cli_model_arg(&mut args, model.as_deref());
                 for p in &extra_projects {
                     args.push("--add-dir".into());
                     args.push(p.clone());
@@ -1648,6 +1991,7 @@ async fn generate_system_map_with_cli(
                     args.push("--add-dir".into());
                     args.push(p.clone());
                 }
+                append_cli_model_arg(&mut args, model.as_deref());
                 args.extend([
                     "--mode".into(),
                     "accept-edits".into(),
@@ -1658,7 +2002,27 @@ async fn generate_system_map_with_cli(
                 ]);
                 args
             }
-            "claude" | "gemini" => vec!["-p".into(), prompt.clone()],
+            "claude" => {
+                let mut args = vec![
+                    "-p".into(),
+                    prompt.clone(),
+                    "--allowedTools".into(),
+                    "Read,Glob,Grep".into(),
+                    "--add-dir".into(),
+                    repo_path.clone(),
+                ];
+                for p in &extra_projects {
+                    args.push("--add-dir".into());
+                    args.push(p.clone());
+                }
+                append_cli_model_arg(&mut args, model.as_deref());
+                args
+            }
+            "gemini" => {
+                let mut args = vec!["-p".into(), prompt.clone()];
+                append_cli_model_arg(&mut args, model.as_deref());
+                args
+            }
             _ => {
                 let msg = format!("Unsupported CLI id: {cli_id}");
                 emit_debug_log(&app_for_log, "agent", "error", &msg);
@@ -1867,6 +2231,7 @@ async fn generate_element_logic_with_cli(
     scope_path: Option<String>,
     cli_id: String,
     docs_repo_path: Option<String>,
+    model: Option<String>,
 ) -> Result<String, String> {
     let app_for_log = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1932,6 +2297,7 @@ async fn generate_element_logic_with_cli(
                     "-C".into(),
                     repo_path.clone(),
                 ];
+                append_cli_model_arg(&mut args, model.as_deref());
                 if docs_root != code_root {
                     args.push("--add-dir".into());
                     args.push(docs_root_str.clone());
@@ -1945,6 +2311,7 @@ async fn generate_element_logic_with_cli(
                     args.push("--add-dir".into());
                     args.push(docs_root_str.clone());
                 }
+                append_cli_model_arg(&mut args, model.as_deref());
                 args.extend([
                     "--mode".into(),
                     "accept-edits".into(),
@@ -1955,7 +2322,27 @@ async fn generate_element_logic_with_cli(
                 ]);
                 args
             }
-            "claude" | "gemini" => vec!["-p".into(), prompt.clone()],
+            "claude" => {
+                let mut args = vec![
+                    "-p".into(),
+                    prompt.clone(),
+                    "--allowedTools".into(),
+                    "Read,Glob,Grep".into(),
+                    "--add-dir".into(),
+                    repo_path.clone(),
+                ];
+                if docs_root != code_root {
+                    args.push("--add-dir".into());
+                    args.push(docs_root_str.clone());
+                }
+                append_cli_model_arg(&mut args, model.as_deref());
+                args
+            }
+            "gemini" => {
+                let mut args = vec!["-p".into(), prompt.clone()];
+                append_cli_model_arg(&mut args, model.as_deref());
+                args
+            }
             _ => {
                 let msg = format!("Unsupported CLI id: {cli_id}");
                 emit_debug_log(&app_for_log, "agent", "error", &msg);
@@ -2756,6 +3143,7 @@ fn preview_working_tree_impact_blocking(
 async fn explain_wip_with_cli(
     repo_path: String,
     cli_id: String,
+    model: Option<String>,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = PathBuf::from(&repo_path);
@@ -2774,9 +3162,17 @@ async fn explain_wip_with_cli(
             dirty.join(", ")
         );
         let cli_args: Vec<String> = match cli_id.as_str() {
-            "codex" => vec!["exec".into(), "--skip-git-repo-check".into(), prompt],
-            "claude" | "gemini" => vec!["-p".into(), prompt],
-            "agy" => vec!["-p".into(), prompt],
+            "codex" => {
+                let mut args = vec!["exec".into(), "--skip-git-repo-check".into()];
+                append_cli_model_arg(&mut args, model.as_deref());
+                args.push(prompt);
+                args
+            }
+            "claude" | "gemini" | "agy" => {
+                let mut args = vec!["-p".into(), prompt];
+                append_cli_model_arg(&mut args, model.as_deref());
+                args
+            }
             _ => return Err(format!("Unsupported CLI: {cli_id}")),
         };
         let lower_exe = exe.to_ascii_lowercase();
@@ -3160,6 +3556,7 @@ async fn explain_screen_with_cli(
     source_files: Vec<String>,
     cli_id: String,
     docs_repo_path: Option<String>,
+    model: Option<String>,
 ) -> Result<dcosmos_core::ScreenMemoryNote, String> {
     let app_for_log = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -3232,6 +3629,7 @@ async fn explain_screen_with_cli(
                     "-C".into(),
                     repo_path.clone(),
                 ];
+                append_cli_model_arg(&mut args, model.as_deref());
                 if docs_root != root {
                     args.push("--add-dir".into());
                     args.push(docs_root_str.clone());
@@ -3245,6 +3643,7 @@ async fn explain_screen_with_cli(
                     args.push("--add-dir".into());
                     args.push(docs_root_str.clone());
                 }
+                append_cli_model_arg(&mut args, model.as_deref());
                 args.extend([
                     "--mode".into(),
                     "accept-edits".into(),
@@ -3255,7 +3654,27 @@ async fn explain_screen_with_cli(
                 ]);
                 args
             }
-            "claude" | "gemini" => vec!["-p".into(), prompt.clone()],
+            "claude" => {
+                let mut args = vec![
+                    "-p".into(),
+                    prompt.clone(),
+                    "--allowedTools".into(),
+                    "Read,Glob,Grep".into(),
+                    "--add-dir".into(),
+                    repo_path.clone(),
+                ];
+                if docs_root != root {
+                    args.push("--add-dir".into());
+                    args.push(docs_root_str.clone());
+                }
+                append_cli_model_arg(&mut args, model.as_deref());
+                args
+            }
+            "gemini" => {
+                let mut args = vec!["-p".into(), prompt.clone()];
+                append_cli_model_arg(&mut args, model.as_deref());
+                args
+            }
             _ => {
                 let msg = format!("Unsupported CLI id: {cli_id}");
                 emit_debug_log(&app_for_log, "agent", "error", &msg);
@@ -3652,6 +4071,8 @@ pub fn run() {
             install_repo_hook,
             generate_ci_workflow,
             open_external_app,
+            get_dcosmos_docs_root,
+            open_docs_folder,
             load_settings,
             save_settings,
             apply_backdrop_effect,

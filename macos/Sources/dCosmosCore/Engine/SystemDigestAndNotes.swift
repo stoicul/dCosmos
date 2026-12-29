@@ -287,7 +287,9 @@ public enum SystemDigestAndNotes {
         mode: ExplainMode,
         sourceFiles: [String],
         cliId: String,
-        docsRepoURL: URL? = nil
+        model: String? = nil,
+        docsRepoURL: URL? = nil,
+        onLogLine: ((String, Bool) -> Void)? = nil
     ) throws -> ScreenMemoryNote {
         let internals = LogicFlowExtractor.extractElementInternals(at: repoURL, elementName: elementName, scopePath: scopePath)
         let contextSummary = """
@@ -296,25 +298,99 @@ public enum SystemDigestAndNotes {
         Handlers: \(internals.handlers.map { "\($0.name) [\($0.filePath):\($0.lineStart)] - \($0.summary)" }.joined(separator: "; "))
         Source files: \(sourceFiles.joined(separator: ", "))
         """
+        let modeInstructions: String
+        switch mode {
+        case .summary:
+            modeInstructions = """
+            Write a crisp executive summary in Markdown covering:
+            1. Responsibility & execution zone
+            2. Core triggers, entrypoints & runtime bindings
+            3. Key outputs & dependencies.
+            """
+        case .walkthrough:
+            modeInstructions = """
+            Write a step-by-step developer walkthrough in Markdown tracing a typical request/event:
+            1. Where execution enters (file + symbol)
+            2. Ordered steps and state transitions
+            3. Where side effects, persistence, or responses occur.
+            """
+        case .logicFlow:
+            modeInstructions = """
+            Write a control-flow & branching breakdown in Markdown:
+            1. Main decision branches and guards
+            2. Data transformations between steps
+            3. Error handling, retries, and fallback paths
+            4. Include a compact ```mermaid flowchart TD block summarizing the flow.
+            """
+        case .contracts:
+            modeInstructions = """
+            Write a contracts & boundaries reference in Markdown:
+            1. Public APIs, routes, IPC commands, and event signatures
+            2. Input/output shapes, schemas, and storage bindings
+            3. Upstream callers and downstream service contracts.
+            """
+        case .audit:
+            modeInstructions = """
+            Write a technical risk & architecture audit in Markdown:
+            1. Potential failure modes, unhandled edge cases, and bottlenecks
+            2. Security, permission, or trust-boundary concerns
+            3. Concrete, prioritized recommendations.
+            """
+        }
         let prompt = """
         You are documenting '\(elementName)' in dCosmos (mode: \(mode.rawValue)).
-        Write concise, practical Markdown explaining:
-        1. Role & execution zone
-        2. Triggers, entrypoints & bindings
-        3. Key decisions, data transforms & error paths.
+        Return only clean Markdown (no preamble or conversational filler).
+        \(modeInstructions)
         Context:
         \(contextSummary)
         """
-        let aiOutput = try runCliPrompt(cliId: cliId, prompt: prompt, cwd: repoURL)
+        let aiOutput = try runCliPrompt(cliId: cliId, model: model, prompt: prompt, cwd: repoURL, onLogLine: onLogLine)
+        let cleanBody = extractCleanMarkdown(from: aiOutput)
         return try saveScreenMemory(
             repoURL: repoURL,
             screenKey: screenKey,
             title: "\(elementName) — \(mode.label)",
             mode: mode.rawValue,
             sourceFiles: sourceFiles,
-            body: aiOutput,
+            body: cleanBody,
             docsRepoURL: docsRepoURL
         )
+    }
+
+    public static func explainWipWithCli(
+        projectPaths: [String],
+        cliId: String,
+        model: String? = nil,
+        cwd: URL,
+        onLogLine: ((String, Bool) -> Void)? = nil
+    ) throws -> String {
+        let report = previewWorkingTreeImpact(projectPaths: projectPaths)
+        let deltasSummary = report.nodeDeltas.prefix(24).map { "- [\($0.state)] \($0.elementName) · \($0.label) (\($0.detail))" }.joined(separator: "\n")
+        let logicSummary = report.logicDeltas.prefix(24).map { "- \($0.elementName) · \($0.label): \($0.detail)" }.joined(separator: "\n")
+        let filesSummary = report.dirtyFiles.prefix(40).joined(separator: "\n")
+        let prompt = """
+        You are summarizing uncommitted working-tree changes in dCosmos.
+        Return only clean Markdown (no preamble or conversational filler) covering:
+        1. High-level summary of what changed
+        2. Impacted services, contracts & logic shifts
+        3. Risk areas and suggested verification checks before committing.
+
+        Dirty files (\(report.totalDirtyFiles)):
+        \(filesSummary.isEmpty ? "(none)" : filesSummary)
+
+        Contract deltas:
+        \(deltasSummary.isEmpty ? "(none)" : deltasSummary)
+
+        Logic shifts:
+        \(logicSummary.isEmpty ? "(none)" : logicSummary)
+        """
+        let raw = try runCliPrompt(cliId: cliId, model: model, prompt: prompt, cwd: cwd, extraDirs: projectPaths, onLogLine: onLogLine)
+        let clean = extractCleanMarkdown(from: raw)
+        let dcosmosDir = cwd.appendingPathComponent(".git/dcosmos", isDirectory: true)
+        try FileManager.default.createDirectory(at: dcosmosDir, withIntermediateDirectories: true)
+        let target = dcosmosDir.appendingPathComponent("wip-preview.md")
+        try clean.write(to: target, atomically: true, encoding: .utf8)
+        return ".git/dcosmos/wip-preview.md"
     }
 
     public static func generateElementLogicWithCli(
@@ -322,7 +398,9 @@ public enum SystemDigestAndNotes {
         elementName: String,
         scopePath: String?,
         cliId: String,
-        docsRepoURL: URL? = nil
+        model: String? = nil,
+        docsRepoURL: URL? = nil,
+        onLogLine: ((String, Bool) -> Void)? = nil
     ) throws -> String {
         let internals = LogicFlowExtractor.extractElementInternals(at: repoURL, elementName: elementName, scopePath: scopePath)
         let prompt = """
@@ -331,35 +409,357 @@ public enum SystemDigestAndNotes {
         Handlers: \(internals.handlers.map { "\($0.name) (\($0.filePath):\($0.lineStart))" }.joined(separator: ", "))
         Bindings: \(internals.bindings.map { "\($0.name) [\($0.kind)]" }.joined(separator: ", "))
         """
-        let output = try runCliPrompt(cliId: cliId, prompt: prompt, cwd: repoURL)
+        let output = try runCliPrompt(cliId: cliId, model: model, prompt: prompt, cwd: repoURL, onLogLine: onLogLine)
+        let clean = extractCleanMarkdown(from: output)
         let storageRoot = docsRepoURL ?? repoURL
         let dir = storageRoot.appendingPathComponent("docs/flows", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let rel = "docs/flows/\(slugIdentifier(elementName)).md"
-        try output.write(to: storageRoot.appendingPathComponent(rel), atomically: true, encoding: .utf8)
+        try clean.write(to: storageRoot.appendingPathComponent(rel), atomically: true, encoding: .utf8)
         return rel
+    }
+
+    private static func collectWorkspaceInfraDossier(workspacePaths: [String]) -> String {
+        let fm = FileManager.default
+        let skipDirs: Set<String> = [
+            "node_modules", ".git", "dist", "build", "target", ".build", ".next", ".turbo", ".astro", "coverage", "tmp", "__pycache__", ".venv", "venv"
+        ]
+        let techDeps: [(token: String, label: String)] = [
+            ("@aws-sdk/client-sqs", "AWS SQS"),
+            ("@aws-sdk/client-sns", "AWS SNS"),
+            ("@aws-sdk/client-s3", "AWS S3"),
+            ("@aws-sdk/client-dynamodb", "DynamoDB"),
+            ("@aws-sdk/client-eventbridge", "EventBridge"),
+            ("@aws-sdk/client-lambda", "AWS Lambda"),
+            ("@aws-sdk/client-ses", "AWS SES"),
+            ("@aws-sdk/client-kinesis", "Kinesis"),
+            ("@aws-sdk/client-ecs", "AWS ECS"),
+            ("@aws-sdk/client-rds", "AWS RDS"),
+            ("@aws-sdk/client-secrets-manager", "Secrets Manager"),
+            ("@aws-sdk/client-ssm", "SSM"),
+            ("@aws-sdk/client-step-functions", "Step Functions"),
+            ("@aws-sdk/client-sfn", "Step Functions"),
+            ("@aws-sdk/client-cloudfront", "CloudFront"),
+            ("@aws-sdk/client-cognito", "Cognito"),
+            ("@pulumi/aws", "Pulumi AWS"),
+            ("@pulumi/azure", "Pulumi Azure"),
+            ("@pulumi/cloudflare", "Pulumi Cloudflare"),
+            ("@azure/service-bus", "Azure Service Bus"),
+            ("@azure/storage-blob", "Azure Blob Storage"),
+            ("@azure/storage-queue", "Azure Queue Storage"),
+            ("@azure/cosmos", "Azure Cosmos DB"),
+            ("@azure/functions", "Azure Functions"),
+            ("@clickhouse", "ClickHouse"),
+            ("clickhouse", "ClickHouse"),
+            ("ioredis", "Redis"),
+            ("redis", "Redis"),
+            ("kafkajs", "Kafka"),
+            ("amqplib", "RabbitMQ"),
+            ("bullmq", "BullMQ"),
+            ("drizzle-orm", "Drizzle ORM"),
+            ("prisma", "Prisma"),
+            ("typeorm", "TypeORM"),
+            ("sequelize", "Sequelize"),
+            ("mongoose", "MongoDB"),
+            ("mongodb", "MongoDB"),
+            ("pg", "PostgreSQL"),
+            ("postgres", "PostgreSQL"),
+            ("psycopg", "PostgreSQL"),
+            ("sqlalchemy", "SQLAlchemy"),
+            ("mysql2", "MySQL"),
+            ("better-sqlite3", "SQLite"),
+            ("sqlite", "SQLite"),
+            ("serverless", "Serverless Framework"),
+            ("hono", "Hono"),
+            ("express", "Express"),
+            ("fastify", "Fastify"),
+            ("@nestjs/core", "NestJS"),
+            ("react", "React"),
+            ("next", "Next.js"),
+            ("vite", "Vite"),
+            ("astro", "Astro"),
+            ("tailwindcss", "Tailwind"),
+            ("stripe", "Stripe"),
+            ("resend", "Resend"),
+            ("nodemailer", "SMTP/Email"),
+            ("openai", "OpenAI"),
+            ("@anthropic-ai", "Anthropic"),
+            ("boto3", "AWS Boto3"),
+            ("azure-functions", "Azure Functions"),
+            ("fastapi", "FastAPI"),
+            ("graphql", "GraphQL"),
+            ("apollo", "GraphQL"),
+            ("zod", "Zod"),
+            ("opensearch", "OpenSearch"),
+            ("elasticsearch", "Elasticsearch"),
+        ]
+        let composeServices: [(token: String, label: String)] = [
+            ("postgres", "PostgreSQL"),
+            ("clickhouse", "ClickHouse"),
+            ("redis", "Redis"),
+            ("rabbitmq", "RabbitMQ"),
+            ("kafka", "Kafka"),
+            ("localstack", "LocalStack/AWS"),
+            ("minio", "MinIO/S3"),
+            ("azurite", "Azurite/Azure"),
+            ("mongo", "MongoDB"),
+            ("mysql", "MySQL"),
+            ("opensearch", "OpenSearch"),
+            ("elastic", "Elasticsearch"),
+            ("mailhog", "MailHog"),
+            ("mailpit", "Mailpit"),
+        ]
+
+        func readCapped(_ url: URL, limit: Int = 24_000) -> String? {
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+            let slice = data.count > limit ? data.prefix(limit) : data
+            return String(decoding: slice, as: UTF8.self)
+        }
+
+        func collectInterestingFiles(in root: URL) -> [String] {
+            var found: [String] = []
+            func walk(_ dir: URL, depth: Int) {
+                guard depth <= 2, found.count < 28 else { return }
+                guard let items = try? fm.contentsOfDirectory(
+                    at: dir,
+                    includingPropertiesForKeys: [.isDirectoryKey],
+                    options: [.skipsPackageDescendants]
+                ) else { return }
+                for item in items {
+                    let name = item.lastPathComponent
+                    let low = name.lowercased()
+                    let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    if isDir {
+                        if skipDirs.contains(name) { continue }
+                        if name == ".github" || depth < 2 {
+                            walk(item, depth: depth + 1)
+                        }
+                        continue
+                    }
+                    let isMatch =
+                        low.hasPrefix("serverless") && (low.hasSuffix(".yml") || low.hasSuffix(".yaml"))
+                        || low.hasPrefix("pulumi") && (low.hasSuffix(".yaml") || low.hasSuffix(".yml"))
+                        || low.hasPrefix("ecs-") && low.hasSuffix(".json")
+                        || low == "container.template.json"
+                        || low.hasPrefix("docker-compose") && (low.hasSuffix(".yml") || low.hasSuffix(".yaml"))
+                        || low == "dockerfile"
+                        || low == "wrangler.toml" || low == "wrangler.json" || low == "wrangler.jsonc"
+                        || low == "host.json" || low == "local.settings.json"
+                        || low.hasSuffix(".tf") || low == "cdk.json" || low == "sam.yaml" || low == "template.yaml"
+                        || low == "vercel.json" || low == "fly.toml"
+                        || low == "package.json" || low == "pyproject.toml" || low == "requirements.txt"
+                        || low == "cargo.toml" || low == "go.mod" || low == "bun.lock" || low == "bunfig.toml"
+                        || (dir.lastPathComponent == "workflows" && (low.hasSuffix(".yml") || low.hasSuffix(".yaml")))
+                    if isMatch {
+                        let rel = item.path.hasPrefix(root.path + "/")
+                            ? String(item.path.dropFirst(root.path.count + 1))
+                            : name
+                        found.append(rel)
+                    }
+                }
+            }
+            walk(root, depth: 0)
+            return found.sorted()
+        }
+
+        func extractRegexMatches(_ text: String, pattern: String, group: Int = 1, max: Int = 10) -> [String] {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+            let ns = text as NSString
+            var out: [String] = []
+            var seen = Set<String>()
+            for m in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                guard m.numberOfRanges > group, m.range(at: group).location != NSNotFound else { continue }
+                let val = ns.substring(with: m.range(at: group)).trimmingCharacters(in: CharacterSet(charactersIn: " \"',:"))
+                if !val.isEmpty && seen.insert(val).inserted {
+                    out.append(val)
+                    if out.count >= max { break }
+                }
+            }
+            return out
+        }
+
+        var lines: [String] = []
+        for path in workspacePaths {
+            let url = URL(fileURLWithPath: path)
+            let name = url.lastPathComponent
+            let internals = LogicFlowExtractor.extractElementInternals(at: url, elementName: name)
+            let files = collectInterestingFiles(in: url)
+
+            var tech = Set<String>()
+            var resources = Set<String>()
+            var infraFiles: [String] = []
+
+            for rel in files {
+                let low = rel.lowercased()
+                let fileURL = url.appendingPathComponent(rel)
+                let isManifest = low.hasSuffix("package.json") || low.hasSuffix("pyproject.toml") || low.hasSuffix("requirements.txt") || low.hasSuffix("cargo.toml") || low.hasSuffix("go.mod")
+                if !isManifest { infraFiles.append(rel) }
+
+                guard let raw = readCapped(fileURL) else { continue }
+                let rawLow = raw.lowercased()
+
+                if low.hasSuffix("bun.lock") || low.hasSuffix("bunfig.toml") { tech.insert("Bun") }
+                if low == "dockerfile" || low.hasPrefix("dockerfile") { tech.insert("Docker") }
+                if low.contains("ecs-") || low.contains("container.template.json") {
+                    tech.insert("AWS ECS")
+                    if rawLow.contains("fargate") { tech.insert("Fargate") }
+                    for port in extractRegexMatches(raw, pattern: #""containerPort"\s*:\s*(\d+)"#, max: 4) {
+                        resources.insert("port:\(port)")
+                    }
+                    for img in extractRegexMatches(raw, pattern: #""image"\s*:\s*"([^"]+)""#, max: 3) {
+                        let shortImg = img.split(separator: "/").last.map(String.init) ?? img
+                        resources.insert("img:\(shortImg)")
+                    }
+                }
+                if low.contains("serverless") {
+                    tech.insert("Serverless Framework")
+                    if rawLow.contains("name: aws") || rawLow.contains("aws:") { tech.insert("AWS") }
+                    if rawLow.contains("name: azure") || rawLow.contains("azure") { tech.insert("Azure") }
+                    if rawLow.contains("sqs:") { tech.insert("AWS SQS") }
+                    if rawLow.contains("sns:") { tech.insert("AWS SNS") }
+                    if rawLow.contains("eventbridge:") { tech.insert("EventBridge") }
+                    if rawLow.contains("s3:") { tech.insert("AWS S3") }
+                    if rawLow.contains("schedule:") { tech.insert("Cron/Schedule") }
+                    if rawLow.contains("httpapi:") || rawLow.contains("http:") { tech.insert("API Gateway") }
+                    if rawLow.contains("servicebus") { tech.insert("Azure Service Bus") }
+                    if rawLow.contains("timer") { tech.insert("Timer Trigger") }
+                    if rawLow.contains("python") { tech.insert("Python") }
+                    for q in extractRegexMatches(raw, pattern: #"arn:aws:sqs:[^\n"']*:([A-Za-z0-9._-]+)"#, max: 6) {
+                        resources.insert("sqs:\(q)")
+                    }
+                    for q in extractRegexMatches(raw, pattern: #"queueName:\s*([^\n]+)"#, max: 6) {
+                        resources.insert("queue:\(q)")
+                    }
+                    for t in extractRegexMatches(raw, pattern: #"topicName:\s*([^\n]+)"#, max: 6) {
+                        resources.insert("topic:\(t)")
+                    }
+                    for fn in extractRegexMatches(raw, pattern: #"^  ([A-Za-z0-9_-]+):\s*$"#, max: 8) {
+                        if !["provider", "custom", "plugins", "package", "resources", "environment", "iam", "functions", "layers", "conditions", "outputs"].contains(fn.lowercased()) {
+                            resources.insert("fn:\(fn)")
+                        }
+                    }
+                }
+                if low.contains("pulumi") {
+                    tech.insert("Pulumi IaC")
+                    if rawLow.contains("aws") { tech.insert("AWS") }
+                    if rawLow.contains("azure") { tech.insert("Azure") }
+                    if rawLow.contains("cloudflare") { tech.insert("Cloudflare") }
+                }
+                if low.contains("docker-compose") {
+                    tech.insert("Docker Compose")
+                    for svc in composeServices where rawLow.contains(svc.token) {
+                        tech.insert(svc.label)
+                        resources.insert("svc:\(svc.label)")
+                    }
+                }
+                if low.contains("wrangler.") {
+                    tech.insert("Cloudflare Workers")
+                    if rawLow.contains("kv_namespaces") { tech.insert("Cloudflare KV") }
+                    if rawLow.contains("d1_databases") { tech.insert("Cloudflare D1") }
+                    if rawLow.contains("r2_buckets") { tech.insert("Cloudflare R2") }
+                    if rawLow.contains("queues") { tech.insert("Cloudflare Queues") }
+                    if rawLow.contains("crons") { tech.insert("Cron Triggers") }
+                }
+                if low == "host.json" || low == "local.settings.json" {
+                    tech.insert("Azure Functions")
+                }
+                if low.hasSuffix(".tf") { tech.insert("Terraform") }
+                if low == "cdk.json" { tech.insert("AWS CDK") }
+                if low.contains("workflows/") { tech.insert("GitHub Actions") }
+                if low.hasSuffix("package.json") || low.hasSuffix("pyproject.toml") || low.hasSuffix("requirements.txt") || low.hasSuffix("cargo.toml") || low.hasSuffix("go.mod") {
+                    for dep in techDeps where rawLow.contains(dep.token) {
+                        tech.insert(dep.label)
+                    }
+                }
+            }
+
+            // Include detected runtime bindings (queues, KV, D1, R2, etc.)
+            for b in internals.bindings.prefix(12) {
+                if !b.name.isEmpty {
+                    resources.insert("\(b.kind):\(b.name)")
+                }
+            }
+
+            // Peek at infra/src filenames quickly if present (for Pulumi modules)
+            let infraSrc = url.appendingPathComponent("src")
+            if name.lowercased().contains("infra"),
+               let srcItems = try? fm.contentsOfDirectory(atPath: infraSrc.path) {
+                let sample = srcItems.filter { !$0.hasPrefix(".") }.sorted().prefix(12).joined(separator: ", ")
+                if !sample.isEmpty { resources.insert("modules:[\(sample)]") }
+            }
+
+            let infraList = infraFiles.prefix(10).joined(separator: ", ")
+            let techList = tech.sorted().prefix(14).joined(separator: ", ")
+            let resList = resources.sorted().prefix(12).joined(separator: ", ")
+            lines.append("- \(name) (\(path)) | runtime: \(internals.runtimeKind) | infra: [\(infraList)] | tech: [\(techList)] | resources: [\(resList)]")
+        }
+        return lines.joined(separator: "\n")
     }
 
     public static func generateSystemMapWithCli(
         repoURL: URL,
         cliId: String,
-        workspacePaths: [String]
+        model: String? = nil,
+        workspacePaths: [String],
+        onLogLine: ((String, Bool) -> Void)? = nil
     ) throws -> String {
-        let projectSummary = workspacePaths.map { path -> String in
+        var commitsMap: [String: String] = [:]
+        for path in workspacePaths {
             let url = URL(fileURLWithPath: path)
-            let internals = LogicFlowExtractor.extractElementInternals(at: url, elementName: url.lastPathComponent)
-            return "- \(url.lastPathComponent): \(internals.runtimeKind) [zone=\(internals.zone?.rawValue ?? "cloud")] bindings=[\(internals.bindings.map { $0.name }.joined(separator: ", "))]"
-        }.joined(separator: "\n")
+            let name = url.lastPathComponent
+            if let oid = GitWorktreeReader.resolveHeadOidFast(at: url) {
+                commitsMap[name] = String(oid.prefix(12))
+            }
+        }
+        let dossier = collectWorkspaceInfraDossier(workspacePaths: workspacePaths)
 
-        let prompt = """
-        Generate a concise dCosmos system architecture Markdown file with YAML frontmatter and a ```mermaid flowchart LR block using subgraph zones and %% @dcosmos-zone directives for:
-        \(projectSummary)
-        """
-        let output = try runCliPrompt(cliId: cliId, prompt: prompt, cwd: repoURL)
         let dir = repoURL.appendingPathComponent("docs", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let target = dir.appendingPathComponent("architecture.md")
-        try output.write(to: target, atomically: true, encoding: .utf8)
+        let beforeContent = try? String(contentsOf: target, encoding: .utf8)
+
+        let prompt = """
+        You are a principal cloud & systems architect producing a detailed, publication-grade system architecture diagram for dCosmos.
+
+        IMPORTANT: First inspect the actual infrastructure and config files across the workspace repositories listed below (for example: `serverless*.yml`, `Pulumi*.yaml`, `infra/src/*`, `ecs-*.json`, `docker-compose*.yml`, `Dockerfile`, `wrangler.*`, `host.json`, `*.tf`, `package.json`, `pyproject.toml`, `README.md`). Use ONLY technologies, queues, databases, caches, buckets, cloud providers, and integrations confirmed by the workspace files — do NOT invent services.
+
+        I want to see the **ACTUAL TECHNOLOGY & CLOUD ARCHITECTURE** and how everything fits together — NOT code flow, NOT function names, NOT a flat list of repository folder names, and NOT env-var dumps.
+
+        Workspace repositories & pre-scanned infra signals:
+        \(dossier)
+
+        Write the architecture document to `docs/architecture.md` (and also return the full clean Markdown starting with YAML frontmatter `---`).
+
+        Requirements for `docs/architecture.md`:
+        1. YAML frontmatter with `title`, `type: system-map`, and `updated`.
+        2. A single ` ```mermaid ` `flowchart LR` block with **12–28 well-chosen architectural nodes** showing the real system topology:
+           - Clients, portals & edge/CDN (use stadium shape `(["Name<br/>Actual Tech"])`)
+           - API gateways, containers, microservices & serverless compute (use rectangle shape `["Name<br/>Actual Tech"]`)
+           - Queues, topics, streams & event buses — AWS SQS, SNS, EventBridge, Azure Service Bus, Kafka, RabbitMQ, BullMQ, DLQs, etc. (use hexagon shape `{{"Name<br/>Actual Tech"}}`)
+           - Databases, analytics/OLAP warehouses, caches & object storage — PostgreSQL/RDS, ClickHouse, DynamoDB, CosmosDB, Redis, S3, R2, Blob Storage, etc. (use cylinder shape `[("Name<br/>Actual Tech")]`)
+           - IaC, CI/CD pipelines & external SaaS integrations (use rectangle `["Name<br/>Actual Tech"]`)
+        3. Node labels MUST be two lines separated by `<br/>` ONLY: `"Clear System Name<br/>Actual Tech Stack"`. Do NOT use `<small>`, `<b>`, `<i>`, emoji, or other HTML tags inside node labels.
+        4. Group nodes into clean architectural `subgraph` blocks (for example: Clients & Edge, Compute & APIs, Messaging & Queues, Data & Analytics, External SaaS, IaC & CI/CD). Do NOT use `classDef`, `class`, or `style` statements inside the Mermaid block.
+        5. Add dCosmos metadata directives inside the Mermaid block:
+           - `%% @dcosmos-zone id="<subgraphId>" kind="local|edge|cloud|ci|external" label="<Clean Zone Label>"`
+           - `%% @dcosmos-icon id="<nodeId>" icon="web|api|worker|queue|database|kv|storage|cloud|auth|mail|cron|ai|billing|docs|git|cli|desktop|mobile|service"`
+           - `%% @dcosmos-bind <nodeId> path="<repoFolderName>"` for compute/portal nodes backed by a workspace repo so drill-down stays linked.
+        6. Label EVERY edge with the real protocol or transport (e.g. `HTTPS / REST`, `SQS Publish`, `SQS Trigger`, `EventBridge`, `SQL`, `OLAP / HTTP`, `Redis`, `S3 Read/Write`, `Webhook`, `Pulumi Deploy`). Use solid `-->` for synchronous calls/reads/writes and dotted `-.->` for async queues, events, webhooks, and CI/CD deployments.
+        7. After the Mermaid block, add concise Markdown tables:
+           - **Architecture Layers & Tech Stack**
+           - **Data, Storage & Messaging Infrastructure**
+           - **Key End-to-End Flows** (short bulleted summary of how requests and async events traverse the tech stack)
+        """
+        let output = try runCliPrompt(cliId: cliId, model: model, prompt: prompt, cwd: repoURL, extraDirs: workspacePaths, onLogLine: onLogLine)
+        let afterDisk = try? String(contentsOf: target, encoding: .utf8)
+        let chosen: String
+        if let afterDisk, afterDisk != beforeContent, !afterDisk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            chosen = afterDisk
+        } else {
+            chosen = extractCleanMarkdown(from: output)
+        }
+        let stamped = stampProjectCommits(in: chosen, commits: commitsMap)
+        try stamped.write(to: target, atomically: true, encoding: .utf8)
         return "docs/architecture.md"
     }
 
@@ -402,29 +802,222 @@ public enum SystemDigestAndNotes {
         return "docs/architecture.md"
     }
 
-    private static func runCliPrompt(cliId: String, prompt: String, cwd: URL) throws -> String {
+    private static func enrichedEnvironment() -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        let home = NSHomeDirectory()
+        let extras = [
+            "\(home)/.local/bin",
+            "\(home)/.npm-global/bin",
+            "\(home)/.bun/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ]
+        let existing = (env["PATH"] ?? "").split(separator: ":").map(String.init)
+        var seen = Set<String>()
+        var combined: [String] = []
+        for p in existing + extras where !p.isEmpty && !seen.contains(p) {
+            seen.insert(p)
+            combined.append(p)
+        }
+        env["PATH"] = combined.joined(separator: ":")
+        return env
+    }
+
+    /// Extracts clean Markdown from CLI stdout by stripping conversational preambles/banners.
+    public static func extractCleanMarkdown(from raw: String) -> String {
+        let norm = raw
+            .replacingOccurrences(of: "\u{200B}", with: "")
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !norm.isEmpty else { return norm }
+
+        // Unwrap outer ```markdown ... ``` fence if the whole response is wrapped
+        if norm.hasPrefix("```markdown\n") || norm.hasPrefix("```md\n") {
+            let lines = norm.components(separatedBy: "\n")
+            if lines.count >= 3, lines.last?.trimmingCharacters(in: .whitespaces) == "```" {
+                return lines[1..<(lines.count - 1)].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        // Prefer YAML frontmatter block if present
+        if let fmStart = norm.range(of: "(?m)^---\\s*$", options: .regularExpression) {
+            let afterStart = norm[fmStart.upperBound...]
+            if afterStart.range(of: "(?m)^---\\s*$", options: .regularExpression) != nil {
+                return String(norm[fmStart.lowerBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        // Otherwise start from first Markdown heading (`# ...`) or ```mermaid fence
+        let headingRange = norm.range(of: "(?m)^#{1,3}\\s+\\S", options: .regularExpression)
+        let mermaidRange = norm.range(of: "(?m)^```mermaid", options: .regularExpression)
+        switch (headingRange, mermaidRange) {
+        case (let h?, let m?):
+            let start = min(h.lowerBound, m.lowerBound)
+            return String(norm[start...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        case (let h?, nil):
+            return String(norm[h.lowerBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        case (nil, let m?):
+            return String(norm[m.lowerBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        case (nil, nil):
+            return norm
+        }
+    }
+
+    private static func runCliPrompt(
+        cliId: String,
+        model: String? = nil,
+        prompt: String,
+        cwd: URL,
+        extraDirs: [String] = [],
+        onLogLine: ((String, Bool) -> Void)? = nil
+    ) throws -> String {
         guard let exe = locateCliExecutable(cliId) else {
             throw NSError(domain: "dCosmos", code: 404, userInfo: [NSLocalizedDescriptionKey: "CLI '\(cliId)' was not found in PATH."])
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: exe)
         process.currentDirectoryURL = cwd
-        switch cliId {
-        case "codex": process.arguments = ["exec", prompt]
-        case "claude": process.arguments = ["-p", prompt]
-        case "gemini": process.arguments = ["-p", prompt]
-        default: process.arguments = [prompt]
+        process.environment = enrichedEnvironment()
+        process.standardInput = FileHandle.nullDevice
+
+        let normCwd = cwd.standardizedFileURL.path
+        var uniqueExtras: [String] = []
+        var seen = Set<String>([normCwd])
+        for p in extraDirs {
+            let clean = URL(fileURLWithPath: p).standardizedFileURL.path
+            if !clean.isEmpty && seen.insert(clean).inserted {
+                uniqueExtras.append(clean)
+            }
         }
+
+        let cleanModel = model?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelArgs: [String] = (cleanModel?.isEmpty == false) ? ["--model", cleanModel!] : []
+
+        switch cliId {
+        case "codex":
+            var args = ["exec", "--approve-for-me", "--skip-git-repo-check", "-C", normCwd]
+            args.append(contentsOf: modelArgs)
+            for dir in uniqueExtras {
+                args.append(contentsOf: ["--add-dir", dir])
+            }
+            args.append(prompt)
+            process.arguments = args
+        case "claude":
+            var args = ["-p", prompt, "--allowedTools", "Read,Glob,Grep"]
+            args.append(contentsOf: modelArgs)
+            args.append(contentsOf: ["--add-dir", normCwd])
+            for dir in uniqueExtras {
+                args.append(contentsOf: ["--add-dir", dir])
+            }
+            process.arguments = args
+        case "gemini":
+            var args = ["-p", prompt]
+            args.append(contentsOf: modelArgs)
+            process.arguments = args
+        case "agy":
+            var args = ["--add-dir", normCwd]
+            for dir in uniqueExtras {
+                args.append(contentsOf: ["--add-dir", dir])
+            }
+            args.append(contentsOf: modelArgs)
+            args.append(contentsOf: ["--mode", "accept-edits", "--print-timeout", "180s", "-p", prompt])
+            process.arguments = args
+        default:
+            process.arguments = modelArgs + [prompt]
+        }
+
+        let modelSuffix = (cleanModel?.isEmpty == false) ? " [model=\(cleanModel!)]" : ""
+        onLogLine?("Starting \(cliId)\(modelSuffix) (\(exe)) in \(normCwd)", false)
+
         let outPipe = Pipe()
         let errPipe = Pipe()
         process.standardOutput = outPipe
         process.standardError = errPipe
         try process.run()
+
+        // Stream & drain stdout and stderr concurrently to avoid pipe-buffer deadlocks.
+        final class StreamCollector: @unchecked Sendable {
+            private let lock = NSLock()
+            var data = Data()
+            var lineBuffer = ""
+            let isStderr: Bool
+            let onLogLine: ((String, Bool) -> Void)?
+
+            init(isStderr: Bool, onLogLine: ((String, Bool) -> Void)?) {
+                self.isStderr = isStderr
+                self.onLogLine = onLogLine
+            }
+
+            func append(_ chunk: Data) {
+                lock.lock()
+                data.append(chunk)
+                let text = String(decoding: chunk, as: UTF8.self)
+                lineBuffer.append(text)
+                var completed: [String] = []
+                while let nl = lineBuffer.firstIndex(of: "\n") {
+                    let line = String(lineBuffer[..<nl]).trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+                    lineBuffer.removeSubrange(...nl)
+                    if !line.trimmingCharacters(in: .whitespaces).isEmpty {
+                        completed.append(line)
+                    }
+                }
+                lock.unlock()
+                if let onLogLine {
+                    for line in completed { onLogLine(line, isStderr) }
+                }
+            }
+
+            func flush() -> Data {
+                lock.lock()
+                let tail = lineBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
+                lineBuffer.removeAll()
+                let result = data
+                lock.unlock()
+                if !tail.isEmpty { onLogLine?(tail, isStderr) }
+                return result
+            }
+        }
+
+        let outCollector = StreamCollector(isStderr: false, onLogLine: onLogLine)
+        let errCollector = StreamCollector(isStderr: true, onLogLine: onLogLine)
+        let group = DispatchGroup()
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let handle = outPipe.fileHandleForReading
+            while true {
+                let chunk = handle.availableData
+                if chunk.isEmpty { break }
+                outCollector.append(chunk)
+            }
+            group.leave()
+        }
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let handle = errPipe.fileHandleForReading
+            while true {
+                let chunk = handle.availableData
+                if chunk.isEmpty { break }
+                errCollector.append(chunk)
+            }
+            group.leave()
+        }
+
         process.waitUntilExit()
-        let outText = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        group.wait()
+
+        let outData = outCollector.flush()
+        let errData = errCollector.flush()
+        let outText = String(decoding: outData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         if process.terminationStatus != 0 || outText.isEmpty {
-            let errText = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw NSError(domain: "dCosmos", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: errText.isEmpty ? "CLI \(cliId) failed" : errText])
+            let errText = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(domain: "dCosmos", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: errText.isEmpty ? "CLI \(cliId) failed (exit \(process.terminationStatus))" : errText])
         }
         return outText
     }
@@ -555,7 +1148,7 @@ public enum SystemDigestAndNotes {
                 let oldFacts = PolyglotExtractor.extractFileContent(relPath: rel, content: oldText)
                 let newFacts = PolyglotExtractor.extractFileContent(relPath: rel, content: newText)
                 let oldSyms = Set(oldFacts?.symbols.map { $0.name } ?? [])
-                let newSyms = Dictionary(uniqueKeysWithValues: (newFacts?.symbols ?? []).map { ($0.name, $0) })
+                let newSyms = Dictionary((newFacts?.symbols ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
 
                 for (symName, sym) in newSyms where !oldSyms.contains(symName) {
                     nodeDeltas.append(WorkingTreeNodeDelta(
@@ -590,6 +1183,8 @@ public enum SystemDigestAndNotes {
                     var parts: [String] = []
                     if dIf != 0 { parts.append(String(format: "%+d branch(es)", dIf)) }
                     if dCatch != 0 { parts.append(String(format: "%+d error path(s)", dCatch)) }
+                    let matchingHandler = LogicFlowExtractor.extractElementInternals(at: root, elementName: name)
+                        .handlers.first(where: { $0.filePath == rel })
                     logicDeltas.append(WorkingTreeNodeDelta(
                         id: slugIdentifier("wip_flow_\(rel)"),
                         kind: "logic",
@@ -598,7 +1193,9 @@ public enum SystemDigestAndNotes {
                         detail: parts.joined(separator: " · "),
                         repoPath: path,
                         elementName: name,
-                        filePath: rel
+                        filePath: rel,
+                        line: matchingHandler?.lineStart,
+                        handlerId: matchingHandler?.id
                     ))
                 }
             }
@@ -648,7 +1245,9 @@ public enum SystemDigestAndNotes {
 
     public static func syncImpactedArtifacts(
         projectPaths: [String],
-        archRepoURL: URL?
+        archRepoURL: URL?,
+        cliId: String? = nil,
+        onLogLine: ((String, Bool) -> Void)? = nil
     ) -> ImpactedArtifactReport {
         var commitsMap: [String: String] = [:]
         var allElements: [ElementInternals] = []
@@ -680,7 +1279,35 @@ public enum SystemDigestAndNotes {
                 syncedFiles.append(rel)
             }
             let archURL = targetRoot.appendingPathComponent("docs/architecture.md")
-            if let existing = try? String(contentsOf: archURL, encoding: .utf8) {
+            if let cliId, !cliId.isEmpty {
+                let preReport = getWorkspaceCommitDrift(projectPaths: projectPaths, archRepoURL: targetRoot)
+                let deltaSummary = preReport.projects
+                    .filter { $0.commitsAhead > 0 || $0.topologyImpacted || !$0.staleNotes.isEmpty }
+                    .map { "- \($0.name): +\($0.commitsAhead) commit(s), changed=[\($0.committedChangedFiles.prefix(8).joined(separator: ", "))]" }
+                    .joined(separator: "\n")
+                if let existing = try? String(contentsOf: archURL, encoding: .utf8), !deltaSummary.isEmpty {
+                    let prompt = """
+                    Perform an incremental delta update on this dCosmos `docs/architecture.md` based only on the committed changes below.
+                    Preserve existing zones, node IDs, and formatting. Return only the updated Markdown.
+
+                    Committed changes:
+                    \(deltaSummary)
+
+                    Current `docs/architecture.md`:
+                    \(existing)
+                    """
+                    if let updatedRaw = try? runCliPrompt(cliId: cliId, prompt: prompt, cwd: targetRoot, extraDirs: projectPaths, onLogLine: onLogLine) {
+                        let clean = extractCleanMarkdown(from: updatedRaw)
+                        let stamped = stampProjectCommits(in: clean, commits: commitsMap)
+                        try? stamped.write(to: archURL, atomically: true, encoding: .utf8)
+                        syncedFiles.append("docs/architecture.md")
+                    }
+                } else if let existing = try? String(contentsOf: archURL, encoding: .utf8) {
+                    let stamped = stampProjectCommits(in: existing, commits: commitsMap)
+                    try? stamped.write(to: archURL, atomically: true, encoding: .utf8)
+                    syncedFiles.append("docs/architecture.md")
+                }
+            } else if let existing = try? String(contentsOf: archURL, encoding: .utf8) {
                 let stamped = stampProjectCommits(in: existing, commits: commitsMap)
                 try? stamped.write(to: archURL, atomically: true, encoding: .utf8)
                 syncedFiles.append("docs/architecture.md")

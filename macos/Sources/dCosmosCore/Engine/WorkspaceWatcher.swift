@@ -6,16 +6,22 @@ import CoreServices
 /// Zero-polling kernel FSEvents watcher with 200ms DispatchWorkItem coalescing on QoS `.utility`.
 public final class WorkspaceWatcher {
     private let repoURL: URL
-    private let onBatch: () -> Void
+    private let onBatchPaths: ([String]) -> Void
     private let queue = DispatchQueue(label: "dev.dcosmos.watcher", qos: .utility)
     private var pendingWorkItem: DispatchWorkItem?
+    private var pendingChangedPaths: [String] = []
+    private var pendingChangedSet: Set<String> = []
     #if os(macOS)
     private var stream: FSEventStreamRef?
     #endif
 
-    public init(repoURL: URL, onBatch: @escaping () -> Void) {
+    public init(repoURL: URL, onBatchPaths: @escaping ([String]) -> Void) {
         self.repoURL = repoURL
-        self.onBatch = onBatch
+        self.onBatchPaths = onBatchPaths
+    }
+
+    public convenience init(repoURL: URL, onBatch: @escaping () -> Void) {
+        self.init(repoURL: repoURL, onBatchPaths: { _ in onBatch() })
     }
 
     public static func shouldIgnorePath(_ path: String) -> Bool {
@@ -54,11 +60,24 @@ public final class WorkspaceWatcher {
             let watcher = Unmanaged<WorkspaceWatcher>.fromOpaque(info).takeUnretainedValue()
             let rawPaths = unsafeBitCast(eventPaths, to: NSArray.self) as? [String] ?? []
             let count = min(numEvents, rawPaths.count)
-            let hasRelevant = (0..<count).contains { idx in
-                !WorkspaceWatcher.shouldIgnorePath(rawPaths[idx])
+            let rootPrefix = watcher.repoURL.standardizedFileURL.path
+            var relevantRelPaths: [String] = []
+            var seen = Set<String>()
+            for idx in 0..<count {
+                let raw = rawPaths[idx]
+                if WorkspaceWatcher.shouldIgnorePath(raw) { continue }
+                let rel: String
+                if raw.hasPrefix(rootPrefix) {
+                    rel = String(raw.dropFirst(rootPrefix.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                } else {
+                    rel = raw.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                }
+                if !rel.isEmpty && seen.insert(rel).inserted {
+                    relevantRelPaths.append(rel)
+                }
             }
-            if hasRelevant || count == 0 {
-                watcher.scheduleCoalescedRefresh()
+            if !relevantRelPaths.isEmpty || count == 0 {
+                watcher.scheduleCoalescedRefresh(changedPaths: relevantRelPaths)
             }
         }
         stream = FSEventStreamCreate(
@@ -77,10 +96,17 @@ public final class WorkspaceWatcher {
         #endif
     }
 
-    public func scheduleCoalescedRefresh() {
+    public func scheduleCoalescedRefresh(changedPaths: [String] = []) {
+        for p in changedPaths where pendingChangedSet.insert(p).inserted {
+            pendingChangedPaths.append(p)
+        }
         pendingWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            self?.onBatch()
+            guard let self else { return }
+            let paths = self.pendingChangedPaths
+            self.pendingChangedPaths.removeAll()
+            self.pendingChangedSet.removeAll()
+            self.onBatchPaths(paths)
         }
         pendingWorkItem = item
         queue.asyncAfter(deadline: .now() + 0.2, execute: item)

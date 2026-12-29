@@ -389,6 +389,24 @@ public enum LogicFlowExtractor {
             i += 1
         }
 
+        // Append synthetic Complete output node if handler ends without an explicit return/output
+        if let last = nodes.last, last.role != .output && last.role != .error {
+            let compId = "step_\(stepSeq)_complete"
+            nodes.append(LogicFlowNode(
+                id: compId,
+                role: .output,
+                label: "Complete",
+                detail: "Implicit handler completion",
+                layer: 2,
+                filePath: relPath,
+                lineStart: endIdx + 1,
+                lineEnd: endIdx + 1,
+                transformHint: "output = complete"
+            ))
+            let eInfo = pendingEdge ?? ("done", "flow")
+            edges.append(LogicFlowEdge(id: "\(prevMainId)->\(compId)", from: prevMainId, to: compId, label: eInfo.label.isEmpty ? nil : eInfo.label, kind: eInfo.kind))
+        }
+
         let params = inferHandlerParams(sigLine: sigLine, nodes: nodes)
         let summary = "\(nodes.count) steps · \(decisionCount) decision\(decisionCount == 1 ? "" : "s") · \(ioCount) I/O · \(errorCount) error path\(errorCount == 1 ? "" : "s")"
         return LogicFlowGraph(
@@ -444,12 +462,17 @@ public enum LogicFlowExtractor {
     }
 
     private static func resolveScanRoot(repoURL: URL, elementName: String, scopePath: String?) -> URL {
+        let fm = FileManager.default
         if let scopePath, !scopePath.trimmingCharacters(in: .whitespaces).isEmpty {
             let sub = repoURL.appendingPathComponent(scopePath)
-            if FileManager.default.fileExists(atPath: sub.path) { return sub }
+            if fm.fileExists(atPath: sub.path) { return sub }
         }
         let byName = repoURL.appendingPathComponent(elementName)
-        if FileManager.default.fileExists(atPath: byName.path) { return byName }
+        if fm.fileExists(atPath: byName.path) { return byName }
+        for prefix in ["apps", "packages", "services", "workers", "crates"] {
+            let candidate = repoURL.appendingPathComponent("\(prefix)/\(elementName)")
+            if fm.fileExists(atPath: candidate.path) { return candidate }
+        }
         return repoURL
     }
 
@@ -474,8 +497,17 @@ public enum LogicFlowExtractor {
                         continue
                     }
                     if let b = capture(#"binding\s*=\s*"([^"]+)""#, in: t) {
-                        let kind = section.contains("kv") ? "kv" : (section.contains("d1") ? "d1" : (section.contains("r2") ? "r2" : (section.contains("queue") ? "queue" : "binding")))
+                        let kind = section.contains("kv") ? "kv" : (section.contains("d1") ? "d1" : (section.contains("r2") ? "r2" : (section.contains("queue") ? "queue" : (section.contains("services") ? "service" : (section.contains("send_email") ? "email" : "binding")))))
                         add(b, kind, "\(fname) · \(section)", fname)
+                    }
+                    if section == "vars", let k = capture(#"^([A-Za-z0-9_]+)\s*="#, in: t) {
+                        add(k, "var", "\(fname) · [vars]", fname)
+                    }
+                    if section.contains("services"), let svc = capture(#"service\s*=\s*"([^"]+)""#, in: t) {
+                        add(svc, "service", "\(fname) · [[services]]", fname)
+                    }
+                    if section.contains("send_email"), let name = capture(#"name\s*=\s*"([^"]+)""#, in: t) {
+                        add(name, "email", "\(fname) · [[send_email]]", fname)
                     }
                     if section.contains("triggers"), let cron = capture(#""([^"]*\*[^"]*)""#, in: t) {
                         add("cron:\(cron)", "cron", "\(fname) · cron trigger", fname)
@@ -521,13 +553,29 @@ public enum LogicFlowExtractor {
                 if PolyglotExtractor.ignoredDirs.contains(url.lastPathComponent) { enumerator.skipDescendants() }
                 continue
             }
+            let fileName = url.lastPathComponent.lowercased()
+            if fileName.contains(".test.") || fileName.contains(".spec.") { continue }
             let ext = url.pathExtension.lowercased()
             guard ["ts", "tsx", "js", "jsx", "mjs", "rs", "swift", "py", "go"].contains(ext) else { continue }
             let rel = normalizeRelPath(url.path.replacingOccurrences(of: repoPrefix, with: ""))
             results.append((rel, url))
-            if results.count >= limit { break }
         }
-        return results
+        results.sort { a, b in
+            let pa = entrypointPriority(a.0)
+            let pb = entrypointPriority(b.0)
+            if pa != pb { return pa < pb }
+            return a.0 < b.0
+        }
+        return results.count > limit ? Array(results.prefix(limit)) : results
+    }
+
+    private static func entrypointPriority(_ relPath: String) -> Int {
+        let name = relPath.split(separator: "/").last.map { String($0).lowercased() } ?? relPath.lowercased()
+        if name.hasPrefix("index.") || name.hasPrefix("worker.") || name.hasPrefix("main.")
+            || name.contains(".controller.") || name.hasPrefix("server.") || name == "lib.rs" {
+            return 0
+        }
+        return 1
     }
 
     private static func discoverHandlers(
@@ -556,6 +604,18 @@ public enum LogicFlowExtractor {
                       let n = capture(#"fn\s+([A-Za-z0-9_]+)"#, in: t) {
                 matchedName = n
                 triggerKind = "ipc"
+            } else if let n = capture(#"@(?:Get|Post|Put|Patch|Delete)\(\s*["']?([^"'\)]*)["']?\s*\)"#, in: t) {
+                // NestJS controller route decorator — attach to next method declaration if present
+                if idx + 1 < lines.count,
+                   let methodName = capture(#"(?:public\s+|async\s+)*([A-Za-z0-9_]+)\s*\("#, in: lines[idx + 1].trimmingCharacters(in: .whitespaces)) {
+                    matchedName = n.isEmpty ? methodName : "\(methodName) (\(n))"
+                } else {
+                    matchedName = n.isEmpty ? "route" : n
+                }
+                triggerKind = "http"
+            } else if let rt = capture(#"\.(?:get|post|put|patch|delete)\(\s*["'](/[^"']*)["']"#, in: t) {
+                matchedName = rt
+                triggerKind = "http"
             } else if let n = capture(#"^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)"#, in: t) {
                 matchedName = n
                 triggerKind = "fn"
@@ -775,14 +835,270 @@ public enum LogicFlowExtractor {
                 params.append(LogicParamSpec(name: pname, typeHint: typeHint, defaultSample: sample))
             }
         }
+        var inferredCount = 0
         for n in nodes where n.role == .decision {
-            if let cond = n.conditionExpr,
-               let id = capture(#"^!?([A-Za-z0-9_]+)$"#, in: cond),
-               !params.contains(where: { $0.name == id }) {
-                params.append(LogicParamSpec(name: id, typeHint: "inferred", defaultSample: "true"))
+            guard let cond = n.conditionExpr else { continue }
+            let parts = cond.components(separatedBy: "&&").flatMap { $0.components(separatedBy: "||") }
+            for part in parts {
+                let ids = matches(#"!?\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)"#, in: part)
+                for id in ids {
+                    let clean = id.trimmingCharacters(in: .whitespaces)
+                    if ["true", "false", "null", "nil", "undefined", "None", "return", "typeof", "in"].contains(clean) { continue }
+                    if !params.contains(where: { $0.name == clean }) {
+                        params.append(LogicParamSpec(name: clean, typeHint: "inferred", defaultSample: "true"))
+                        inferredCount += 1
+                        if inferredCount >= 4 { break }
+                    }
+                }
+                if inferredCount >= 4 { break }
             }
+            if inferredCount >= 4 { break }
         }
         return params
+    }
+
+    // MARK: - Workspace Endpoints & Impacted Journeys
+
+    public static func listWorkspaceEndpoints(projectPaths: [String]) -> [WorkspaceEndpointEntry] {
+        var entries: [WorkspaceEndpointEntry] = []
+        var seen = Set<String>()
+        for path in projectPaths {
+            let repoURL = URL(fileURLWithPath: path)
+            let repoName = repoURL.lastPathComponent
+            let internals = extractElementInternals(at: repoURL, elementName: repoName, scopePath: nil)
+            let zone = internals.zone ?? .local
+            for h in internals.handlers {
+                let key = "\(path)::\(h.id)"
+                guard seen.insert(key).inserted else { continue }
+                let route: String?
+                if h.name.contains("(") && h.name.contains("/") {
+                    route = capture(#"\(([^)]+)\)"#, in: h.name)
+                } else if h.name.hasPrefix("/") {
+                    route = h.name
+                } else {
+                    route = nil
+                }
+                entries.append(WorkspaceEndpointEntry(
+                    repoPath: path,
+                    repoName: repoName,
+                    elementName: repoName,
+                    handlerId: h.id,
+                    handlerName: h.name,
+                    triggerKind: h.triggerKind,
+                    routeOrChannel: route,
+                    filePath: h.filePath,
+                    lineStart: h.lineStart,
+                    zone: zone,
+                    summary: h.summary
+                ))
+            }
+        }
+        return entries.sorted {
+            let p0 = triggerPriority($0.triggerKind)
+            let p1 = triggerPriority($1.triggerKind)
+            if p0 != p1 { return p0 < p1 }
+            if $0.repoName != $1.repoName { return $0.repoName < $1.repoName }
+            return $0.handlerName < $1.handlerName
+        }
+    }
+
+    public static func listImpactedJourneys(projectPaths: [String], diffScope: String) -> [ImpactedJourneySummary] {
+        var summaries: [ImpactedJourneySummary] = []
+        let scope = diffScope.lowercased()
+
+        for path in projectPaths {
+            let repoURL = URL(fileURLWithPath: path)
+            let repoName = repoURL.lastPathComponent
+            let fileHunks = localDiffFileLineHunks(at: repoURL, scope: scope)
+            guard !fileHunks.isEmpty else { continue }
+
+            let internals = extractElementInternals(at: repoURL, elementName: repoName, scopePath: nil)
+            let zone = internals.zone ?? .local
+
+            for h in internals.handlers {
+                guard let flow = try? extractHandlerLogicFlow(at: repoURL, elementName: repoName, handlerId: h.id) else {
+                    continue
+                }
+                let directHunks = fileHunks[normalizeRelPath(h.filePath)] ?? []
+                var hits: [ModifiedLogicNodeHit] = []
+                var changedFiles = Set<String>()
+                var totalAdded = 0
+                var totalRemoved = 0
+
+                // Direct hunk overlap against L2 nodes
+                for node in flow.nodes {
+                    guard let nStart = node.lineStart else { continue }
+                    let nEnd = node.lineEnd ?? nStart
+                    for hunk in directHunks {
+                        let hEnd = hunk.newStart + max(0, hunk.newLines - 1)
+                        if max(nStart, hunk.newStart) <= min(nEnd, max(hEnd, hunk.newStart)) {
+                            hits.append(ModifiedLogicNodeHit(
+                                nodeId: node.id,
+                                nodeLabel: node.label,
+                                role: node.role.rawValue,
+                                state: hunk.oldLines == 0 ? "added" : "modified",
+                                addedLines: hunk.added,
+                                removedLines: hunk.removed,
+                                patchSnippet: hunk.previewPatch,
+                                attribution: "direct"
+                            ))
+                            changedFiles.insert(normalizeRelPath(h.filePath))
+                            totalAdded += hunk.added
+                            totalRemoved += hunk.removed
+                            break
+                        }
+                    }
+                }
+
+                // 1-hop imported helper attribution
+                if hits.isEmpty, let content = try? String(contentsOf: repoURL.appendingPathComponent(h.filePath), encoding: .utf8) {
+                    let imports = matches(#"from\s+["']([^"']+)["']"#, in: content)
+                    for imp in imports {
+                        let impName = imp.split(separator: "/").last.map { String($0).replacingOccurrences(of: ".js", with: "").replacingOccurrences(of: ".ts", with: "") } ?? imp
+                        if let matchFile = fileHunks.keys.first(where: { $0.contains("/\(impName).") || $0.hasSuffix("/\(impName).swift") || $0.hasSuffix("/\(impName).rs") }),
+                           let helperHunks = fileHunks[matchFile],
+                           !helperHunks.isEmpty {
+                            let addedSum = helperHunks.reduce(0) { $0 + $1.added }
+                            let remSum = helperHunks.reduce(0) { $0 + $1.removed }
+                            if let targetNode = flow.nodes.first(where: { $0.role == .step || $0.role == .io }) ?? flow.nodes.first {
+                                hits.append(ModifiedLogicNodeHit(
+                                    nodeId: targetNode.id,
+                                    nodeLabel: targetNode.label,
+                                    role: targetNode.role.rawValue,
+                                    state: "modified",
+                                    addedLines: addedSum,
+                                    removedLines: remSum,
+                                    patchSnippet: helperHunks.first?.previewPatch ?? "",
+                                    attribution: "imported-helper"
+                                ))
+                                changedFiles.insert(matchFile)
+                                totalAdded += addedSum
+                                totalRemoved += remSum
+                            }
+                            break
+                        }
+                    }
+                }
+
+                guard !hits.isEmpty else { continue }
+                let targetNodeIds = Set(hits.map { $0.nodeId })
+                let branches = solveBranchesToTargets(flow: flow, targetIds: targetNodeIds)
+                let downstreamBindings = Array(Set(
+                    flow.nodes.filter { targetNodeIds.contains($0.id) }.flatMap { $0.bindings }
+                )).sorted()
+
+                let hasErrorHit = hits.contains { $0.role == LogicNodeRole.error.rawValue }
+                let variant = hasErrorHit ? "error-path" : "happy-path"
+
+                summaries.append(ImpactedJourneySummary(
+                    id: "imp:\(scope):\(repoName):\(h.id)",
+                    title: "\(repoName) · \(h.name)",
+                    diffScope: scope,
+                    repoPath: path,
+                    elementName: repoName,
+                    handlerId: h.id,
+                    triggerKind: h.triggerKind,
+                    zone: zone,
+                    changedFiles: Array(changedFiles).sorted(),
+                    totalAdded: totalAdded,
+                    totalRemoved: totalRemoved,
+                    modifiedNodes: hits,
+                    precomputedBranchChoices: branches,
+                    downstreamBindingsAfterEdit: downstreamBindings,
+                    scenarioVariant: variant
+                ))
+            }
+        }
+        return summaries
+    }
+
+    private static func solveBranchesToTargets(flow: LogicFlowGraph, targetIds: Set<String>) -> [String: String] {
+        guard !targetIds.isEmpty, let startId = flow.nodes.first?.id else { return [:] }
+        var outgoing: [String: [LogicFlowEdge]] = [:]
+        for e in flow.edges { outgoing[e.from, default: []].append(e) }
+        var choices: [String: String] = [:]
+        var visited = Set<String>()
+
+        func dfs(_ current: String) -> Bool {
+            if targetIds.contains(current) { return true }
+            if !visited.insert(current).inserted { return false }
+            let outs = outgoing[current] ?? []
+            for edge in outs {
+                if dfs(edge.to) {
+                    if outs.count > 1 {
+                        choices[current] = edge.id
+                    }
+                    return true
+                }
+            }
+            return false
+        }
+        _ = dfs(startId)
+        return choices
+    }
+
+    /// Local unified diff hunk parser so Track B compiles independently of Track A's `GitWorktreeReader` additions.
+    private static func localDiffFileLineHunks(at repoURL: URL, scope: String) -> [String: [ModifiedLineHunk]] {
+        let args: [String]
+        switch scope {
+        case "head":
+            args = ["diff", "-U0", "HEAD~1", "HEAD"]
+        case "branch":
+            let base = GitWorktreeReader.runGit(at: repoURL, args: ["merge-base", "HEAD", "main"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? GitWorktreeReader.runGit(at: repoURL, args: ["merge-base", "HEAD", "master"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? "HEAD~1"
+            args = ["diff", "-U0", base, "HEAD"]
+        default:
+            args = ["diff", "-U0", "HEAD"]
+        }
+        guard let raw = GitWorktreeReader.runGit(at: repoURL, args: args) else { return [:] }
+        var result: [String: [ModifiedLineHunk]] = [:]
+        var currentFile: String?
+        var curOldStart = 0, curOldLines = 0, curNewStart = 0, curNewLines = 0
+        var curAdded = 0, curRemoved = 0
+        var curLines: [String] = []
+
+        func flushHunk() {
+            guard let f = currentFile, !curLines.isEmpty else { return }
+            result[f, default: []].append(ModifiedLineHunk(
+                oldStart: curOldStart,
+                oldLines: curOldLines,
+                newStart: curNewStart,
+                newLines: curNewLines,
+                added: curAdded,
+                removed: curRemoved,
+                previewPatch: curLines.prefix(8).joined(separator: "\n")
+            ))
+            curLines.removeAll()
+            curAdded = 0
+            curRemoved = 0
+        }
+
+        for line in raw.components(separatedBy: "\n") {
+            if line.hasPrefix("+++ b/") {
+                flushHunk()
+                currentFile = normalizeRelPath(String(line.dropFirst(6)))
+                continue
+            }
+            if line.hasPrefix("@@ ") {
+                flushHunk()
+                if let oS = capture(#"-([0-9]+)"#, in: line) { curOldStart = Int(oS) ?? 0 }
+                if let oL = capture(#"-[0-9]+,([0-9]+)"#, in: line) { curOldLines = Int(oL) ?? 1 } else { curOldLines = 1 }
+                if let nS = capture(#"\+([0-9]+)"#, in: line) { curNewStart = Int(nS) ?? 0 }
+                if let nL = capture(#"\+[0-9]+,([0-9]+)"#, in: line) { curNewLines = Int(nL) ?? 1 } else { curNewLines = 1 }
+                continue
+            }
+            guard currentFile != nil else { continue }
+            if line.hasPrefix("+") && !line.hasPrefix("+++") {
+                curAdded += 1
+                curLines.append(line)
+            } else if line.hasPrefix("-") && !line.hasPrefix("---") {
+                curRemoved += 1
+                curLines.append(line)
+            }
+        }
+        flushHunk()
+        return result
     }
 
     private static func findAiFlowDoc(repoRoot: URL, elementName: String) -> String? {

@@ -58,11 +58,11 @@ export function inferExecutionZone(label: string, subtitle = "", role = ""): Exe
   ) {
     return "edge";
   }
-  if (/\b(?:github actions?|ci\/cd|ci|workflows?|pipelines?)\b/.test(text)) {
+  if (/\b(?:github actions?|ci\/cd|ci|workflows?|pipelines?|pulumi|terraform|cdk|iac)\b/.test(text)) {
     return "ci";
   }
   if (
-    /\b(?:stripe|resend|sendgrid|openai|anthropic|github api|github rest|external|3rd[\s-]?party|saas)\b/.test(
+    /\b(?:stripe|resend|sendgrid|openai|anthropic|twilio|datadog|sentry|github api|github rest|external|3rd[\s-]?party|saas)\b/.test(
       text
     ) ||
     role === "cloud"
@@ -80,7 +80,7 @@ export function inferExecutionZone(label: string, subtitle = "", role = ""): Exe
     return "local";
   }
   if (
-    /\b(?:aws|gcp|azure|lambda|s3|postgres(?:ql)?|mysql|redis|mongo(?:db)?|kafka|rabbitmq|sqs|pubsub|kubernetes|k8s|docker|supabase|firebase|vercel|netlify|railway|fly\.io|render|heroku|backend)\b/.test(
+    /\b(?:aws|gcp|azure|lambda|ecs|fargate|s3|rds|aurora|dynamodb|cosmosdb|clickhouse|olap|elasticache|eventbridge|sns|sqs|service bus|postgres(?:ql)?|mysql|redis|mongo(?:db)?|kafka|rabbitmq|pubsub|kubernetes|k8s|docker|supabase|firebase|vercel|netlify|railway|fly\.io|render|heroku|backend)\b/.test(
       text
     )
   ) {

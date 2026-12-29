@@ -20,8 +20,11 @@ flowchart LR
     expect(inferExecutionZone("cloudflare-email-worker", "wrangler")).toBe("edge");
     expect(inferExecutionZone("dCosmos Desktop", "tauri")).toBe("local");
     expect(inferExecutionZone("GitHub Actions", "workflow")).toBe("ci");
+    expect(inferExecutionZone("Cloud IaC", "Pulumi AWS")).toBe("ci");
     expect(inferExecutionZone("Stripe Billing API", "saas")).toBe("external");
     expect(inferExecutionZone("familyOS Backend", "postgres")).toBe("cloud");
+    expect(inferExecutionZone("Analytics Warehouse", "ClickHouse OLAP")).toBe("cloud");
+    expect(inferExecutionZone("Domain Events", "EventBridge")).toBe("cloud");
     expect(inferExecutionZone("macOS dCosmos executable (check, sync, MCP)", "stdio")).toBe("local");
     expect(inferExecutionZone("decision-engine", "in-process")).toBe("local");
   });

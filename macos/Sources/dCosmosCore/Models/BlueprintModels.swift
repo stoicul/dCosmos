@@ -233,10 +233,21 @@ public enum AmbientEffect: String, Codable, CaseIterable, Identifiable, Hashable
 }
 
 public enum DocsStorageMode: String, Codable, CaseIterable, Identifiable, Hashable {
+    case dcosmos
     case existingRepo
     case separateRepo
 
     public var id: String { rawValue }
+}
+
+public struct ProjectDocsStorageOverride: Codable, Equatable {
+    public var docsStorageMode: DocsStorageMode
+    public var docsRepoPath: String?
+
+    public init(docsStorageMode: DocsStorageMode, docsRepoPath: String? = nil) {
+        self.docsStorageMode = docsStorageMode
+        self.docsRepoPath = docsRepoPath
+    }
 }
 
 // MARK: - Extracted Facts Models
@@ -531,6 +542,7 @@ public struct AgentStreamOverlay: Codable, Identifiable, Equatable {
     public var declaredIntent: String?
     public var touchedNodeIds: [String]
     public var dirtyFileCount: Int
+    public var dirtyFiles: [String]
     public var lastActivityAtMs: Int64
 
     public var id: String { agentId }
@@ -544,6 +556,7 @@ public struct AgentStreamOverlay: Codable, Identifiable, Equatable {
         declaredIntent: String? = nil,
         touchedNodeIds: [String] = [],
         dirtyFileCount: Int = 0,
+        dirtyFiles: [String] = [],
         lastActivityAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
     ) {
         self.agentId = agentId
@@ -554,7 +567,22 @@ public struct AgentStreamOverlay: Codable, Identifiable, Equatable {
         self.declaredIntent = declaredIntent
         self.touchedNodeIds = touchedNodeIds
         self.dirtyFileCount = dirtyFileCount
+        self.dirtyFiles = dirtyFiles
         self.lastActivityAtMs = lastActivityAtMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        agentId = try c.decode(String.self, forKey: .agentId)
+        label = try c.decode(String.self, forKey: .label)
+        source = try c.decode(String.self, forKey: .source)
+        worktreePath = try c.decode(String.self, forKey: .worktreePath)
+        branchName = try c.decodeIfPresent(String.self, forKey: .branchName)
+        declaredIntent = try c.decodeIfPresent(String.self, forKey: .declaredIntent)
+        touchedNodeIds = try c.decodeIfPresent([String].self, forKey: .touchedNodeIds) ?? []
+        dirtyFileCount = try c.decodeIfPresent(Int.self, forKey: .dirtyFileCount) ?? 0
+        dirtyFiles = try c.decodeIfPresent([String].self, forKey: .dirtyFiles) ?? []
+        lastActivityAtMs = try c.decodeIfPresent(Int64.self, forKey: .lastActivityAtMs) ?? Int64(Date().timeIntervalSince1970 * 1000)
     }
 }
 
@@ -835,6 +863,7 @@ public struct AppSettings: Codable, Equatable {
     public var ambientEffect: AmbientEffect
     public var ambientEffectIntensity: Double
     public var monoFontSize: Double
+    public var showTechBadges: Bool
     public var projectAppearances: [String: ProjectAppearanceOverride]
     public var workspaceGroups: [WorkspaceGroup]
     public var activeWorkspaceId: String?
@@ -845,6 +874,9 @@ public struct AppSettings: Codable, Equatable {
     public var anchorStorage: String
     public var docsStorageMode: DocsStorageMode
     public var docsRepoPath: String?
+    public var projectDocsStorage: [String: ProjectDocsStorageOverride]
+    public var aiProvider: String?
+    public var aiModel: String?
 
     public init(
         themeId: String = "dcosmos-observatory",
@@ -855,6 +887,7 @@ public struct AppSettings: Codable, Equatable {
         ambientEffect: AmbientEffect = .none,
         ambientEffectIntensity: Double = 0.55,
         monoFontSize: Double = 12,
+        showTechBadges: Bool = true,
         projectAppearances: [String: ProjectAppearanceOverride] = [:],
         workspaceGroups: [WorkspaceGroup] = [],
         activeWorkspaceId: String? = nil,
@@ -863,8 +896,11 @@ public struct AppSettings: Codable, Equatable {
         workspaceRoots: [String] = [],
         autoSyncManagedDocs: Bool = false,
         anchorStorage: String = "inline",
-        docsStorageMode: DocsStorageMode = .existingRepo,
-        docsRepoPath: String? = nil
+        docsStorageMode: DocsStorageMode = .dcosmos,
+        docsRepoPath: String? = nil,
+        projectDocsStorage: [String: ProjectDocsStorageOverride] = [:],
+        aiProvider: String? = nil,
+        aiModel: String? = nil
     ) {
         self.themeId = themeId
         self.accentColor = accentColor
@@ -874,6 +910,7 @@ public struct AppSettings: Codable, Equatable {
         self.ambientEffect = ambientEffect
         self.ambientEffectIntensity = ambientEffectIntensity
         self.monoFontSize = monoFontSize
+        self.showTechBadges = showTechBadges
         self.projectAppearances = projectAppearances
         self.workspaceGroups = workspaceGroups
         self.activeWorkspaceId = activeWorkspaceId
@@ -884,6 +921,35 @@ public struct AppSettings: Codable, Equatable {
         self.anchorStorage = anchorStorage
         self.docsStorageMode = docsStorageMode
         self.docsRepoPath = docsRepoPath
+        self.projectDocsStorage = projectDocsStorage
+        self.aiProvider = aiProvider
+        self.aiModel = aiModel
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        themeId = try c.decodeIfPresent(String.self, forKey: .themeId) ?? "dcosmos-observatory"
+        accentColor = try c.decodeIfPresent(String.self, forKey: .accentColor)
+        backdropEffect = try c.decodeIfPresent(BackdropEffect.self, forKey: .backdropEffect) ?? .hudWindow
+        surfaceOpacity = try c.decodeIfPresent(Double.self, forKey: .surfaceOpacity) ?? 0.94
+        translucentChrome = try c.decodeIfPresent(Bool.self, forKey: .translucentChrome) ?? true
+        ambientEffect = try c.decodeIfPresent(AmbientEffect.self, forKey: .ambientEffect) ?? .none
+        ambientEffectIntensity = try c.decodeIfPresent(Double.self, forKey: .ambientEffectIntensity) ?? 0.55
+        monoFontSize = try c.decodeIfPresent(Double.self, forKey: .monoFontSize) ?? 12
+        showTechBadges = try c.decodeIfPresent(Bool.self, forKey: .showTechBadges) ?? true
+        projectAppearances = try c.decodeIfPresent([String: ProjectAppearanceOverride].self, forKey: .projectAppearances) ?? [:]
+        workspaceGroups = try c.decodeIfPresent([WorkspaceGroup].self, forKey: .workspaceGroups) ?? []
+        activeWorkspaceId = try c.decodeIfPresent(String.self, forKey: .activeWorkspaceId)
+        hiddenRepos = try c.decodeIfPresent([String].self, forKey: .hiddenRepos) ?? []
+        recentRepos = try c.decodeIfPresent([String].self, forKey: .recentRepos) ?? []
+        workspaceRoots = try c.decodeIfPresent([String].self, forKey: .workspaceRoots) ?? []
+        autoSyncManagedDocs = try c.decodeIfPresent(Bool.self, forKey: .autoSyncManagedDocs) ?? false
+        anchorStorage = try c.decodeIfPresent(String.self, forKey: .anchorStorage) ?? "inline"
+        docsStorageMode = try c.decodeIfPresent(DocsStorageMode.self, forKey: .docsStorageMode) ?? .dcosmos
+        docsRepoPath = try c.decodeIfPresent(String.self, forKey: .docsRepoPath)
+        projectDocsStorage = try c.decodeIfPresent([String: ProjectDocsStorageOverride].self, forKey: .projectDocsStorage) ?? [:]
+        aiProvider = try c.decodeIfPresent(String.self, forKey: .aiProvider)
+        aiModel = try c.decodeIfPresent(String.self, forKey: .aiModel)
     }
 }
 
@@ -1389,6 +1455,211 @@ public struct OpenWorkspacePayload: Equatable {
         self.agents = agents
         self.doctor = doctor
         self.mermaidPreview = mermaidPreview
+    }
+}
+
+// MARK: - Request Journey Studio & Impacted Journey Models
+
+public struct WorkspaceEndpointEntry: Codable, Identifiable, Equatable {
+    public var repoPath: String
+    public var repoName: String
+    public var elementName: String
+    public var handlerId: String
+    public var handlerName: String
+    public var triggerKind: String
+    public var routeOrChannel: String?
+    public var filePath: String
+    public var lineStart: Int
+    public var zone: ExecutionZone
+    public var summary: String
+
+    public var id: String { "\(repoPath)::\(elementName)::\(handlerId)" }
+
+    public init(
+        repoPath: String,
+        repoName: String,
+        elementName: String,
+        handlerId: String,
+        handlerName: String,
+        triggerKind: String,
+        routeOrChannel: String? = nil,
+        filePath: String,
+        lineStart: Int,
+        zone: ExecutionZone = .local,
+        summary: String = ""
+    ) {
+        self.repoPath = repoPath
+        self.repoName = repoName
+        self.elementName = elementName
+        self.handlerId = handlerId
+        self.handlerName = handlerName
+        self.triggerKind = triggerKind
+        self.routeOrChannel = routeOrChannel
+        self.filePath = filePath
+        self.lineStart = lineStart
+        self.zone = zone
+        self.summary = summary
+    }
+}
+
+public struct ModifiedLineHunk: Codable, Equatable {
+    public var oldStart: Int
+    public var oldLines: Int
+    public var newStart: Int
+    public var newLines: Int
+    public var added: Int
+    public var removed: Int
+    public var previewPatch: String
+
+    public init(oldStart: Int, oldLines: Int, newStart: Int, newLines: Int, added: Int, removed: Int, previewPatch: String) {
+        self.oldStart = oldStart
+        self.oldLines = oldLines
+        self.newStart = newStart
+        self.newLines = newLines
+        self.added = added
+        self.removed = removed
+        self.previewPatch = previewPatch
+    }
+}
+
+public struct ModifiedLogicNodeHit: Codable, Identifiable, Equatable {
+    public var nodeId: String
+    public var nodeLabel: String
+    public var role: String
+    public var state: String // added | modified
+    public var addedLines: Int
+    public var removedLines: Int
+    public var patchSnippet: String
+    public var attribution: String // direct | imported-helper
+
+    public var id: String { nodeId }
+
+    public init(
+        nodeId: String,
+        nodeLabel: String,
+        role: String,
+        state: String,
+        addedLines: Int,
+        removedLines: Int,
+        patchSnippet: String = "",
+        attribution: String = "direct"
+    ) {
+        self.nodeId = nodeId
+        self.nodeLabel = nodeLabel
+        self.role = role
+        self.state = state
+        self.addedLines = addedLines
+        self.removedLines = removedLines
+        self.patchSnippet = patchSnippet
+        self.attribution = attribution
+    }
+}
+
+public struct ImpactedJourneySummary: Codable, Identifiable, Equatable {
+    public var id: String
+    public var title: String
+    public var diffScope: String // wip | head | branch
+    public var repoPath: String
+    public var elementName: String
+    public var handlerId: String
+    public var triggerKind: String
+    public var zone: ExecutionZone
+    public var changedFiles: [String]
+    public var totalAdded: Int
+    public var totalRemoved: Int
+    public var modifiedNodes: [ModifiedLogicNodeHit]
+    public var precomputedBranchChoices: [String: String]
+    public var downstreamBindingsAfterEdit: [String]
+    public var scenarioVariant: String?
+
+    public init(
+        id: String,
+        title: String,
+        diffScope: String,
+        repoPath: String,
+        elementName: String,
+        handlerId: String,
+        triggerKind: String,
+        zone: ExecutionZone = .local,
+        changedFiles: [String] = [],
+        totalAdded: Int = 0,
+        totalRemoved: Int = 0,
+        modifiedNodes: [ModifiedLogicNodeHit] = [],
+        precomputedBranchChoices: [String: String] = [:],
+        downstreamBindingsAfterEdit: [String] = [],
+        scenarioVariant: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.diffScope = diffScope
+        self.repoPath = repoPath
+        self.elementName = elementName
+        self.handlerId = handlerId
+        self.triggerKind = triggerKind
+        self.zone = zone
+        self.changedFiles = changedFiles
+        self.totalAdded = totalAdded
+        self.totalRemoved = totalRemoved
+        self.modifiedNodes = modifiedNodes
+        self.precomputedBranchChoices = precomputedBranchChoices
+        self.downstreamBindingsAfterEdit = downstreamBindingsAfterEdit
+        self.scenarioVariant = scenarioVariant
+    }
+}
+
+public struct SavedJourneySummary: Codable, Identifiable, Equatable {
+    public var id: String
+    public var slug: String
+    public var relPath: String
+    public var title: String
+    public var entryNodeId: String?
+    public var entryHandlerId: String?
+    public var repoPath: String?
+    public var updatedAt: String
+    public var bodyMarkdown: String
+
+    public init(
+        id: String,
+        slug: String,
+        relPath: String,
+        title: String,
+        entryNodeId: String? = nil,
+        entryHandlerId: String? = nil,
+        repoPath: String? = nil,
+        updatedAt: String = "",
+        bodyMarkdown: String = ""
+    ) {
+        self.id = id
+        self.slug = slug
+        self.relPath = relPath
+        self.title = title
+        self.entryNodeId = entryNodeId
+        self.entryHandlerId = entryHandlerId
+        self.repoPath = repoPath
+        self.updatedAt = updatedAt
+        self.bodyMarkdown = bodyMarkdown
+    }
+}
+
+public struct DetachedJourneyPayload: Codable, Hashable {
+    public let repoPath: String?
+    public let entryNodeId: String?
+    public let entryHandlerId: String?
+    public let initialTab: String?
+    public let diffScope: String?
+
+    public init(
+        repoPath: String? = nil,
+        entryNodeId: String? = nil,
+        entryHandlerId: String? = nil,
+        initialTab: String? = nil,
+        diffScope: String? = nil
+    ) {
+        self.repoPath = repoPath
+        self.entryNodeId = entryNodeId
+        self.entryHandlerId = entryHandlerId
+        self.initialTab = initialTab
+        self.diffScope = diffScope
     }
 }
 

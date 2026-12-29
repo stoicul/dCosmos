@@ -522,8 +522,16 @@ pub struct WorkspaceGroup {
     pub docs_repo_path: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDocsStorageOverride {
+    pub docs_storage_mode: String, // "dcosmos" | "existingRepo" | "separateRepo"
+    #[serde(default)]
+    pub docs_repo_path: Option<String>,
+}
+
 fn default_docs_storage_mode() -> String {
-    "existingRepo".to_string()
+    "dcosmos".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -555,9 +563,15 @@ pub struct AppSettings {
     pub auto_sync_managed_docs: bool,
     pub anchor_storage: String, // "inline" | "sidecar"
     #[serde(default = "default_docs_storage_mode")]
-    pub docs_storage_mode: String, // "existingRepo" | "separateRepo"
+    pub docs_storage_mode: String, // "dcosmos" | "existingRepo" | "separateRepo"
     #[serde(default)]
     pub docs_repo_path: Option<String>,
+    #[serde(default)]
+    pub project_docs_storage: BTreeMap<String, ProjectDocsStorageOverride>,
+    #[serde(default)]
+    pub ai_provider: Option<String>,
+    #[serde(default)]
+    pub ai_model: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -582,6 +596,9 @@ impl Default for AppSettings {
             anchor_storage: "inline".to_string(),
             docs_storage_mode: default_docs_storage_mode(),
             docs_repo_path: None,
+            project_docs_storage: BTreeMap::new(),
+            ai_provider: None,
+            ai_model: None,
         }
     }
 }

@@ -40,36 +40,126 @@ public enum BlueprintLayoutEngine {
             return
         }
 
-        var rank: [String: Int] = [:]
-        for n in graph.nodes { rank[n.id] = 0 }
+        // 1. Cycle-safe Kahn longest-path layer assignment
+        let nodeIds = graph.nodes.map { $0.id }
+        let idToIndex = Dictionary(nodeIds.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        var adjacency: [Int: [Int]] = [:]
+        var inDegree: [Int] = Array(repeating: 0, count: graph.nodes.count)
+        for e in graph.edges {
+            guard let si = idToIndex[e.sourceId], let ti = idToIndex[e.targetId], si != ti else { continue }
+            adjacency[si, default: []].append(ti)
+            inDegree[ti] += 1
+        }
 
-        var changed = true
-        var passes = 0
-        while changed && passes < 32 {
-            changed = false
-            passes += 1
-            for e in graph.edges {
-                let rs = rank[e.sourceId] ?? 0
-                let rt = rank[e.targetId] ?? 0
-                if rt < rs + 1 && e.sourceId != e.targetId {
-                    rank[e.targetId] = rs + 1
-                    changed = true
+        var rank: [Int] = Array(repeating: 0, count: graph.nodes.count)
+        var queue: [Int] = (0..<graph.nodes.count).filter { inDegree[$0] == 0 }.sorted { graph.nodes[$0].id < graph.nodes[$1].id }
+        var visited: [Bool] = Array(repeating: false, count: graph.nodes.count)
+        var processedCount = 0
+        var head = 0
+
+        while processedCount < graph.nodes.count {
+            if head >= queue.count {
+                // Cycle fallback: pick unvisited node with lowest remaining in-degree, tie-break by id
+                if let pick = (0..<graph.nodes.count)
+                    .filter({ !visited[$0] })
+                    .min(by: {
+                        if inDegree[$0] != inDegree[$1] { return inDegree[$0] < inDegree[$1] }
+                        return graph.nodes[$0].id < graph.nodes[$1].id
+                    }) {
+                    queue.append(pick)
+                } else {
+                    break
+                }
+            }
+            let u = queue[head]
+            head += 1
+            if visited[u] { continue }
+            visited[u] = true
+            processedCount += 1
+
+            for v in adjacency[u] ?? [] {
+                if !visited[v] {
+                    if rank[v] < rank[u] + 1 {
+                        rank[v] = rank[u] + 1
+                    }
+                    inDegree[v] = max(0, inDegree[v] - 1)
+                    if inDegree[v] == 0 {
+                        queue.append(v)
+                    }
                 }
             }
         }
 
-        let maxRank = rank.values.max() ?? 0
+        let maxRank = rank.max() ?? 0
         var layers: [[Int]] = Array(repeating: [], count: maxRank + 1)
         for i in graph.nodes.indices {
-            layers[rank[graph.nodes[i].id] ?? 0].append(i)
+            layers[rank[i]].append(i)
+        }
+        for r in layers.indices {
+            layers[r].sort { graph.nodes[$0].id < graph.nodes[$1].id }
         }
 
+        // Build neighbor maps for barycenter crossing minimization
+        var preds: [Int: [Int]] = [:]
+        var succs: [Int: [Int]] = [:]
+        for e in graph.edges {
+            guard let si = idToIndex[e.sourceId], let ti = idToIndex[e.targetId], si != ti else { continue }
+            if rank[si] < rank[ti] {
+                preds[ti, default: []].append(si)
+                succs[si, default: []].append(ti)
+            }
+        }
+
+        // 2. 3-pass anchored barycenter crossing minimization
+        for _ in 0..<3 {
+            // Forward pass (left to right)
+            if layers.count > 1 {
+                for r in 1..<layers.count {
+                    let prevPos = Dictionary(layers[r - 1].enumerated().map { ($1, Double($0)) }, uniquingKeysWith: { first, _ in first })
+                    let curOrder = Dictionary(layers[r].enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+                    layers[r].sort { a, b in
+                        let pa = anchors[graph.nodes[a].id]?.pinned == true
+                        let pb = anchors[graph.nodes[b].id]?.pinned == true
+                        if pa && pb {
+                            let ya = anchors[graph.nodes[a].id]?.y ?? 0
+                            let yb = anchors[graph.nodes[b].id]?.y ?? 0
+                            if ya != yb { return ya < yb }
+                        }
+                        let ba = barycenter(node: a, neighbors: preds[a] ?? [], neighborPos: prevPos) ?? Double(curOrder[a] ?? 0)
+                        let bb = barycenter(node: b, neighbors: preds[b] ?? [], neighborPos: prevPos) ?? Double(curOrder[b] ?? 0)
+                        if abs(ba - bb) > 1e-6 { return ba < bb }
+                        return graph.nodes[a].id < graph.nodes[b].id
+                    }
+                }
+            }
+            // Backward pass (right to left)
+            if layers.count > 1 {
+                for r in stride(from: layers.count - 2, through: 0, by: -1) {
+                    let nextPos = Dictionary(layers[r + 1].enumerated().map { ($1, Double($0)) }, uniquingKeysWith: { first, _ in first })
+                    let curOrder = Dictionary(layers[r].enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+                    layers[r].sort { a, b in
+                        let pa = anchors[graph.nodes[a].id]?.pinned == true
+                        let pb = anchors[graph.nodes[b].id]?.pinned == true
+                        if pa && pb {
+                            let ya = anchors[graph.nodes[a].id]?.y ?? 0
+                            let yb = anchors[graph.nodes[b].id]?.y ?? 0
+                            if ya != yb { return ya < yb }
+                        }
+                        let ba = barycenter(node: a, neighbors: succs[a] ?? [], neighborPos: nextPos) ?? Double(curOrder[a] ?? 0)
+                        let bb = barycenter(node: b, neighbors: succs[b] ?? [], neighborPos: nextPos) ?? Double(curOrder[b] ?? 0)
+                        if abs(ba - bb) > 1e-6 { return ba < bb }
+                        return graph.nodes[a].id < graph.nodes[b].id
+                    }
+                }
+            }
+        }
+
+        // 3. Coordinate assignment respecting pinned/soft anchors
         var xCursor = 64.0
         for layer in layers where !layer.isEmpty {
-            let sorted = layer.sorted { graph.nodes[$0].id < graph.nodes[$1].id }
             var yCursor = 64.0
             var colW = 190.0
-            for idx in sorted {
+            for idx in layer {
                 colW = max(colW, graph.nodes[idx].width)
                 let id = graph.nodes[idx].id
                 if let a = anchors[id] {
@@ -90,18 +180,90 @@ public enum BlueprintLayoutEngine {
             xCursor += colW + 115.0
         }
 
+        // 4. 3-case orthogonal edge routing
         var nodeMap: [String: BlueprintNode] = [:]
         for n in graph.nodes { nodeMap[n.id] = n }
         for i in graph.edges.indices {
             guard let s = nodeMap[graph.edges[i].sourceId], let t = nodeMap[graph.edges[i].targetId] else {
                 continue
             }
-            let x1 = s.x + s.width
-            let y1 = s.y + s.height * 0.5
-            let x2 = t.x
-            let y2 = t.y + t.height * 0.5
-            let midX = (x1 + x2) * 0.5
-            graph.edges[i].points = [[x1, y1], [midX, y1], [midX, y2], [x2, y2]]
+            graph.edges[i].points = routeOrthogonalEdge(source: s, target: t)
         }
+    }
+
+    public static func rerouteEdgesForNode(edges: inout [BlueprintEdge], nodes: [BlueprintNode], movedNodeId: String) {
+        var nodeMap: [String: BlueprintNode] = [:]
+        for n in nodes { nodeMap[n.id] = n }
+        for i in edges.indices {
+            if edges[i].sourceId == movedNodeId || edges[i].targetId == movedNodeId {
+                guard let s = nodeMap[edges[i].sourceId], let t = nodeMap[edges[i].targetId] else { continue }
+                edges[i].points = routeOrthogonalEdge(source: s, target: t)
+            }
+        }
+    }
+
+    private static func barycenter(node: Int, neighbors: [Int], neighborPos: [Int: Double]) -> Double? {
+        guard !neighbors.isEmpty else { return nil }
+        var sum = 0.0
+        var count = 0
+        for nb in neighbors {
+            if let p = neighborPos[nb] {
+                sum += p
+                count += 1
+            }
+        }
+        return count > 0 ? sum / Double(count) : nil
+    }
+
+    private static func routeOrthogonalEdge(source s: BlueprintNode, target t: BlueprintNode) -> [[Double]] {
+        let sMidX = s.x + s.width * 0.5
+        let sMidY = s.y + s.height * 0.5
+        let tMidX = t.x + t.width * 0.5
+        let tMidY = t.y + t.height * 0.5
+
+        // Self-loop detour above node
+        if s.id == t.id {
+            let x1 = s.x + s.width * 0.7
+            let x2 = s.x + s.width * 0.3
+            let topY = s.y - 28.0
+            return [[x1, s.y], [x1, topY], [x2, topY], [x2, s.y]]
+        }
+
+        // Case 3: Top <-> Bottom vertical elbow when nodes overlap horizontally
+        let horizOverlap = abs(sMidX - tMidX) < max(s.width, t.width) * 0.65
+        let vertSep = abs(sMidY - tMidY) > max(s.height, t.height) * 0.5
+        if horizOverlap && vertSep {
+            if tMidY > sMidY {
+                let y1 = s.y + s.height
+                let y2 = t.y
+                let midY = (y1 + y2) * 0.5
+                return [[sMidX, y1], [sMidX, midY], [tMidX, midY], [tMidX, y2]]
+            } else {
+                let y1 = s.y
+                let y2 = t.y + t.height
+                let midY = (y1 + y2) * 0.5
+                return [[sMidX, y1], [sMidX, midY], [tMidX, midY], [tMidX, y2]]
+            }
+        }
+
+        // Case 2: Right -> Left back-edge detour above both nodes
+        if tMidX < sMidX {
+            let x1 = s.x + s.width
+            let y1 = sMidY
+            let x2 = t.x
+            let y2 = tMidY
+            let detourY = min(s.y, t.y) - 32.0
+            let exitX = x1 + 24.0
+            let enterX = x2 - 24.0
+            return [[x1, y1], [exitX, y1], [exitX, detourY], [enterX, detourY], [enterX, y2], [x2, y2]]
+        }
+
+        // Case 1: Left -> Right elbow
+        let x1 = s.x + s.width
+        let y1 = sMidY
+        let x2 = t.x
+        let y2 = tMidY
+        let midX = (x1 + x2) * 0.5
+        return [[x1, y1], [midX, y1], [midX, y2], [x2, y2]]
     }
 }
