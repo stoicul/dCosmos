@@ -31,6 +31,7 @@ public enum LogicFlowExtractor {
             return $0.lineStart < $1.lineStart
         }
         if handlers.count > 16 { handlers = Array(handlers.prefix(16)) }
+        attachComponents(scanRoot: scanRoot, repoRoot: repoURL, handlers: &handlers, bindings: &bindings)
 
         var nodes: [LogicFlowNode] = []
         var edges: [LogicFlowEdge] = []
@@ -93,7 +94,7 @@ public enum LogicFlowExtractor {
             }
         }
 
-        for b in bindings.prefix(12) {
+        for b in bindings.prefix(16) {
             let bNodeId = slugIdentifier("bind_\(b.name)")
             if bindingNodeIds[bNodeId] == nil {
                 bindingNodeIds[bNodeId] = b.name
@@ -106,6 +107,20 @@ public enum LogicFlowExtractor {
                     filePath: b.sourcePath,
                     bindings: [b.name]
                 ))
+            }
+        }
+
+        // Components used by code outside the listed handlers, such as shared services and jobs.
+        let linked = Set(edges.map(\.to))
+        let loose = bindings.filter { $0.kind != "env" }.map { slugIdentifier("bind_\($0.name)") }
+            .filter { bindingNodeIds[$0] != nil && !linked.contains($0) }
+        if !loose.isEmpty {
+            let id = "shared_code"
+            nodes.append(LogicFlowNode(
+                id: id, role: .step, label: "Shared code", detail: "services and jobs behind the handlers", layer: 1
+            ))
+            for to in loose {
+                edges.append(LogicFlowEdge(id: "\(id)->\(to)", from: id, to: to, label: "uses", kind: "io"))
             }
         }
 
@@ -124,6 +139,39 @@ public enum LogicFlowExtractor {
             edges: edges,
             aiFlowDocPath: aiDoc
         )
+    }
+
+    /// Adds the databases, queues and external services of the element, and links each handler to the
+    /// ones it uses. Imports count for the whole file, any other evidence only inside the handler.
+    private static func attachComponents(
+        scanRoot: URL,
+        repoRoot: URL,
+        handlers: inout [ElementHandlerSummary],
+        bindings: inout [RuntimeBinding]
+    ) {
+        let prefix = InfraPath.relative(InfraPath.normalized(scanRoot.path), to: InfraPath.normalized(repoRoot.path))
+        func inRepo(_ file: String) -> String { prefix.isEmpty ? file : "\(prefix)/\(file)" }
+        var found: [RuntimeBinding] = []
+        for c in SystemInventoryScanner.scanComponents(in: scanRoot.path) {
+            if c.kind == "ci" || bindings.contains(where: { $0.name == c.name }) { continue }
+            for i in handlers.indices {
+                let here = c.evidence.filter { inRepo($0.file) == handlers[i].filePath }
+                let precise = here.filter { !$0.note.hasPrefix("imports ") }
+                let isUsed = precise.isEmpty
+                    ? !here.isEmpty
+                    : precise.contains { $0.line >= handlers[i].lineStart && $0.line <= handlers[i].lineEnd }
+                if isUsed && !handlers[i].bindings.contains(c.name) { handlers[i].bindings.append(c.name) }
+            }
+            let detail = [c.tech == c.name ? c.kind : c.tech] + c.facts.prefix(1)
+            found.append(RuntimeBinding(
+                name: c.name,
+                kind: c.kind,
+                detail: detail.joined(separator: " · "),
+                sourcePath: c.evidence.first.map { inRepo($0.file) }
+            ))
+        }
+        // Real components come before plain environment variables, which can be many.
+        bindings = found + bindings
     }
 
     public static func extractHandlerLogicFlow(

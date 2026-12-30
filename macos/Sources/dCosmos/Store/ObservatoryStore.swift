@@ -185,6 +185,11 @@ final class ObservatoryStore: ObservableObject {
     @Published var activeAiTask: ActiveAiTask?
     @Published var activityPulse: Int = 0
     @Published var commitDrift: ImpactedArtifactReport?
+    /// Pushed commits the system architecture does not describe yet.
+    @Published var architecturePush = ArchitecturePushStatus()
+    @Published var architectureUpdating = false
+    /// Goes up when `docs/architecture.md` was rewritten, so open views read it again.
+    @Published var architectureRevision = 0
     @Published var updateStatus: UpdateStatus = .idle
 
     private var anchorsByRepo: [String: [String: AnchorCoordinate]] = [:]
@@ -193,6 +198,10 @@ final class ObservatoryStore: ObservableObject {
     private let updateService = UpdateService()
     private var updateCheckTimer: Timer?
     private var updateMonitorStarted = false
+    private var pushCheckTimer: Timer?
+    private var pushCheckGeneration = 0
+    /// Pushes this session already ran the AI for.
+    private var handledPushes = Set<String>()
     private var nextPaneSeq = 1
     private var nextLogSeq = 1
     private var toastDismissTask: Task<Void, Never>?
@@ -309,6 +318,17 @@ final class ObservatoryStore: ObservableObject {
                     isDefaultDcosmos: false
                 )
             }
+            if let sharedRoot = GitWorktreeReader.sharedCheckoutRoot(of: group.projectPaths) {
+                return ResolvedDocsStorage(
+                    mode: mode,
+                    docsRepoPath: sharedRoot,
+                    isPinned: false,
+                    scope: "workspace",
+                    workspaceName: group.name,
+                    projectPath: nil,
+                    isDefaultDcosmos: false
+                )
+            }
             let allowed = Set(group.projectPaths.map { normalizeProjectPathKey($0) })
             let activeInGroup = repoPath.flatMap { allowed.contains(normalizeProjectPathKey($0)) ? $0 : nil }
             return ResolvedDocsStorage(
@@ -379,6 +399,7 @@ final class ObservatoryStore: ObservableObject {
         }
         refreshCommitDrift()
         startUpdateMonitorIfNeeded()
+        startPushMonitor()
     }
 
     // MARK: - Software Updates
@@ -491,8 +512,12 @@ final class ObservatoryStore: ObservableObject {
     }
 
     func updateSettings(_ mutate: (inout AppSettings) -> Void) {
+        let before = settings
         mutate(&settings)
         saveSettings()
+        if before.autoUpdateArchitecture != settings.autoUpdateArchitecture || before.activeWorkspaceId != settings.activeWorkspaceId {
+            checkArchitecturePush()
+        }
     }
 
     // MARK: - Workspace Scanning & Opening
@@ -527,6 +552,7 @@ final class ObservatoryStore: ObservableObject {
                 self.isRescanningWorkspaces = false
                 self.workspaces = scanned
                 self.refreshCommitDrift()
+                self.checkArchitecturePush()
             }
         }
     }
@@ -1472,6 +1498,103 @@ final class ObservatoryStore: ObservableObject {
             await MainActor.run {
                 self?.commitDrift = drift
             }
+        }
+    }
+
+    // MARK: - System Architecture Updates After a Push
+
+    /// Looks for new pushes while the app is open. Reads local Git files only.
+    private func startPushMonitor() {
+        pushCheckTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.checkArchitecturePush() }
+        }
+        timer.tolerance = 5
+        pushCheckTimer = timer
+    }
+
+    private var architectureScope: (paths: [String], docsRoot: URL)? {
+        let paths = activeWorkspaceProjects.map(\.path)
+        guard !paths.isEmpty, let root = resolvedDocsStorage.docsRepoPath ?? activeRepo ?? paths.first else { return nil }
+        return (paths, URL(fileURLWithPath: root))
+    }
+
+    func checkArchitecturePush() {
+        pushCheckGeneration += 1
+        let generation = pushCheckGeneration
+        guard let scope = architectureScope else {
+            architecturePush = ArchitecturePushStatus()
+            return
+        }
+        Task { @MainActor in
+            let status = await Task.detached(priority: .utility) {
+                ArchitectureUpdater.pushStatus(projectPaths: scope.paths, docsRoot: scope.docsRoot)
+            }.value
+            // The user may have switched to another workspace in the meantime.
+            guard pushCheckGeneration == generation, let now = architectureScope,
+                  now.docsRoot == scope.docsRoot, now.paths == scope.paths else { return }
+            if architecturePush != status {
+                architecturePush = status
+                refreshCommitDrift()
+            }
+            if !status.key.isEmpty, settings.autoUpdateArchitecture, !handledPushes.contains(status.key),
+               activeAiTask?.status != .running {
+                updateArchitecture(automatic: true)
+            }
+        }
+    }
+
+    /// `includeLocal` also covers commits that were not pushed yet.
+    func updateArchitecture(includeLocal: Bool = false, automatic: Bool = false) {
+        guard !architectureUpdating, let scope = architectureScope else { return }
+        guard activeAiTask?.status != .running else {
+            showToast("Another AI task is running. Try again when it is done.")
+            return
+        }
+        // One automatic try per push: a failed one waits for the user instead of running again and again.
+        if !architecturePush.key.isEmpty { handledPushes.insert(architecturePush.key) }
+        let clis = SystemDigestAndNotes.detectLocalAiClis().filter(\.available)
+        guard let cli = clis.first(where: { $0.id == settings.aiProvider }) ?? clis.first else {
+            showToast("No AI tool found (codex, claude, gemini or agy), so the architecture was not updated")
+            return
+        }
+        let model = settings.aiModel
+        architectureUpdating = true
+        beginAiTask(
+            action: automatic
+                ? "New push in \(architecturePush.projectNames): updating the system architecture"
+                : "Updating the system architecture",
+            provider: cli.id,
+            model: model,
+            folderPath: scope.docsRoot.appendingPathComponent("docs").path
+        )
+        let log: @Sendable (String) -> Void = { line in
+            Task { @MainActor [weak self] in
+                self?.updateAiTaskLog(line)
+                self?.appendDebugLog(source: "agent", level: "info", message: line)
+            }
+        }
+        Task { @MainActor in
+            do {
+                let changed = try await Task.detached(priority: .utility) {
+                    try ArchitectureUpdater.update(
+                        projectPaths: scope.paths, docsRoot: scope.docsRoot, cliId: cli.id, model: model,
+                        includeLocal: includeLocal, onLogLine: log
+                    )
+                }.value
+                finishAiTask(outputPath: changed ? "docs/architecture.md" : nil)
+                showToast(changed
+                    ? "System architecture updated"
+                    : "Checked the new commits: the system architecture is still correct")
+                architectureRevision += 1
+                refreshCommitDrift()
+            } catch {
+                failAiTask(error.localizedDescription)
+                showToast("The system architecture was not updated: \(error.localizedDescription)")
+                appendDebugLog(source: "agent", level: "error", message: error.localizedDescription)
+            }
+            architectureUpdating = false
+            checkArchitecturePush()
         }
     }
 

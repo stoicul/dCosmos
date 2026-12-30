@@ -4,6 +4,7 @@ import type {
   AgentStreamOverlay,
   AmbientEffect,
   AppSettings,
+  ArchitecturePushStatus,
   BlueprintGraph,
   DebugLogEntry,
   DiagramLens,
@@ -111,6 +112,8 @@ export interface ResolvedDocsStorage {
   workspaceName: string | null;
   projectPath?: string | null;
   isDefaultDcosmos?: boolean;
+  /** The diagram there describes the whole workspace, because all projects are in that repository. */
+  coversWorkspace?: boolean;
 }
 
 function fnv1aHex(input: string): string {
@@ -146,6 +149,15 @@ export function computeDcosmosScopedDocsPath(
   const sep = root.includes("\\") ? "\\" : "/";
   const folder = `${scopePrefix}-${slugifyScopeLabel(label)}-${fnv1aHex(key)}`;
   return `${root}${sep}${folder}`;
+}
+
+/** The checkout that holds every project of a workspace, when they are folders of one repository. */
+function sharedRepoRoot(group: WorkspaceGroup, workspaces: WorkspaceEntry[]): string | null {
+  const keys = new Set(group.projectPaths.map(normalizePathKey));
+  const roots = workspaces.filter((w) => keys.has(normalizePathKey(w.path))).map((w) => w.repoRoot);
+  const first = roots[0];
+  if (!first || roots.length < 2) return null;
+  return roots.every((r) => r && normalizePathKey(r) === normalizePathKey(first)) ? first : null;
 }
 
 export function resolveDocsRepoConfig(
@@ -238,6 +250,19 @@ export function resolveDocsRepoConfig(
         workspaceName: activeGroup.name,
         projectPath: null,
         isDefaultDcosmos: false,
+      };
+    }
+    const sharedRoot = sharedRepoRoot(activeGroup, workspaces);
+    if (sharedRoot) {
+      return {
+        mode,
+        docsRepoPath: sharedRoot,
+        isPinned: false,
+        scope: "workspace",
+        workspaceName: activeGroup.name,
+        projectPath: null,
+        isDefaultDcosmos: false,
+        coversWorkspace: true,
       };
     }
     const activeRepoInGroup =
@@ -352,6 +377,13 @@ interface AppState {
 
   bootstrap: () => Promise<void>;
   loadLocalAiClisOnce: () => Promise<LocalAiCli[]>;
+  /** Pushed commits the system architecture does not describe yet. */
+  architecturePush: ArchitecturePushStatus | null;
+  architectureUpdating: boolean;
+  /** Goes up when `docs/architecture.md` was rewritten, so open views read it again. */
+  architectureRevision: number;
+  checkArchitecturePush: () => Promise<void>;
+  updateArchitecture: (options?: { includeLocal?: boolean; automatic?: boolean }) => Promise<void>;
   hydrateAppVersion: () => Promise<void>;
   setUpdateStatus: (status: UpdateStatus) => void;
   checkForUpdates: (manual?: boolean) => Promise<void>;
@@ -461,7 +493,27 @@ interface AppState {
   refreshActiveRepo: () => Promise<void>;
 }
 
+/** Pushes this session already ran the AI for. */
+const handledPushes = new Set<string>();
+
+function architectureScope(s: AppState): { paths: string[]; docsRepo: string | null } {
+  const projects = getActiveWorkspaceProjects(s.workspaces, s.settings);
+  return {
+    paths: projects.map((w) => w.path),
+    docsRepo: resolveDocsRepoConfig(s.settings, projects, s.activeRepo, s.dcosmosDocsRoot).docsRepoPath,
+  };
+}
+
+/** "api, web and 2 more" */
+export function pushedProjectNames(status: ArchitecturePushStatus | null): string {
+  const names = (status?.projects ?? []).filter((p) => p.newCommits > 0).map((p) => p.name);
+  return names.length > 3 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(", ");
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
+  architecturePush: null,
+  architectureUpdating: false,
+  architectureRevision: 0,
   settings: DEFAULT_SETTINGS,
   dcosmosDocsRoot: "dCosmos/docs",
   workspaces: [],
@@ -517,6 +569,70 @@ export const useAppStore = create<AppState>((set, get) => ({
     const list = await dcosmosBridge.detectLocalAiClis();
     set({ localAiClis: list });
     return list;
+  },
+
+  checkArchitecturePush: async () => {
+    const { paths, docsRepo } = architectureScope(get());
+    if (paths.length === 0 || !docsRepo) {
+      set({ architecturePush: null });
+      return;
+    }
+    const status = await dcosmosBridge.getArchitecturePushStatus(paths, docsRepo).catch(() => null);
+    // The user may have switched to another workspace in the meantime.
+    const now = architectureScope(get());
+    if (!status || now.docsRepo !== docsRepo || now.paths.join("|") !== paths.join("|")) return;
+    set({ architecturePush: status });
+    if (
+      status.key &&
+      get().settings.autoUpdateArchitecture &&
+      !handledPushes.has(status.key) &&
+      get().activeAiTask?.status !== "running"
+    ) {
+      await get().updateArchitecture({ automatic: true });
+    }
+  },
+
+  updateArchitecture: async ({ includeLocal = false, automatic = false } = {}) => {
+    if (get().architectureUpdating) return;
+    if (get().activeAiTask?.status === "running") {
+      get().showToast("Another AI task is running. Try again when it is done.");
+      return;
+    }
+    const { paths, docsRepo } = architectureScope(get());
+    if (paths.length === 0 || !docsRepo) return;
+    set({ architectureUpdating: true });
+    try {
+      const status = get().architecturePush;
+      const { aiProvider, aiModel } = get().settings;
+      const clis = (await get().loadLocalAiClisOnce()).filter((c) => c.available);
+      const cli = clis.find((c) => c.id === aiProvider) ?? clis[0];
+      // One automatic try per push: a failed one waits for the user instead of running again and again.
+      if (status?.key) handledPushes.add(status.key);
+      if (!cli) {
+        get().showToast("No AI tool found (codex, claude, gemini or agy), so the architecture was not updated");
+        return;
+      }
+      const names = pushedProjectNames(status);
+      get().beginAiTask({
+        action: automatic ? `New push in ${names}: updating the system architecture` : "Updating the system architecture",
+        provider: cli.id,
+        model: aiModel,
+        folderPath: docsRepo,
+      });
+      const changed = await dcosmosBridge.updateArchitectureWithCli(paths, docsRepo, cli.id, aiModel, includeLocal);
+      get().finishAiTask(changed ? "docs/architecture.md" : null, docsRepo);
+      get().showToast(
+        changed ? "System architecture updated" : "Checked the new commits: the system architecture is still correct"
+      );
+      set((s) => ({ architectureRevision: s.architectureRevision + 1 }));
+    } catch (err) {
+      const message = String(err);
+      get().failAiTask(message);
+      get().showToast(`The system architecture was not updated: ${message}`);
+    } finally {
+      set({ architectureUpdating: false });
+    }
+    await get().checkArchitecturePush();
   },
 
   hydrateAppVersion: async () => {
@@ -1460,7 +1576,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshActiveRepo: async () => {
     const repo = get().activeRepo;
     if (!repo) return;
-    await get().openRepo(repo, get().lens, get().baseRef);
+    // A refresh must not move the user from the System view to the project view.
+    await get().openRepo(repo, get().lens, get().baseRef, { preserveSurface: true });
     if (get().extraPanes.length > 0) {
       await get().refreshSplitPanes();
     }

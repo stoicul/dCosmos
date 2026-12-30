@@ -92,6 +92,29 @@ fn hunk_overlaps(h: &ModifiedLineHunk, start: u32, end: u32) -> bool {
     h_lo <= r_hi && h_hi >= r_lo
 }
 
+/// The part of a hunk inside `start..=end`: added lines, removed lines and patch text.
+/// A new file arrives as one hunk, so without this every function in it would
+/// report the size of the whole file. The patch is empty when the preview was cut
+/// off before this range.
+fn clip_hunk(h: &ModifiedLineHunk, start: u32, end: u32) -> (u32, u32, String) {
+    let h_lo = h.new_start.max(1);
+    let h_hi = h_lo.saturating_add(h.new_lines.saturating_sub(1));
+    if h.new_lines == 0 || (h_lo >= start && h_hi <= end) || h.added != h.new_lines {
+        return (h.added, h.removed, h.preview_patch.clone());
+    }
+    let lo = h_lo.max(start);
+    let hi = h_hi.min(end);
+    let added = (hi + 1).saturating_sub(lo);
+    let lines: Vec<&str> = h
+        .preview_patch
+        .lines()
+        .filter(|l| l.starts_with('+'))
+        .skip((lo - h_lo) as usize)
+        .take(added as usize)
+        .collect();
+    (added, h.removed, lines.join("\n"))
+}
+
 fn solve_branches_to_targets(
     nodes: &[LogicFlowNode],
     edges: &[LogicFlowEdge],
@@ -243,8 +266,25 @@ pub fn list_impacted_journeys_for_repo(
         })
         .collect();
 
+    // The internals overview keeps only the top handlers of a repository. Read every
+    // changed file directly so a change in a large repository is not dropped.
+    let mut handlers = internals.handlers;
+    let mut known: BTreeSet<String> = handlers.iter().map(|h| h.id.clone()).collect();
+    let mut bindings = internals.bindings;
+    let mut binding_names: BTreeSet<String> = bindings.iter().map(|b| b.name.clone()).collect();
+    for rel in hunks_by_file.keys().filter(|p| is_scannable_source(p)).take(200) {
+        let Ok(content) = fs::read_to_string(repo_root.join(rel)) else {
+            continue;
+        };
+        for h in discover_handlers_in_file(rel, &content, &mut bindings, &mut binding_names) {
+            if known.insert(h.id.clone()) {
+                handlers.push(h);
+            }
+        }
+    }
+
     let mut out = Vec::new();
-    for h in internals.handlers {
+    for h in handlers {
         let handler_norm = normalize_rel_path(&h.file_path);
         let direct_hunks = hunks_by_file.get(&handler_norm);
         let mut matched_helper_files: Vec<String> = Vec::new();
@@ -282,9 +322,15 @@ pub fn list_impacted_journeys_for_repo(
         if let Some(hs) = direct_hunks.filter(|_| overlaps_handler) {
             changed_files.push(handler_norm.clone());
             for hk in hs {
-                if hunk_overlaps(hk, h.line_start.saturating_sub(2), h.line_end.saturating_add(2)) {
-                    total_added = total_added.saturating_add(hk.added);
-                    total_removed = total_removed.saturating_add(hk.removed);
+                let (lo, hi) = (h.line_start.saturating_sub(2), h.line_end.saturating_add(2));
+                if hunk_overlaps(hk, lo, hi) {
+                    let (added, removed, _) = if hunk_overlaps(hk, h.line_start, h.line_end) {
+                        clip_hunk(hk, h.line_start, h.line_end)
+                    } else {
+                        clip_hunk(hk, lo, hi)
+                    };
+                    total_added = total_added.saturating_add(added);
+                    total_removed = total_removed.saturating_add(removed);
                 }
             }
             for n in &flow.nodes {
@@ -293,11 +339,14 @@ pub fn list_impacted_journeys_for_repo(
                 let matching: Vec<&ModifiedLineHunk> =
                     hs.iter().filter(|hk| hunk_overlaps(hk, ns, ne)).collect();
                 if !matching.is_empty() {
-                    let added_lines: u32 = matching.iter().map(|hk| hk.added).sum();
-                    let removed_lines: u32 = matching.iter().map(|hk| hk.removed).sum();
-                    let patch_snippet = matching
+                    let parts: Vec<(u32, u32, String)> =
+                        matching.iter().map(|hk| clip_hunk(hk, ns, ne)).collect();
+                    let added_lines: u32 = parts.iter().map(|p| p.0).sum();
+                    let removed_lines: u32 = parts.iter().map(|p| p.1).sum();
+                    let patch_snippet = parts
                         .iter()
-                        .map(|hk| hk.preview_patch.as_str())
+                        .map(|p| p.2.as_str())
+                        .filter(|p| !p.is_empty())
                         .collect::<Vec<_>>()
                         .join("\n");
                     let state = if matching.iter().all(|hk| hk.old_lines == 0 && hk.removed == 0) {
@@ -500,6 +549,7 @@ pub fn extract_element_internals(
             .then_with(|| a.line_start.cmp(&b.line_start))
     });
     handlers.truncate(16);
+    attach_components(&scan_root, repo_root, &mut handlers, &mut bindings);
 
     // Build L1 graph: Layer 0 (Triggers) -> Layer 1 (Handlers) -> Layer 2 (Bindings / I/O)
     let mut nodes: Vec<LogicFlowNode> = Vec::new();
@@ -593,7 +643,7 @@ pub fn extract_element_internals(
     }
 
     // Add any manifest bindings not yet shown so the user sees the complete runtime surface.
-    for b in bindings.iter().take(12) {
+    for b in bindings.iter().take(16) {
         let b_node_id = slug_id(&format!("bind_{}", b.name));
         if !binding_node_ids.contains_key(&b_node_id) {
             binding_node_ids.insert(b_node_id.clone(), b.name.clone());
@@ -615,6 +665,42 @@ pub fn extract_element_internals(
         }
     }
 
+    // Components used by code outside the listed handlers, such as shared services and jobs.
+    let linked: BTreeSet<String> = edges.iter().map(|e| e.to.clone()).collect();
+    let loose: Vec<String> = bindings
+        .iter()
+        .filter(|b| b.kind != "env")
+        .map(|b| slug_id(&format!("bind_{}", b.name)))
+        .filter(|id| binding_node_ids.contains_key(id) && !linked.contains(id))
+        .collect();
+    if !loose.is_empty() {
+        let id = "shared_code".to_string();
+        nodes.push(LogicFlowNode {
+            id: id.clone(),
+            role: LogicNodeRole::Step,
+            label: "Shared code".to_string(),
+            detail: "services and jobs behind the handlers".to_string(),
+            layer: 1,
+            file_path: None,
+            line_start: None,
+            line_end: None,
+            code_snippet: None,
+            bindings: Vec::new(),
+            drill_target: None,
+            condition_expr: None,
+            transform_hint: None,
+        });
+        for to in loose {
+            edges.push(LogicFlowEdge {
+                id: format!("{id}->{to}"),
+                from: id.clone(),
+                to,
+                label: Some("uses".to_string()),
+                kind: "io".to_string(),
+            });
+        }
+    }
+
     let ai_flow_doc_path = find_ai_flow_doc(repo_root, element_name);
     let zone = infer_execution_zone(&scan_root, element_name, &runtime_kind, &bindings);
 
@@ -630,6 +716,47 @@ pub fn extract_element_internals(
         edges,
         ai_flow_doc_path,
     }
+}
+
+/// Adds the databases, queues and external services of the element, and links each handler to the
+/// ones it uses. Imports count for the whole file, any other evidence only inside the handler.
+fn attach_components(
+    scan_root: &Path,
+    repo_root: &Path,
+    handlers: &mut [ElementHandlerSummary],
+    bindings: &mut Vec<RuntimeBinding>,
+) {
+    let prefix = normalize_rel_path(&scan_root.strip_prefix(repo_root).unwrap_or(Path::new("")).to_string_lossy());
+    let in_repo = |file: &str| {
+        if prefix.is_empty() { file.to_string() } else { format!("{prefix}/{file}") }
+    };
+    let mut found = Vec::new();
+    for c in crate::infra::scan_element_components(scan_root) {
+        if c.kind == "ci" || bindings.iter().any(|b| b.name == c.name) {
+            continue;
+        }
+        for h in handlers.iter_mut() {
+            let here: Vec<_> = c.evidence.iter().filter(|e| in_repo(&e.file) == h.file_path).collect();
+            let precise: Vec<_> = here.iter().filter(|e| !e.note.starts_with("imports ")).collect();
+            let used = if precise.is_empty() {
+                !here.is_empty()
+            } else {
+                precise.iter().any(|e| (h.line_start..=h.line_end).contains(&e.line))
+            };
+            if used && !h.bindings.contains(&c.name) {
+                h.bindings.push(c.name.clone());
+            }
+        }
+        found.push(RuntimeBinding {
+            detail: std::iter::once(if c.tech == c.name { c.kind.clone() } else { c.tech.clone() }).chain(c.facts.iter().take(1).cloned()).collect::<Vec<_>>().join(" · "),
+            source_path: c.evidence.first().map(|e| in_repo(&e.file)),
+            name: c.name,
+            kind: c.kind,
+        });
+    }
+    // Real components come before plain environment variables, which can be many.
+    found.append(bindings);
+    *bindings = found;
 }
 
 /// Extracts L2 Logical Execution Flow (decisions, awaits, transforms, external I/O, errors, outputs)
@@ -1440,6 +1567,14 @@ fn extract_manifest_bindings(scan_root: &Path, repo_root: &Path) -> Vec<RuntimeB
     out
 }
 
+fn is_scannable_source(rel_path: &str) -> bool {
+    let lower = rel_path.to_ascii_lowercase();
+    let is_code = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".rs", ".py", ".go", ".swift"]
+        .iter()
+        .any(|ext| lower.ends_with(ext));
+    is_code && !lower.contains(".test.") && !lower.contains(".spec.")
+}
+
 fn collect_candidate_source_files(
     scan_root: &Path,
     repo_root: &Path,
@@ -1472,17 +1607,7 @@ fn collect_candidate_source_files(
             continue;
         };
         let rel_str = normalize_rel_path(&rel.to_string_lossy());
-        let lower = rel_str.to_ascii_lowercase();
-        let is_code = lower.ends_with(".ts")
-            || lower.ends_with(".tsx")
-            || lower.ends_with(".js")
-            || lower.ends_with(".jsx")
-            || lower.ends_with(".mjs")
-            || lower.ends_with(".rs")
-            || lower.ends_with(".py")
-            || lower.ends_with(".go")
-            || lower.ends_with(".swift");
-        if !is_code || lower.contains(".test.") || lower.contains(".spec.") {
+        if !is_scannable_source(&rel_str) {
             continue;
         }
         files.push((rel_str, abs));
@@ -2298,6 +2423,53 @@ export class AuthController {
         assert!(filtered.iter().any(|e| e.name == "email" && e.trigger_kind == "email"));
         let empty = list_workspace_endpoints(&[dir.clone()], Some("zzzz_nonexistent_token"));
         assert!(empty.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clips_a_new_file_hunk_to_the_function() {
+        let whole_file = ModifiedLineHunk {
+            old_start: 0,
+            old_lines: 0,
+            new_start: 1,
+            new_lines: 100,
+            added: 100,
+            removed: 0,
+            preview_patch: "@@ -0,0 +1,100 @@ (new file)\n+one\n+two\n+three\n+four".into(),
+        };
+        assert_eq!(clip_hunk(&whole_file, 2, 3), (2, 0, "+two\n+three".into()));
+        assert_eq!(clip_hunk(&whole_file, 50, 59), (10, 0, String::new()));
+        assert_eq!(clip_hunk(&whole_file, 1, 200).0, 100);
+    }
+
+    #[test]
+    fn finds_changed_handlers_beyond_the_overview_limit() {
+        let dir = make_temp_worker_repo();
+        for i in 0..40 {
+            fs::write(
+                dir.join(format!("src/a{i:02}.ts")),
+                format!("export async function GET() {{\n  return {i};\n}}\n"),
+            )
+            .unwrap();
+        }
+        let last = "src/zz_last.ts";
+        fs::write(dir.join(last), "export async function POST() {\n  return 1;\n}\n").unwrap();
+        assert!(!extract_element_internals(&dir, "x", None)
+            .handlers
+            .iter()
+            .any(|h| h.file_path == last));
+        let hunk = ModifiedLineHunk {
+            old_start: 2,
+            old_lines: 1,
+            new_start: 2,
+            new_lines: 1,
+            added: 1,
+            removed: 1,
+            preview_patch: String::new(),
+        };
+        let hunks = BTreeMap::from([(last.to_string(), vec![hunk])]);
+        let impacted = list_impacted_journeys_for_repo(&dir, "wip", &hunks);
+        assert!(impacted.iter().any(|j| j.file_path == last));
         let _ = fs::remove_dir_all(&dir);
     }
 

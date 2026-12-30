@@ -1,4 +1,4 @@
-import type { ExecutionZone } from "../../bridge/types";
+import type { ExecutionZone, InfraComponent } from "../../bridge/types";
 import { drawGlassCard, hexAlpha } from "../canvas/graphGraphics";
 import { drawServiceIcon, inferServiceIcon, type ServiceIconKind } from "./serviceIcons";
 
@@ -27,9 +27,17 @@ export interface SysNode {
   zoneLabel?: string;
   subgraphId?: string;
   subgraphLabel?: string;
+  /** Stands for a whole frame of the diagram that an arrow points at. */
+  isGroup?: boolean;
+  /** Id in the system diagram, set on cards shown around an opened project. */
+  outsideId?: string;
   boundPath?: string;
   icon?: ServiceIconKind;
   color: string;
+  /** Kind shown on the card when it is more specific than the role, e.g. "CACHE". */
+  tag?: string;
+  /** Set on cards for detected databases, queues and services. */
+  infra?: InfraComponent;
   repoPath?: string;
   scopePath?: string | null;
   filePath?: string | null;
@@ -42,6 +50,14 @@ export interface SysNode {
   transformHint?: string | null;
   diffState?: "added" | "modified" | "removed";
   diffBadge?: string;
+}
+
+/** A frame of the diagram; frames can be nested. */
+export interface SysGroup {
+  id: string;
+  label: string;
+  parentId?: string;
+  zone: ExecutionZone;
 }
 
 export interface SysEdge {
@@ -68,7 +84,8 @@ export const ROLE_META: Record<SysRole, { label: string; color: string; bg: stri
   output: { label: "OUTPUT", color: "#38bdf8", bg: "#0c2233" },
 };
 
-export function displayRoleLabel(node: Pick<SysNode, "role" | "zone" | "icon">): string {
+export function displayRoleLabel(node: Pick<SysNode, "role" | "zone" | "icon" | "tag">): string {
+  if (node.tag) return node.tag;
   if (node.role === "queue") {
     return node.zone === "local" ? "LOCAL BUS" : "QUEUE";
   }

@@ -32,15 +32,21 @@ import { detectTechnologies, lookupBindingTech } from "../learn/techGlossary";
 import type {
   ElementInternals,
   ExecutionZone,
+  DiffScope,
   ExplainMode,
   ImpactedArtifactReport,
+  ImpactedJourneySummary,
   LocalAiCli,
   LogicFlowEdge,
   LogicFlowGraph,
   LogicFlowNode,
   LogicNodeRole,
+  RepoChangeSummary,
+  RuntimeBinding,
   ScreenMemoryNote,
+  SystemInventory,
   WorkingTreeImpactReport,
+  WorkspaceEntry,
 } from "../../bridge/types";
 import { AmbientEffectOverlay } from "../../components/AmbientEffectOverlay";
 import { BrandLogo } from "../../components/BrandLogo";
@@ -66,14 +72,10 @@ import {
 import {
   drawServiceIcon,
   inferServiceIcon,
-  parseIconDirectives,
-  type ServiceIconKind,
 } from "./serviceIcons";
 import {
   computeSystemSlice,
   inferExecutionZone,
-  normalizeZoneKind,
-  parseZoneDirectives,
   ZONE_STYLE,
 } from "./systemTopology";
 import { parseParamValue, simulateLogicTrace } from "./traceSimulator";
@@ -83,181 +85,28 @@ import {
   pickPrimaryHandler,
   type DeepJourneyRecord,
 } from "./journeyBuilder";
-
-type SysRole =
-  | "client"
-  | "service"
-  | "cli"
-  | "database"
-  | "queue"
-  | "cloud"
-  | "docs"
-  | "trigger"
-  | "decision"
-  | "step"
-  | "io"
-  | "error"
-  | "output";
-
-interface SysNode {
-  id: string;
-  label: string;
-  subtitle: string;
-  layer: 0 | 1 | 2;
-  role: SysRole;
-  zone?: ExecutionZone;
-  zoneLabel?: string;
-  subgraphId?: string;
-  subgraphLabel?: string;
-  boundPath?: string;
-  icon?: ServiceIconKind;
-  color: string;
-  repoPath?: string;
-  scopePath?: string | null;
-  filePath?: string | null;
-  lineStart?: number | null;
-  lineEnd?: number | null;
-  codeSnippet?: string | null;
-  bindings?: string[];
-  drillTarget?: string | null;
-  conditionExpr?: string | null;
-  transformHint?: string | null;
-}
-
-interface SysEdge {
-  id: string;
-  from: string;
-  to: string;
-  label?: string;
-  kind?: string;
-}
-
-const ROLE_META: Record<SysRole, { label: string; color: string; bg: string }> = {
-  client: { label: "CLIENT", color: "#facc15", bg: "#1f1d10" },
-  service: { label: "SERVICE", color: "#818cf8", bg: "#131b32" },
-  cli: { label: "CLI / TOOL", color: "#22d3ee", bg: "#0d2228" },
-  database: { label: "DATA", color: "#34d399", bg: "#0d241f" },
-  queue: { label: "QUEUE", color: "#fb923c", bg: "#27180d" },
-  cloud: { label: "CLOUD", color: "#38bdf8", bg: "#0c2033" },
-  docs: { label: "DOCS", color: "#c084fc", bg: "#1e1633" },
-  trigger: { label: "TRIGGER", color: "#facc15", bg: "#241f0d" },
-  decision: { label: "DECISION", color: "#c084fc", bg: "#231438" },
-  step: { label: "LOGIC", color: "#818cf8", bg: "#131b32" },
-  io: { label: "I/O", color: "#34d399", bg: "#0d241f" },
-  error: { label: "ERROR", color: "#fb7185", bg: "#2b111a" },
-  output: { label: "OUTPUT", color: "#38bdf8", bg: "#0c2233" },
-};
-
-function displayRoleLabel(node: Pick<SysNode, "role" | "zone" | "icon">): string {
-  if (node.role === "queue") {
-    return node.zone === "local" ? "LOCAL BUS" : "QUEUE";
-  }
-  if (node.role === "database") {
-    if (node.icon === "kv") return "CACHE";
-    if (node.icon === "storage") return "STORAGE";
-    return "DATA";
-  }
-  if (node.role === "service") {
-    if (node.icon === "worker") return "COMPUTE";
-    if (node.icon === "api") return "API";
-    if (node.icon === "auth") return "AUTH";
-    if (node.icon === "mail") return "MAIL";
-    if (node.icon === "ai") return "AI";
-    if (node.icon === "cron") return "CRON";
-  }
-  if (node.role === "cli") return "CI / IAC";
-  return ROLE_META[node.role].label;
-}
-
-function splitRichLabel(raw: string): { title: string; subtitle: string | null } {
-  const normalized = raw
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"');
-  const parts = normalized
-    .split("\n")
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (parts.length === 0) return { title: raw.trim(), subtitle: null };
-  const cleanedTitle = parts[0].replace(/^[^\p{L}\p{N}_(/]+/u, "").trim() || parts[0];
-  return {
-    title: cleanedTitle,
-    subtitle: parts.length > 1 ? parts.slice(1).join(" · ") : null,
-  };
-}
-
-function roleColorForNode(role: SysRole, icon: ServiceIconKind): string {
-  if (role === "client" || role === "trigger") return "#facc15";
-  if (role === "queue") return "#fb923c";
-  if (role === "database") {
-    if (icon === "kv") return "#22d3ee";
-    if (icon === "storage") return "#2dd4bf";
-    return "#34d399";
-  }
-  if (role === "service" || role === "step") {
-    if (icon === "api" || icon === "worker") return "#38bdf8";
-    if (icon === "auth") return "#f472b6";
-    if (icon === "ai") return "#a78bfa";
-    if (icon === "mail") return "#fb923c";
-    return "#818cf8";
-  }
-  return ROLE_META[role].color;
-}
-
-function classifyRole(label: string, shape: string): { role: SysRole; layer: 0 | 1 | 2 } {
-  const low = label.toLowerCase();
-  // Check hexagon queue syntax `{{...}}` BEFORE single-brace diamond `{...}`!
-  if (shape.startsWith("{{") || shape === "hexagon") {
-    return { role: "queue", layer: 2 };
-  }
-  if (shape.startsWith("{") || shape === "diamond") {
-    return { role: "decision", layer: 0 };
-  }
-  if (
-    /\b(?:users?|developers?|clients?|browsers?|portals?|frontends?|admin\s+ui|cloudfront|cdn|triggers?|incoming)\b/.test(low) ||
-    /\bedge(?:\s+entry|\s+client)?\b/.test(low) ||
-    shape.startsWith("([") ||
-    shape === "stadium"
-  ) {
-    return { role: "client", layer: 0 };
-  }
-  if (/\b(?:errors?|reject|fail(?:ure)?|catch)\b/.test(low)) {
-    return { role: "error", layer: 2 };
-  }
-  if (
-    /\b(?:queue|queues|sqs|sns|eventbridge|event\s+bridge|kinesis|step\s+functions?|service\s+bus|kafka|rabbitmq|pubsub|pub\/sub|nats|bullmq|dlq|topic|stream|broker)\b/.test(
-      low
-    ) ||
-    /\b(?:event|message)[\s_-]?bus\b/.test(low)
-  ) {
-    return { role: "queue", layer: 2 };
-  }
-  if (
-    /\b(?:db|database|postgres(?:ql)?|rds|aurora|mysql|sqlite|redis|elasticache|memcached|mongo(?:db)?|dynamodb|cosmosdb|cosmos\s+db|clickhouse|olap|snowflake|bigquery|redshift|athena|opensearch|elasticsearch|warehouse|cache|symbol-cache|kv|d1|r2|s3|gcs|blob|bucket|storage|jsonl|log)\b/.test(
-      low
-    ) ||
-    shape.startsWith("[(") ||
-    shape === "cylinder"
-  ) {
-    return { role: "database", layer: 2 };
-  }
-  if (/\b(?:cli|executable|terminal|pulumi|terraform|cdk|github\s+actions?|ci\/cd|pipeline|codex|claude code|gemini cli|mcp)\b/.test(low)) {
-    return { role: "cli", layer: 1 };
-  }
-  if (/\b(?:docs?|markdown|mdx|mermaid|wiki|toml|config)\b/.test(low)) {
-    return { role: "docs", layer: 2 };
-  }
-  if (
-    /\b(?:stripe|resend|sendgrid|openai|anthropic|twilio|datadog|sentry|external|saas|3rd[\s-]?party)\b/.test(low) ||
-    (/\bapi\b/.test(low) && /\b(?:3rd|ext|external)\b/.test(low))
-  ) {
-    return { role: "cloud", layer: 2 };
-  }
-  return { role: "service", layer: 1 };
-}
+import { addOutside, boundsOf, computeBestFlowLayout, fitCamera, FLOW_CARD_H, FLOW_CARD_W } from "./flowLayout";
+import { layoutSystemMap } from "./systemMap";
+import { createProjection, DEFAULT_ORBIT, drawSystemMap, MAX_PITCH, MIN_PITCH, type Orbit } from "./systemMapRenderer";
+import { frameNodes, systemAround, type GroupMode } from "./systemScene";
+import {
+  bestPathFor,
+  downstreamOf,
+  listCodePaths,
+  markHandlerChanges,
+  markLogicChanges,
+  markSystemChanges,
+  normPath,
+  type ChangeMark,
+  type CodePath,
+} from "./codePaths";
+import { CHANGE_COLOR, DOWNSTREAM_COLOR, drawChangeBadge, drawFlowScene, type FlowCardNode, type FlowEdgeStyle, type FlowSceneState } from "./flowCanvasRenderer";
+import { DataFlowView } from "./DataFlowView";
+import { PathsPanel } from "./PathsPanel";
+import { InfraDetails } from "./InfraDetails";
+import { bindingStyle, buildInventoryTopology, missingFromDiagram } from "./infraTopology";
+import { parseMermaidTopology, roleColorForNode } from "./mermaidTopology";
+import { displayRoleLabel, ROLE_META, type SysEdge, type SysNode, type SysRole } from "./sysCanvasRenderer";
 
 function logicRoleToSysRole(role: LogicNodeRole): SysRole {
   switch (role) {
@@ -282,18 +131,20 @@ function clampLayer(layer: number): 0 | 1 | 2 {
   return 2;
 }
 
-function mapLogicNodes(nodes: LogicFlowNode[]): SysNode[] {
+function mapLogicNodes(nodes: LogicFlowNode[], bindings: RuntimeBinding[] = []): SysNode[] {
+  const kinds = new Map(bindings.map((b) => [b.name, b.kind]));
   return nodes.map((n) => {
-    const role = logicRoleToSysRole(n.role);
-    const meta = ROLE_META[role];
+    const style = n.role === "io" ? bindingStyle(kinds.get(n.label) ?? "") : null;
+    const role = style?.role ?? logicRoleToSysRole(n.role);
     return {
       id: n.id,
       label: n.label,
       subtitle: n.detail,
       layer: clampLayer(n.layer),
       role,
-      icon: inferServiceIcon(n.label, n.detail, role),
-      color: meta.color,
+      tag: style?.tag,
+      icon: style?.icon ?? inferServiceIcon(n.label, n.detail, role),
+      color: style ? roleColorForNode(role, style.icon) : ROLE_META[role].color,
       filePath: n.filePath,
       lineStart: n.lineStart,
       lineEnd: n.lineEnd,
@@ -508,289 +359,16 @@ function drawRoleNode(
   ctx.restore();
 }
 
-function parseMermaidTopology(rawMd: string): { nodes: SysNode[]; edges: SysEdge[] } {
-  const cleanedMd = rawMd.replace(/[\u200B\uFEFF]/g, "");
-  const start = cleanedMd.indexOf("```mermaid");
-  if (start === -1) return { nodes: [], edges: [] };
-  const after = cleanedMd.indexOf("\n", start);
-  const end = cleanedMd.indexOf("```", after);
-  if (after === -1 || end === -1) return { nodes: [], edges: [] };
-  const block = cleanedMd.slice(after + 1, end);
-  const iconOverrides = parseIconDirectives(block);
-  const zoneOverrides = parseZoneDirectives(block);
-  const bindPaths = new Map<string, string>();
-  const bindRe = /%%\s*@dcosmos-bind\s+([a-zA-Z0-9_-]+)([^\n\r]*)/gi;
-  let bm: RegExpExecArray | null;
-  while ((bm = bindRe.exec(block)) !== null) {
-    const pMatch = /path="([^"]+)"/i.exec(bm[2]);
-    if (pMatch?.[1]) bindPaths.set(bm[1].trim(), pMatch[1].trim());
-  }
-
-  const nodeMap = new Map<string, SysNode>();
-  const edges: SysEdge[] = [];
-  let activeSubgraph: { id: string; kind: ExecutionZone; label: string } | null = null;
-
-  const cleanShapeLabel = (s: string) =>
-    s
-      .replace(/^\[\(/, "")
-      .replace(/\)\]$/, "")
-      .replace(/^\(\[/, "")
-      .replace(/\]\)$/, "")
-      .replace(/^\{\{/, "")
-      .replace(/\}\}$/, "")
-      .replace(/^\[\[/, "")
-      .replace(/\]\]$/, "")
-      .replace(/^\{/, "")
-      .replace(/\}$/, "")
-      .replace(/^\[/, "")
-      .replace(/\]$/, "")
-      .replace(/^\(/, "")
-      .replace(/\)$/, "")
-      .replace(/^["']|["']$/g, "")
-      .trim();
-
-  const ensureNode = (rawId: string, rawLabel?: string, shape = ""): string => {
-    const id = rawId.trim().replace(/[^a-zA-Z0-9_-]/g, "");
-    if (!id) return "";
-    const rich = rawLabel ? splitRichLabel(rawLabel) : null;
-    if (!nodeMap.has(id)) {
-      const label = rich?.title || id;
-      const hintText = `${label} ${rich?.subtitle ?? ""}`;
-      const { role, layer } = classifyRole(hintText, shape);
-      const meta = ROLE_META[role];
-      const zone = activeSubgraph?.kind ?? inferExecutionZone(label, rich?.subtitle ?? "", role);
-      const zoneLabel = activeSubgraph?.label ?? ZONE_STYLE[zone].label;
-      const subtitle = rich?.subtitle ?? (activeSubgraph?.label || (role === "client" ? "entry" : meta.label.toLowerCase()));
-      const icon = iconOverrides.get(id) ?? inferServiceIcon(label, subtitle, role);
-      nodeMap.set(id, {
-        id,
-        label,
-        subtitle,
-        layer,
-        role,
-        zone,
-        zoneLabel,
-        subgraphId: activeSubgraph?.id,
-        subgraphLabel: activeSubgraph?.label,
-        boundPath: bindPaths.get(id),
-        icon,
-        color: roleColorForNode(role, icon),
-      });
-    } else {
-      const existing = nodeMap.get(id)!;
-      if (rich?.title && existing.label === existing.id) {
-        const hintText = `${rich.title} ${rich.subtitle ?? ""}`;
-        const { role, layer } = classifyRole(hintText, shape);
-        const icon = iconOverrides.get(id) ?? inferServiceIcon(rich.title, rich.subtitle ?? "", role);
-        existing.label = rich.title;
-        if (rich.subtitle) existing.subtitle = rich.subtitle;
-        existing.role = role;
-        existing.layer = layer;
-        existing.icon = icon;
-        existing.color = roleColorForNode(role, icon);
-      }
-      if (activeSubgraph && !existing.subgraphId) {
-        existing.zone = activeSubgraph.kind;
-        existing.zoneLabel = activeSubgraph.label;
-        existing.subgraphId = activeSubgraph.id;
-        existing.subgraphLabel = activeSubgraph.label;
-      }
-    }
-    return id;
-  };
-
-  const SHAPE_PAT =
-    "\\(\\[[^\\]]*\\]\\)|\\[\\([^\\)]*\\)\\]|\\{\\{[^\\}]*\\}\\}|\\[\\[[^\\]]*\\]\\]|\\{[^\\}]*\\}|\\[[^\\]]*\\]|\\([^\\)]*\\)";
-  const edgeRe = new RegExp(
-    `^([a-zA-Z0-9_-]+)(?:\\s*(${SHAPE_PAT}))?\\s*(-->|-.->|==>)(?:\\|([^|]*)\\|)?\\s*([a-zA-Z0-9_-]+)(?:\\s*(${SHAPE_PAT}))?`
-  );
-  const standaloneRe = new RegExp(`^([a-zA-Z0-9_-]+)\\s*(${SHAPE_PAT})$`);
-
-  let edgeIdx = 0;
-  for (const line of block.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    const low = trimmed.toLowerCase();
-    if (
-      !trimmed ||
-      trimmed.startsWith("%%") ||
-      low.startsWith("flowchart") ||
-      low.startsWith("graph ") ||
-      low.startsWith("direction ") ||
-      low.startsWith("classdef ") ||
-      low.startsWith("class ") ||
-      low.startsWith("style ") ||
-      low.startsWith("linkstyle ") ||
-      low.startsWith("click ")
-    ) {
-      continue;
-    }
-    if (trimmed.startsWith("subgraph ")) {
-      const rest = trimmed.slice("subgraph ".length).trim();
-      const sgMatch = /^([a-zA-Z0-9_-]+)(?:\s*\["?([^"\]]*)"?\])?/.exec(rest);
-      if (sgMatch) {
-        const sgId = sgMatch[1];
-        const rawLabel = sgMatch[2]?.trim();
-        const ov = zoneOverrides.get(sgId);
-        const kind =
-          ov?.kind ??
-          normalizeZoneKind(rawLabel ?? "") ??
-          normalizeZoneKind(sgId) ??
-          inferExecutionZone(rawLabel ?? sgId);
-        activeSubgraph = {
-          id: sgId,
-          kind,
-          label: ov?.label ?? rawLabel ?? ZONE_STYLE[kind].label,
-        };
-      }
-      continue;
-    }
-    if (trimmed === "end") {
-      activeSubgraph = null;
-      continue;
-    }
-    const edgeMatch = edgeRe.exec(trimmed);
-    if (edgeMatch) {
-      const [, aId, aShape = "", arrow, eLabel, bId, bShape = ""] = edgeMatch;
-      const from = ensureNode(aId, aShape ? cleanShapeLabel(aShape) : undefined, aShape);
-      const to = ensureNode(bId, bShape ? cleanShapeLabel(bShape) : undefined, bShape);
-      if (from && to) {
-        const lbl = eLabel?.trim() || undefined;
-        const lowLbl = lbl?.toLowerCase() ?? "";
-        const kind =
-          lowLbl.includes("err") || lowLbl.includes("reject")
-            ? "error"
-            : lowLbl === "yes" || lowLbl === "true"
-            ? "branch_true"
-            : lowLbl === "no" || lowLbl === "false"
-            ? "branch_false"
-            : arrow === "-.->"
-            ? "async"
-            : "flow";
-        edges.push({ id: `m_${edgeIdx++}_${from}_${to}`, from, to, label: lbl, kind });
-      }
-      continue;
-    }
-    const soloMatch = standaloneRe.exec(trimmed);
-    if (soloMatch) {
-      const [, nId, nShape] = soloMatch;
-      ensureNode(nId, cleanShapeLabel(nShape), nShape);
-    }
-  }
-
-  return { nodes: Array.from(nodeMap.values()), edges };
+/** True while keys belong to a text field or a select. */
+function isTyping(e: KeyboardEvent): boolean {
+  const el = e.target as HTMLElement | null;
+  if (el instanceof HTMLInputElement) return el.type !== "checkbox";
+  return el?.tagName === "TEXTAREA" || el?.tagName === "SELECT";
 }
 
-function project3D(
-  x: number,
-  y: number,
-  z: number,
-  yaw: number,
-  pitch: number,
-  zoom: number,
-  cx: number,
-  cy: number
-): { sx: number; sy: number; depth: number; scale: number } {
-  const cosY = Math.cos(yaw);
-  const sinY = Math.sin(yaw);
-  const cosP = Math.cos(pitch);
-  const sinP = Math.sin(pitch);
-
-  const rx = x * cosY - z * sinY;
-  const rz = x * sinY + z * cosY;
-  const ry = y * cosP - rz * sinP;
-  const rz2 = y * sinP + rz * cosP;
-
-  const fov = 760;
-  const dist = fov + rz2 + 420;
-  const scale = (fov / Math.max(120, dist)) * zoom;
-  return {
-    sx: cx + rx * scale,
-    sy: cy + ry * scale,
-    depth: rz2,
-    scale,
-  };
-}
-
-/** Computes a clean left-to-right topological DAG layout for 2D Logic Flow views. */
-function computeLogicFlowLayout2D(
-  nodes: SysNode[],
-  edges: SysEdge[],
-  cssW: number,
-  cssH: number
-): Map<string, { x: number; y: number }> {
-  const pos = new Map<string, { x: number; y: number }>();
-  if (nodes.length === 0) return pos;
-
-  const outgoing = new Map<string, SysEdge[]>();
-  const inDegree = new Map<string, number>();
-  for (const n of nodes) {
-    outgoing.set(n.id, []);
-    inDegree.set(n.id, 0);
-  }
-  for (const e of edges) {
-    outgoing.get(e.from)?.push(e);
-    inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
-  }
-
-  const colOf = new Map<string, number>();
-  const queue: string[] = [];
-  for (const n of nodes) {
-    if ((inDegree.get(n.id) ?? 0) === 0 || n.role === "trigger") {
-      if (!colOf.has(n.id)) {
-        colOf.set(n.id, 0);
-        queue.push(n.id);
-      }
-    }
-  }
-  if (queue.length === 0) {
-    colOf.set(nodes[0].id, 0);
-    queue.push(nodes[0].id);
-  }
-
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
-    const c = colOf.get(cur) ?? 0;
-    for (const e of outgoing.get(cur) ?? []) {
-      const nextCol = c + 1;
-      if (!colOf.has(e.to) || (colOf.get(e.to) ?? 0) < nextCol) {
-        if (nextCol <= nodes.length) {
-          colOf.set(e.to, nextCol);
-          queue.push(e.to);
-        }
-      }
-    }
-  }
-
-  // Group into columns; put error branches lower in their column so happy path stays horizontal
-  const cols = new Map<number, SysNode[]>();
-  for (const n of nodes) {
-    const c = colOf.get(n.id) ?? 0;
-    const list = cols.get(c) ?? [];
-    list.push(n);
-    cols.set(c, list);
-  }
-
-  const colKeys = Array.from(cols.keys()).sort((a, b) => a - b);
-  const colSpacing = Math.max(215, Math.min(270, (cssW - 140) / Math.max(1, colKeys.length - 1 || 1)));
-  const startX = colKeys.length <= 3 ? Math.max(130, (cssW - (colKeys.length - 1) * colSpacing) / 2) : 130;
-
-  colKeys.forEach((ck, ci) => {
-    const group = (cols.get(ck) ?? []).sort((a, b) => {
-      const score = (r: SysRole) => (r === "error" ? 2 : r === "output" ? 1 : 0);
-      return score(a.role) - score(b.role);
-    });
-    const x = startX + ci * colSpacing;
-    const rowSpacing = 112;
-    const totalH = (group.length - 1) * rowSpacing;
-    const baseY = cssH * 0.48 - totalH / 2;
-    group.forEach((n, ri) => {
-      const errShift = group.length === 1 && n.role === "error" ? 95 : 0;
-      pos.set(n.id, { x, y: baseY + ri * rowSpacing + errShift });
-    });
-  });
-
-  return pos;
-}
+/** Width reserved for the step details card (matches `.logic-inspector-card`). */
+const DETAILS_CARD_W = 340;
+const NO_CHANGES: Map<string, ChangeMark> = new Map();
 
 export const SystemArchitectureView: React.FC = () => {
   const allWorkspaces = useAppStore((s) => s.workspaces);
@@ -819,8 +397,10 @@ export const SystemArchitectureView: React.FC = () => {
   const systemDocsRepo = docsStorage.docsRepoPath;
   const pinnedElementDocsRepo = docsStorage.isPinned ? docsStorage.docsRepoPath : null;
 
-  const [renderMode, setRenderMode] = useState<"2d" | "3d">("3d");
+  const [renderMode, setRenderMode] = useState<"2d" | "3d">("2d");
   const [showMarkdown, setShowMarkdown] = useState(false);
+  /** The whole system as a map, or as the data that moves through its code. */
+  const [systemLens, setSystemLens] = useState<"map" | "flow">("map");
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [clis, setClis] = useState<LocalAiCli[]>([]);
   const [selectedCli, setSelectedCli] = useState<string>("");
@@ -877,18 +457,20 @@ export const SystemArchitectureView: React.FC = () => {
   // Camera, orbit & interactive hover/flow state (ref-driven so pan/orbit triggers zero React re-renders!)
   const [liveFlow, setLiveFlow] = useState(false);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
-  const orbitRef = useRef({ yaw: -0.45, pitch: 0.48, zoom: 1 });
-  const targetOrbitRef = useRef({ yaw: -0.45, pitch: 0.48, zoom: 1 });
+  const orbitRef = useRef<Orbit>({ ...DEFAULT_ORBIT });
+  const targetOrbitRef = useRef<Orbit>({ ...DEFAULT_ORBIT });
   const camera2DRef = useRef({ x: 0, y: 0, zoom: 1 });
   const targetCamera2DRef = useRef({ x: 0, y: 0, zoom: 1 });
   const hoveredNodeIdRef = useRef<string | null>(null);
   const viewportSizeRef = useRef({ w: 800, h: 600 });
+  // Settled canvas size; the flow layout picks its reading direction from it.
+  const [viewport, setViewport] = useState({ w: 800, h: 600 });
   const zoomHudRef = useRef<HTMLSpanElement | null>(null);
   const scheduleDrawRef = useRef<() => void>(() => {});
 
-  const syncOrbit = useCallback((next: { yaw: number; pitch: number; zoom: number }, immediate = false) => {
+  const syncOrbit = useCallback((next: Orbit, immediate = false) => {
     targetOrbitRef.current = next;
-    if (immediate) orbitRef.current = next;
+    if (immediate) orbitRef.current = { ...next };
     scheduleDrawRef.current();
   }, []);
 
@@ -902,7 +484,7 @@ export const SystemArchitectureView: React.FC = () => {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [focusNodeId, setFocusNodeId] = useState<string | null>(null);
   const [sliceHops, setSliceHops] = useState<1 | 2 | "full">(2);
-  const [groupMode, setGroupMode] = useState<"projects" | "zones" | "roles">("projects");
+  const [groupMode, setGroupMode] = useState<GroupMode>("flow");
   const [quickFilter, setQuickFilter] = useState<string>("");
   const [commitDrift, setCommitDrift] = useState<ImpactedArtifactReport | null>(null);
   const [wipReport, setWipReport] = useState<WorkingTreeImpactReport | null>(null);
@@ -919,6 +501,9 @@ export const SystemArchitectureView: React.FC = () => {
   const previewMode = useAppStore((s) => s.previewMode);
   const setPreviewMode = useAppStore((s) => s.setPreviewMode);
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const updateArchitecture = useAppStore((s) => s.updateArchitecture);
+  const architectureUpdating = useAppStore((s) => s.architectureUpdating);
+  const architectureRevision = useAppStore((s) => s.architectureRevision);
   const showTechBadges = settings.showTechBadges ?? true;
   const activityPulse = useAppStore((s) => s.activityPulse);
   const loadLocalAiClisOnce = useAppStore((s) => s.loadLocalAiClisOnce);
@@ -930,12 +515,110 @@ export const SystemArchitectureView: React.FC = () => {
     () => (workspaces.length > 0 ? workspaces.map((w) => w.path).sort().join("|") : activeRepo ?? ""),
     [workspaces, activeRepo]
   );
+
+  // Changes and code paths
+  const graph = useAppStore((s) => s.graph);
+  const showChanges = previewMode === "live-diff";
+  const [pathsOpen, setPathsOpen] = useState<boolean>(() => window.innerWidth >= 1100);
+  const [diffScope, setDiffScope] = useState<DiffScope>("wip");
+  const [repoChanges, setRepoChanges] = useState<RepoChangeSummary[]>([]);
+  const [impacted, setImpacted] = useState<ImpactedJourneySummary[]>([]);
+  const [changesLoading, setChangesLoading] = useState<boolean>(false);
+  const [changesError, setChangesError] = useState<string | null>(null);
+  const changesKeyRef = useRef<string>("");
+  const [onlyChanges, setOnlyChanges] = useState<boolean>(false);
+  const [throughNodeId, setThroughNodeId] = useState<string | null>(null);
+  const [activePathId, setActivePathId] = useState<string | null>(null);
+  const [pathStepIdx, setPathStepIdx] = useState<number>(0);
+  const cameraMovedRef = useRef<boolean>(false);
+  const refitRef = useRef<() => void>(() => {});
+
+  // Re-read changes when the scope, the projects or the live snapshot moves.
+  useEffect(() => {
+    const paths = workspacePathsKey.split("|").filter(Boolean);
+    if (!showChanges || paths.length === 0) {
+      changesKeyRef.current = "";
+      setRepoChanges([]);
+      setImpacted([]);
+      setChangesLoading(false);
+      setChangesError(null);
+      return;
+    }
+    const key = `${diffScope}|${workspacePathsKey}`;
+    if (changesKeyRef.current !== key) {
+      setRepoChanges([]);
+      setImpacted([]);
+      setChangesLoading(true);
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      Promise.all([
+        dcosmosBridge.listRepoChanges(paths, diffScope),
+        dcosmosBridge.listImpactedJourneys(paths, diffScope),
+      ])
+        .then(([repos, journeys]) => {
+          if (cancelled) return;
+          changesKeyRef.current = key;
+          setRepoChanges(repos);
+          setImpacted(journeys);
+          setChangesError(null);
+        })
+        .catch((err) => {
+          if (!cancelled) setChangesError(String(err));
+        })
+        .finally(() => {
+          if (!cancelled) setChangesLoading(false);
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [showChanges, diffScope, workspacePathsKey, graph]);
+
+  // Databases, queues and services read from config files and code.
+  const [inventory, setInventory] = useState<SystemInventory | null>(null);
+  const [inventoryError, setInventoryError] = useState<string | null>(null);
+  const [showDetected, setShowDetected] = useState<boolean>(false);
+  const inventoryKeyRef = useRef<string>("");
+  useEffect(() => {
+    const paths = workspacePathsKey.split("|").filter(Boolean);
+    if (inventoryKeyRef.current !== workspacePathsKey) {
+      setInventory(null);
+      setInventoryError(null);
+    }
+    if (paths.length === 0) return;
+    let cancelled = false;
+    const timer = window.setTimeout(
+      () => {
+        dcosmosBridge
+          .scanSystemInventory(paths)
+          .then((next) => {
+            if (cancelled) return;
+            inventoryKeyRef.current = workspacePathsKey;
+            setInventoryError(null);
+            // Keep the same object when nothing changed, so the canvas does not lay itself out again.
+            setInventory((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+          })
+          .catch((err) => {
+            if (!cancelled) setInventoryError(String(err));
+          });
+      },
+      inventoryKeyRef.current === workspacePathsKey ? 800 : 0
+    );
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [workspacePathsKey, graph]);
+
   const quickFilterRef = useRef<HTMLInputElement | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; nodeId: string | null } | null>(
     null
   );
 
   const currentCrumb = drillStack[drillStack.length - 1] ?? { kind: "system", label: "System" };
+  const useFlow = groupMode === "flow" || currentCrumb.kind !== "system";
 
   // Rehydrate internals/logic data if the component remounted after switching to C4/Sequence/etc.
   // Uses normalized Windows path comparison + a per-crumb ref guard so it never loops infinitely.
@@ -1022,25 +705,27 @@ export const SystemArchitectureView: React.FC = () => {
       if (document.querySelector(".modal-backdrop")) return;
       const st = useAppStore.getState();
       if (st.fullscreenPaneId || st.zenZoom) return;
-      if (selectedNodeId) {
+      if (selectedNodeId || activePathId) {
         e.preventDefault();
         setSelectedNodeId(null);
+        setActivePathId(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isFullscreen, selectedNodeId]);
+  }, [isFullscreen, selectedNodeId, activePathId]);
 
-  // Press `/` for Quick Filter and `D` to flip Live+Diff ↔ Committed (HEAD) preview.
+  // `/` focuses the filter, `D` shows or hides changes, `P` shows or hides the paths panel.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (isTyping(e)) return;
       if (e.key === "/") {
         e.preventDefault();
         quickFilterRef.current?.focus();
       } else if (e.key.toLowerCase() === "d" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         setPreviewMode(previewMode === "live-diff" ? "head" : "live-diff");
+      } else if (e.key.toLowerCase() === "p" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        setPathsOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1078,6 +763,7 @@ export const SystemArchitectureView: React.FC = () => {
     };
   }, [wipDrawerOpen, workspacePathsKey, activeRepo, activityPulse, wipReloadToken]);
 
+  const architecturePushKey = useAppStore((s) => s.architecturePush?.key);
   // Debounced zero-spawn commit drift check across active workspace projects (prevents mount + rescan double-fire).
   useEffect(() => {
     const paths = workspaces.map((w) => w.path);
@@ -1098,22 +784,15 @@ export const SystemArchitectureView: React.FC = () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [workspacePathsKey, systemDocsRepo, archRaw, memoryNote]);
+  }, [workspacePathsKey, systemDocsRepo, archRaw, memoryNote, architecturePushKey]);
 
-  const handleSyncImpacted = async (withAi = false) => {
+  const handleSyncImpacted = async () => {
     const paths = workspaces.map((w) => w.path);
     if (paths.length === 0 && activeRepo) paths.push(activeRepo);
     if (paths.length === 0) return;
-    if (withAi) {
-      useAppStore.getState().setDebugConsoleOpen(true);
-    }
     setSyncingDrift(true);
     try {
-      const cliToUse = withAi ? selectedCli || null : null;
-      if (withAi && cliToUse) {
-        showToast(`Updating impacted docs via ${cliToUse} delta prompt…`);
-      }
-      const rep = await dcosmosBridge.syncImpactedArtifacts(paths, systemDocsRepo, cliToUse);
+      const rep = await dcosmosBridge.syncImpactedArtifacts(paths, systemDocsRepo);
       setCommitDrift(rep);
       setDriftBannerDismissed(false);
       showToast(rep.message);
@@ -1129,6 +808,7 @@ export const SystemArchitectureView: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<
     | { mode: "orbit"; x: number; y: number; yaw: number; pitch: number }
+    | { mode: "pan3d"; x: number; y: number; panX: number; panY: number }
     | { mode: "pan2d"; x: number; y: number; cx: number; cy: number }
     | { mode: "node2d"; nodeId: string; x: number; y: number; ox: number; oy: number }
     | null
@@ -1190,8 +870,11 @@ export const SystemArchitectureView: React.FC = () => {
     setShowMarkdown(false);
     setWipReport(null);
     wipReportKeyRef.current = "";
+    setThroughNodeId(null);
+    setActivePathId(null);
+    setOnlyChanges(false);
     syncCamera2D({ x: 0, y: 0, zoom: 1 });
-    syncOrbit({ yaw: -0.45, pitch: 0.48, zoom: 1 });
+    syncOrbit({ ...DEFAULT_ORBIT });
   }, [settings.activeWorkspaceId, setDrillStack, syncCamera2D, syncOrbit]);
 
   useEffect(() => {
@@ -1215,7 +898,7 @@ export const SystemArchitectureView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [systemDocsRepo, activeRepo, sysDoc]);
+  }, [systemDocsRepo, activeRepo, sysDoc, architectureRevision]);
 
   // Load AI flow markdown when available at deeper levels
   const activeAiDocPath =
@@ -1304,43 +987,62 @@ export const SystemArchitectureView: React.FC = () => {
       .catch(() => setAiFlowRaw(""));
   }, [currentCrumb.kind, effectiveDocsRepo, activeAiDocPath]);
 
+  const parsedDiagram = useMemo(
+    () => (archRaw ? parseMermaidTopology(archRaw) : { nodes: [], edges: [], groups: [] }),
+    [archRaw]
+  );
   const systemTopology = useMemo(() => {
-    const parsed = archRaw ? parseMermaidTopology(archRaw) : { nodes: [], edges: [] };
+    const parsed = parsedDiagram;
     let skippedSingleProjectDoc = false;
     if (parsed.nodes.length >= 2) {
       const matchedPaths = new Set<string>();
+      // A project that a card names with `@dcosmos-bind` is not also guessed from labels.
+      const isBoundTo = (ws: WorkspaceEntry, bound: string) =>
+        ws.name.toLowerCase() === bound ||
+        bound.startsWith(`${ws.name.toLowerCase()}/`) ||
+        normPath(ws.path).endsWith(`/${bound}`);
+      const boundPaths = parsed.nodes.flatMap((n) => (n.boundPath ? [normPath(n.boundPath)] : []));
+      const guessable = workspaces.filter((ws) => !boundPaths.some((b) => isBoundTo(ws, b)));
+      // "web" names the project in "Next.js web app", but not in "webhook delivery".
+      const hasWord = (text: string, word: string) => ` ${text.replace(/[^a-z0-9]+/g, " ")} `.includes(` ${word.replace(/[^a-z0-9]+/g, " ").trim()} `);
       const linkedNodes = parsed.nodes.map((n) => {
+        if (n.isGroup) return n;
         const lowLabel = n.label.toLowerCase();
-        const bound = n.boundPath?.toLowerCase();
+        const bound = n.boundPath ? normPath(n.boundPath) : undefined;
         const match =
-          (bound
-            ? workspaces.find(
-                (ws) =>
-                  ws.name.toLowerCase() === bound ||
-                  ws.path.replace(/\\/g, "/").toLowerCase().endsWith(`/${bound}`)
-              )
-            : undefined) ??
-          workspaces.find(
+          (bound ? workspaces.find((ws) => isBoundTo(ws, bound)) : undefined) ??
+          guessable.find(
             (ws) =>
-              lowLabel.includes(ws.name.toLowerCase()) ||
+              hasWord(lowLabel, ws.name.toLowerCase()) ||
               (lowLabel.length >= 4 && ws.name.toLowerCase().includes(lowLabel))
           );
         if (match) matchedPaths.add(match.path);
-        return match ? { ...n, repoPath: match.path } : n;
+        if (!match) return n;
+        const folder = n.boundPath?.replace(/\\/g, "/").split("/").slice(1).join("/");
+        const inRepo = folder && bound!.startsWith(`${match.name.toLowerCase()}/`);
+        return { ...n, repoPath: match.path, ...(inRepo ? { scopePath: folder } : {}) };
       });
       // In a multi-project workspace (e.g. familyOS), don't let a single subproject's
       // local docs/architecture.md hijack the full workspace System overview unless requested.
       const isWorkspaceWideMap =
-        forceShowArchDoc || !activeGroup || workspaces.length <= 1 || matchedPaths.size >= 2;
-      if (isWorkspaceWideMap) {
+        forceShowArchDoc ||
+        !activeGroup ||
+        workspaces.length <= 1 ||
+        docsStorage.coversWorkspace ||
+        matchedPaths.size >= 2;
+      if (isWorkspaceWideMap && !(showDetected && inventory)) {
         return {
           nodes: linkedNodes,
           edges: parsed.edges,
+          groups: parsed.groups,
           source: "architecture.md" as const,
           skippedSingleProjectDoc: false,
         };
       }
-      skippedSingleProjectDoc = true;
+      skippedSingleProjectDoc = !isWorkspaceWideMap;
+    }
+    if (inventory && inventory.units.length > 0) {
+      return { ...buildInventoryTopology(inventory), groups: [], source: "detected" as const, skippedSingleProjectDoc };
     }
     const nodes: SysNode[] = [
       { id: "users", label: "Users / Developers", subtitle: "client entry", layer: 0, role: "client", zone: "local", zoneLabel: ZONE_STYLE.local.label, color: ROLE_META.client.color },
@@ -1360,34 +1062,45 @@ export const SystemArchitectureView: React.FC = () => {
           repoPath: ws.path,
         };
       }),
-      { id: "docs_store", label: "Docs & Mermaid IR", subtitle: "markdown / mdx", layer: 2, role: "docs", zone: "local", zoneLabel: ZONE_STYLE.local.label, icon: "docs", color: ROLE_META.docs.color },
-      { id: "git_mcp", label: "Git & MCP Contracts", subtitle: "local files & stdio", layer: 2, role: "cli", zone: "local", zoneLabel: ZONE_STYLE.local.label, icon: "git", color: ROLE_META.cli.color },
     ];
     const edges: SysEdge[] = [];
     let idx = 0;
     for (const n of nodes) {
       if (n.layer === 1) {
         edges.push({ id: `b_${idx++}`, from: "users", to: n.id });
-        edges.push({ id: `b_${idx++}`, from: n.id, to: "docs_store" });
-        edges.push({ id: `b_${idx++}`, from: n.id, to: "git_mcp" });
       }
     }
     return {
       nodes,
       edges,
+      groups: [],
       source: "auto-baseline" as const,
       skippedSingleProjectDoc,
     };
-  }, [archRaw, workspaces, activeGroup, forceShowArchDoc]);
+  }, [parsedDiagram, workspaces, activeGroup, forceShowArchDoc, showDetected, inventory]);
+  const missingComponents = useMemo(
+    () =>
+      inventory && systemTopology.source === "architecture.md"
+        ? missingFromDiagram(inventory, systemTopology.nodes)
+        : [],
+    [inventory, systemTopology]
+  );
 
   const activeTopology = useMemo(() => {
     if (currentCrumb.kind === "system") {
       return {
         nodes: systemTopology.nodes,
         edges: systemTopology.edges,
+        groups: systemTopology.groups,
         layerNames: ["Edge & Clients", "Projects & Services", "Data, Docs & Cloud"] as [string, string, string],
-        badge: systemTopology.source === "architecture.md" ? "AI / docs/architecture.md" : "Auto baseline",
-        isFlowchart2D: false,
+        badge:
+          systemTopology.source === "architecture.md"
+            ? "docs/architecture.md"
+            : systemTopology.source === "detected"
+            ? `Read from code · ${inventory?.components.length ?? 0} components${inventory?.truncated ? " (partial: large repository)" : ""}`
+            : inventoryError
+            ? "Could not read the system"
+            : "Reading config files and code…",
       };
     }
 
@@ -1397,20 +1110,20 @@ export const SystemArchitectureView: React.FC = () => {
         return {
           nodes: parsed.nodes,
           edges: parsed.edges,
+          groups: parsed.groups,
           layerNames: ["Triggers & Decisions", "Processing & Logic", "I/O, Errors & Outcomes"] as [string, string, string],
           badge: `AI Logic · ${activeAiDocPath}`,
-          isFlowchart2D: true,
         };
       }
     }
 
     if (currentCrumb.kind === "internals" && internalsData) {
       return {
-        nodes: mapLogicNodes(internalsData.nodes),
+        nodes: mapLogicNodes(internalsData.nodes, internalsData.bindings),
         edges: mapLogicEdges(internalsData.edges),
+        groups: [],
         layerNames: ["Triggers & Entrypoints", "Handlers & Modules", "Bindings & External I/O"] as [string, string, string],
         badge: `${internalsData.runtimeKind} · ${internalsData.handlers.length} handlers`,
-        isFlowchart2D: false,
       };
     }
 
@@ -1418,20 +1131,20 @@ export const SystemArchitectureView: React.FC = () => {
       return {
         nodes: mapLogicNodes(logicData.nodes),
         edges: mapLogicEdges(logicData.edges),
+        groups: [],
         layerNames: ["Trigger & Decisions", "Processing & Helpers", "External I/O, Errors & Outcomes"] as [string, string, string],
         badge: logicData.summary,
-        isFlowchart2D: true,
       };
     }
 
     return {
       nodes: [] as SysNode[],
       edges: [] as SysEdge[],
+      groups: [],
       layerNames: ["Layer 0", "Layer 1", "Layer 2"] as [string, string, string],
       badge: "Loading…",
-      isFlowchart2D: false,
     };
-  }, [currentCrumb, systemTopology, internalsData, logicData, useAiFlowOverlay, aiFlowRaw, activeAiDocPath]);
+  }, [currentCrumb, systemTopology, inventory, inventoryError, internalsData, logicData, useAiFlowOverlay, aiFlowRaw, activeAiDocPath]);
 
   const visibleTopology = useMemo(() => {
     if (!focusNodeId || currentCrumb.kind !== "system") return activeTopology;
@@ -1441,16 +1154,148 @@ export const SystemArchitectureView: React.FC = () => {
     return { ...activeTopology, nodes, edges };
   }, [activeTopology, focusNodeId, sliceHops, currentCrumb.kind]);
 
+  // The rest of the system, shown around an opened project.
+  const outside = useMemo(
+    () =>
+      currentCrumb.kind === "internals" && !useAiFlowOverlay && visibleTopology.nodes.length > 0
+        ? systemAround(systemTopology, {
+            label: currentCrumb.elementName,
+            repoPath: currentCrumb.repoPath,
+            scopePath: currentCrumb.scopePath,
+          })
+        : null,
+    [currentCrumb, useAiFlowOverlay, visibleTopology, systemTopology]
+  );
+  // Everything on the canvas: 3D shows the whole system around the project, 2D what it is connected to.
+  const drawn = useMemo(() => {
+    if (!outside) return visibleTopology;
+    if (renderMode === "3d") {
+      return { nodes: [...visibleTopology.nodes, ...outside.nodes], edges: [...visibleTopology.edges, ...outside.edges] };
+    }
+    const near = new Set([outside.frame.id, ...outside.connected.map((n) => n.id)]);
+    return {
+      nodes: [...visibleTopology.nodes, ...outside.connected],
+      edges: [
+        ...visibleTopology.edges,
+        ...outside.edges.filter(
+          (e) => near.has(e.from) && near.has(e.to) && (e.from === outside.frame.id || e.to === outside.frame.id)
+        ),
+      ],
+    };
+  }, [visibleTopology, outside, renderMode]);
+
   const filterQueryLow = quickFilter.trim().toLowerCase();
   const filterMatches = useMemo(() => {
     if (!filterQueryLow) return null;
     const set = new Set<string>();
-    for (const n of visibleTopology.nodes) {
+    for (const n of drawn.nodes) {
       const hay = `${n.label} ${n.subtitle} ${n.zone ?? ""} ${n.zoneLabel ?? ""} ${(n.bindings ?? []).join(" ")}`.toLowerCase();
       if (hay.includes(filterQueryLow)) set.add(n.id);
     }
     return set;
-  }, [filterQueryLow, visibleTopology.nodes]);
+  }, [filterQueryLow, drawn.nodes]);
+
+  const codePaths = useMemo(
+    () => listCodePaths(visibleTopology.nodes, visibleTopology.edges, { through: throughNodeId }),
+    [visibleTopology, throughNodeId]
+  );
+  const activePath = codePaths.find((p) => p.id === activePathId) ?? null;
+  const pathStep = activePath ? Math.min(pathStepIdx, activePath.nodeIds.length - 1) : 0;
+  const activePathNodes = useMemo(
+    () => (activePath ? new Set(activePath.nodeIds) : null),
+    [activePath]
+  );
+  const activePathEdges = useMemo(
+    () => (activePath ? new Set(activePath.edgeIds) : null),
+    [activePath]
+  );
+  const stepNumbers = useMemo(
+    () => new Map((activePath?.nodeIds ?? []).map((id, i) => [id, i + 1])),
+    [activePath]
+  );
+  const edgeLabels = useMemo(
+    () => new Map(visibleTopology.edges.flatMap((e) => (e.label ? [[e.id, e.label] as const] : []))),
+    [visibleTopology]
+  );
+
+  const crumbRepo = currentCrumb.kind === "system" ? null : currentCrumb.repoPath;
+  const crumbHandler = currentCrumb.kind === "logic" ? currentCrumb.handlerId : null;
+  const showsAiFlow = currentCrumb.kind !== "system" && useAiFlowOverlay;
+  const changeMarks = useMemo(() => {
+    if (!showChanges || showsAiFlow) return NO_CHANGES;
+    if (!crumbRepo) return markSystemChanges(visibleTopology.nodes, repoChanges);
+    return crumbHandler
+      ? markLogicChanges(impacted, crumbRepo, crumbHandler)
+      : markHandlerChanges(visibleTopology.nodes, impacted, crumbRepo);
+  }, [showChanges, showsAiFlow, crumbRepo, crumbHandler, visibleTopology, repoChanges, impacted]);
+  const downstreamIds = useMemo(
+    () => downstreamOf(changeMarks.keys(), visibleTopology.edges),
+    [changeMarks, visibleTopology]
+  );
+  const fadeUnchanged = onlyChanges && changeMarks.size > 0;
+
+  const flowLayout = useMemo(() => {
+    if (!useFlow) return null;
+    const around = outside?.connected.length ? 2 * (FLOW_CARD_W + 150) : 0;
+    const layout = computeBestFlowLayout(
+      visibleTopology.nodes,
+      visibleTopology.edges,
+      Math.max(FLOW_CARD_W, viewport.w - 80 - around),
+      viewport.h - 128
+    );
+    return outside
+      ? addOutside(layout, outside.frame, outside.connected.map((n) => n.id), outside.edges)
+      : layout;
+  }, [useFlow, visibleTopology, outside, viewport]);
+
+  const flowOpen = systemLens === "flow" && currentCrumb.kind === "system" && !showMarkdown;
+  const flowPaths = useMemo(() => workspacePathsKey.split("|").filter(Boolean), [workspacePathsKey]);
+  const mapAccent = settings.accentColor || resolveTheme(settings.themeId).accentPrimary;
+  const systemMap = useMemo(() => {
+    if (renderMode !== "3d") return null;
+    const framed = outside
+      ? frameNodes(outside, "flow", visibleTopology.layerNames, mapAccent)
+      : frameNodes(visibleTopology, currentCrumb.kind === "system" ? groupMode : "roles", visibleTopology.layerNames, mapAccent);
+    const groups = [...framed.groups];
+    // In a diagram without groups the opened project still gets its own frame.
+    if (outside && !groups.some((g) => g.id === outside.frame.id)) {
+      groups.push({ ...outside.frame, color: mapAccent });
+    }
+    const inner = new Set(outside ? visibleTopology.nodes.map((n) => n.id) : []);
+    return layoutSystemMap(
+      drawn.nodes.map((n) => ({ id: n.id, groupId: inner.has(n.id) ? outside!.frame.id : framed.groupOf.get(n.id) })),
+      groups.map((g) => (g.id === outside?.frame.id ? { ...g, color: mapAccent } : g)),
+      drawn.edges,
+      // The map is tilted, so it can be deeper than the canvas is high.
+      ((viewport.w - 64) / Math.max(80, viewport.h - 112)) * Math.sin(DEFAULT_ORBIT.pitch)
+    );
+  }, [renderMode, outside, visibleTopology, drawn, groupMode, currentCrumb.kind, mapAccent, viewport]);
+
+  const selectPathStep = useCallback((path: CodePath | null, stepIdx = 0) => {
+    setActivePathId(path?.id ?? null);
+    setPathStepIdx(stepIdx);
+    setSelectedNodeId(path ? path.nodeIds[stepIdx] : null);
+    if (path) {
+      setTraceSeedId(null);
+      setTracePlaying(false);
+      setJourneySeedId(null);
+      setJourneyPlaying(false);
+    }
+  }, []);
+
+  // Arrow keys walk the selected path.
+  useEffect(() => {
+    if (!activePath) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (isTyping(e)) return;
+      const next = e.key === "ArrowRight" ? pathStep + 1 : e.key === "ArrowLeft" ? pathStep - 1 : -1;
+      if (next < 0 || next >= activePath.nodeIds.length) return;
+      e.preventDefault();
+      selectPathStep(activePath, next);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activePath, pathStep, selectPathStep]);
 
   const sliceSummary = useMemo(() => {
     if (!focusNodeId || currentCrumb.kind !== "system") return null;
@@ -1518,13 +1363,15 @@ export const SystemArchitectureView: React.FC = () => {
     ? activeJourney.edgeIds
     : activeTrace
     ? activeTrace.edgeIds
-    : null;
+    : activePathEdges;
   const canvasHighlightNodes = activeJourney
     ? activeJourney.nodeIds
     : activeTrace
     ? activeTrace.nodeSet
-    : null;
-  const canvasActiveNodeId = activeJourneyStep ? activeJourneyStep.nodeId : activeTraceNodeId;
+    : activePathNodes;
+  const canvasActiveNodeId = activeJourneyStep
+    ? activeJourneyStep.nodeId
+    : activeTraceNodeId ?? activePath?.nodeIds[pathStep] ?? null;
   const isAnimatingFlow = tracePlaying || journeyPlaying;
 
   // Auto-step timer when tracePlaying is enabled
@@ -1613,8 +1460,7 @@ export const SystemArchitectureView: React.FC = () => {
   // Press `J` to open the dedicated Request Journey Studio window from anywhere in System Architecture.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (isTyping(e)) return;
       if (e.key.toLowerCase() === "j" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         launchJourneyStudio();
@@ -1661,6 +1507,8 @@ export const SystemArchitectureView: React.FC = () => {
       setTracePlaying(false);
       setTraceInputsOpen(false);
       setActiveTraceInputs(null);
+      setThroughNodeId(null);
+      setActivePathId(null);
       if (!opts?.preserveJourney) {
         setJourneySeedId(null);
         setJourneyStepIdx(0);
@@ -1671,8 +1519,9 @@ export const SystemArchitectureView: React.FC = () => {
       }
       setShowMarkdown(false);
       setUseAiFlowOverlay(false);
+      syncOrbit({ ...DEFAULT_ORBIT });
     },
-    [syncCamera2D]
+    [syncCamera2D, syncOrbit]
   );
 
   const enterElementInternals = useCallback(
@@ -1725,7 +1574,14 @@ export const SystemArchitectureView: React.FC = () => {
         const res = await dcosmosBridge.inspectElementLogic(repoPath, elementName, handlerId);
         setLogicData(res);
         const cur = useAppStore.getState().systemDrillStack;
-        const base = cur.filter((c) => c.kind !== "logic");
+        const parent = cur.find((c) => c.kind === "internals");
+        const base: typeof cur =
+          parent?.kind === "internals" && normPath(parent.repoPath) === normPath(repoPath)
+            ? cur.filter((c) => c.kind !== "logic")
+            : [
+                { kind: "system", label: "System" },
+                { kind: "internals", label: elementName, repoPath, elementName, scopePath: null },
+              ];
         setDrillStack([
           ...base,
           { kind: "logic", label: `${handlerLabel}()`, repoPath, elementName, handlerId },
@@ -2010,6 +1866,21 @@ export const SystemArchitectureView: React.FC = () => {
         visibleTopology.nodes[0]?.id ??
         null;
       if (!seed) return;
+      if (!withInputs) {
+        // Without inputs there is nothing to simulate: show the real paths through this step.
+        const through = nodeId ?? selectedNodeId;
+        const list = listCodePaths(visibleTopology.nodes, visibleTopology.edges, { through });
+        const path = list[0];
+        if (!path) {
+          showToast("This step is not connected to anything yet, so there is no path to trace.");
+          return;
+        }
+        setThroughNodeId(through);
+        setPathsOpen(true);
+        selectPathStep(path, Math.max(0, path.nodeIds.indexOf(seed)));
+        return;
+      }
+      setActivePathId(null);
       setJourneySeedId(null);
       setJourneyPlaying(false);
       setActiveTraceInputs(withInputs);
@@ -2018,8 +1889,57 @@ export const SystemArchitectureView: React.FC = () => {
       setSelectedNodeId(seed);
       setTracePlaying(true);
     },
-    [activeTraceInputs, selectedNodeId, visibleTopology.nodes]
+    [activeTraceInputs, selectedNodeId, selectPathStep, showToast, visibleTopology]
   );
+
+  /** Opens a changed function and starts on the first step that changed. */
+  const openImpactedPath = useCallback(
+    async (imp: ImpactedJourneySummary) => {
+      const res = await enterHandlerLogic(
+        imp.repoPath,
+        imp.elementName,
+        imp.handlerId,
+        imp.handlerName
+      );
+      if (!res) return;
+      const changed = new Set(imp.modifiedNodes.map((n) => n.nodeId));
+      const paths = listCodePaths(mapLogicNodes(res.nodes), mapLogicEdges(res.edges));
+      const path = bestPathFor(paths, changed) ?? paths[0];
+      if (path) {
+        selectPathStep(path, Math.max(0, path.nodeIds.findIndex((id) => changed.has(id))));
+      }
+    },
+    [enterHandlerLogic, selectPathStep]
+  );
+
+  // Keep an open code view in step with edits on disk.
+  const crumbRef = useRef(currentCrumb);
+  crumbRef.current = currentCrumb;
+  const lastGraphRef = useRef(graph);
+  useEffect(() => {
+    if (lastGraphRef.current === graph) return;
+    lastGraphRef.current = graph;
+    const crumb = crumbRef.current;
+    if (crumb.kind === "system") return;
+    let cancelled = false;
+    const reload =
+      crumb.kind === "logic"
+        ? dcosmosBridge
+            .inspectElementLogic(crumb.repoPath, crumb.elementName, crumb.handlerId)
+            .then((res) => {
+              if (!cancelled && crumbRef.current === crumb) setLogicData(res);
+            })
+        : dcosmosBridge
+            .inspectElementInternals(crumb.repoPath, crumb.elementName, crumb.scopePath)
+            .then((res) => {
+              if (!cancelled && crumbRef.current === crumb) setInternalsData(res);
+            });
+    // The function may have just been renamed or deleted; keep showing the last good view.
+    reload.catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [graph]);
 
   const openInputsForTrace = useCallback(
     (nodeId?: string) => {
@@ -2043,19 +1963,33 @@ export const SystemArchitectureView: React.FC = () => {
         if (!k.trim()) continue;
         parsed[k.trim()] = parseParamValue(raw);
       }
-      const triggerOrSelected =
+      // The inputs are the function's parameters, so the run starts at its entry.
+      const start =
         seedOverride ??
-        selectedNodeId ??
         visibleTopology.nodes.find((n) => n.role === "trigger" || n.role === "client")?.id ??
+        selectedNodeId ??
         visibleTopology.nodes[0]?.id;
-      startTraceFrom(triggerOrSelected, parsed);
+      setTraceInputsOpen(false);
+      startTraceFrom(start, parsed);
     },
     [paramDrafts, selectedNodeId, startTraceFrom, visibleTopology.nodes]
   );
 
-  // 2D & 3D Unreal-grade canvas render loop (paused automatically when hidden or in MD view).
+  // Only guess the open project when the map links no card to a repository at all.
+  // Otherwise an unlinked card would open some other card's code.
+  const mapHasLinks = systemTopology.nodes.some((n) => n.repoPath);
+  const repoOfNode = (n: SysNode): string | null =>
+    n.repoPath ?? (!mapHasLinks && n.layer === 1 && !n.isGroup ? activeRepo : null);
+  const canOpenNode = (n: SysNode): boolean =>
+    n.outsideId
+      ? Boolean(n.repoPath)
+      : currentCrumb.kind === "system"
+      ? Boolean(repoOfNode(n))
+      : Boolean(n.drillTarget && activeDrillRepo);
+
+  // 2D & 3D canvas render loop (paused automatically when hidden or in MD view).
   useEffect(() => {
-    if (showMarkdown) return;
+    if (showMarkdown || flowOpen) return;
     const canvas = canvasRef.current;
     const container = containerRef.current;
     if (!canvas || !container) return;
@@ -2092,16 +2026,20 @@ export const SystemArchitectureView: React.FC = () => {
         o3.yaw = dampValue(o3.yaw, to3.yaw, 14, dt);
         o3.pitch = dampValue(o3.pitch, to3.pitch, 14, dt);
         o3.zoom = dampValue(o3.zoom, to3.zoom, 14, dt);
+        o3.panX = dampValue(o3.panX, to3.panX, 14, dt);
+        o3.panY = dampValue(o3.panY, to3.panY, 14, dt);
         moving =
           Math.abs(tc2.x - c2.x) > 0.2 ||
           Math.abs(tc2.y - c2.y) > 0.2 ||
           Math.abs(tc2.zoom - c2.zoom) > 0.002 ||
           Math.abs(to3.yaw - o3.yaw) > 0.002 ||
           Math.abs(to3.pitch - o3.pitch) > 0.002 ||
-          Math.abs(to3.zoom - o3.zoom) > 0.002;
+          Math.abs(to3.zoom - o3.zoom) > 0.002 ||
+          Math.abs(to3.panX - o3.panX) > 0.2 ||
+          Math.abs(to3.panY - o3.panY) > 0.2;
         if (!moving) {
           c2.x = tc2.x; c2.y = tc2.y; c2.zoom = tc2.zoom;
-          o3.yaw = to3.yaw; o3.pitch = to3.pitch; o3.zoom = to3.zoom;
+          Object.assign(o3, to3);
         }
       } else {
         camera2DRef.current = { ...tc2 };
@@ -2131,13 +2069,16 @@ export const SystemArchitectureView: React.FC = () => {
       ctx.clearRect(0, 0, cssW, cssH);
 
       const t = (nowMs - startMs) / 1000;
-      const curHovered = hoveredNodeIdRef.current;
+      // The hovered card can belong to the screen that was open a moment ago.
+      const curHovered = drawn.nodes.some((n) => n.id === hoveredNodeIdRef.current)
+        ? hoveredNodeIdRef.current
+        : null;
       const hoverAnchor = !activeTrace ? curHovered ?? selectedNodeId : null;
       const hoverNeighbors = new Set<string>();
       const hoverEdgeIds = new Set<string>();
       if (hoverAnchor) {
         hoverNeighbors.add(hoverAnchor);
-        for (const e of visibleTopology.edges) {
+        for (const e of drawn.edges) {
           if (e.from === hoverAnchor || e.to === hoverAnchor) {
             hoverEdgeIds.add(e.id);
             hoverNeighbors.add(e.from);
@@ -2174,6 +2115,45 @@ export const SystemArchitectureView: React.FC = () => {
         ? ["Local Clients & Dev", "Edge, Cloud & CI Services", "Data Stores & External SaaS"]
         : visibleTopology.layerNames;
 
+      const animating = !reducedMotion && (moving || isAnimatingFlow || liveFlow);
+      const sceneState: FlowSceneState = {
+        isLight,
+        selectedId: selectedNodeId,
+        hoveredId: curHovered,
+        nearEdges: hoverEdgeIds,
+        nearNodes: hoverNeighbors,
+        pathNodes: canvasHighlightNodes,
+        pathEdges: canvasHighlightEdges,
+        stepNumbers,
+        currentStepId: canvasActiveNodeId,
+        changes: changeMarks,
+        downstream: downstreamIds,
+        onlyChanges: fadeUnchanged,
+        filterMatches,
+        animateAt: animating && (isAnimatingFlow || liveFlow) ? t : null,
+        animateAll: liveFlow && !canvasHighlightEdges,
+      };
+      const sceneNodes = (): FlowCardNode[] =>
+        drawn.nodes.map((n) => ({
+          id: n.id,
+          label: n.label,
+          subtitle: n.subtitle,
+          role: n.role,
+          tag: currentCrumb.kind === "system" || n.outsideId ? displayRoleLabel(n) : n.tag,
+          color: n.color,
+          icon: n.icon ?? inferServiceIcon(n.label, n.subtitle, n.role),
+          canOpen: canOpenNode(n),
+        }));
+      const sceneEdges = (): FlowEdgeStyle[] =>
+        drawn.edges.map((e) => ({
+          id: e.id,
+          from: e.from,
+          to: e.to,
+          label: e.label,
+          color: edgeColorForKind(e.kind, true),
+          dashed: e.kind === "async",
+        }));
+
       if (renderMode === "2d") {
         drawBlueprintGrid(ctx, cssW, cssH, camera2DRef.current, isLight, accent);
 
@@ -2184,19 +2164,20 @@ export const SystemArchitectureView: React.FC = () => {
         ctx.translate(camera2DRef.current.x, camera2DRef.current.y);
         ctx.scale(camera2DRef.current.zoom, camera2DRef.current.zoom);
 
-        if (visibleTopology.isFlowchart2D) {
-          const dagPos = computeLogicFlowLayout2D(
-            visibleTopology.nodes,
-            visibleTopology.edges,
-            cssW,
-            cssH
-          );
-          for (const n of visibleTopology.nodes) {
-            const base = dagPos.get(n.id) ?? { x: cssW / 2, y: cssH / 2 };
-            const off = nodeOffsets[n.id];
-            pos.set(n.id, { x: base.x + (off?.x ?? 0), y: base.y + (off?.y ?? 0) });
-          }
-        } else if (useProjectFrames) {
+        if (flowLayout) {
+          nodeRects2DRef.current = drawFlowScene(ctx, {
+            ...sceneState,
+            nodes: sceneNodes(),
+            edges: sceneEdges(),
+            layout: flowLayout,
+            offsets: nodeOffsets,
+          });
+          ctx.restore();
+          rafId = moving || isAnimatingFlow || liveFlow ? window.requestAnimationFrame(draw) : 0;
+          return;
+        }
+
+        if (useProjectFrames) {
           // Project-framed spacious grid with generous alleys for cross-project edges
           const groups = new Map<
             string,
@@ -2322,9 +2303,9 @@ export const SystemArchitectureView: React.FC = () => {
             ctx.restore();
 
             const count = Math.max(1, group.length);
-            const span = cssW - 140;
+            const span = cssW - 240;
             group.forEach((n, idx) => {
-              const baseX = count === 1 ? cssW / 2 : 70 + (span * idx) / (count - 1);
+              const baseX = count === 1 ? cssW / 2 : 120 + (span * idx) / (count - 1);
               const off = nodeOffsets[n.id];
               pos.set(n.id, { x: baseX + (off?.x ?? 0), y: y + (off?.y ?? 0) });
             });
@@ -2338,8 +2319,8 @@ export const SystemArchitectureView: React.FC = () => {
           const isTraced = canvasHighlightEdges ? canvasHighlightEdges.has(e.id) : false;
           const isHoverEdge = hoverEdgeIds.has(e.id);
           const isDimmed =
-            Boolean(activeTrace && !isTraced) ||
-            Boolean(curHovered && !activeTrace && !isHoverEdge);
+            Boolean(canvasHighlightEdges && !isTraced) ||
+            Boolean(curHovered && !canvasHighlightEdges && !isHoverEdge);
 
           const isAsync =
             e.kind === "async" ||
@@ -2353,7 +2334,7 @@ export const SystemArchitectureView: React.FC = () => {
           ctx.save();
           if (isDimmed) {
             ctx.globalAlpha = 0.14;
-          } else if (!edgeFocused && visibleTopology.edges.length > 8 && !visibleTopology.isFlowchart2D) {
+          } else if (!edgeFocused && visibleTopology.edges.length > 8) {
             // Calm edges at rest with progressive disclosure on hover/selection/trace
             ctx.globalAlpha = 0.42;
           }
@@ -2364,7 +2345,7 @@ export const SystemArchitectureView: React.FC = () => {
           let p3: { x: number; y: number };
           const dx = b.x - a.x;
           const dy = b.y - a.y;
-          if (visibleTopology.isFlowchart2D || Math.abs(dx) >= Math.abs(dy) * 1.15) {
+          if (Math.abs(dx) >= Math.abs(dy) * 1.15) {
             const goingRight = dx >= 0;
             p0 = { x: a.x + (goingRight ? 82 : -82), y: a.y };
             p3 = { x: b.x + (goingRight ? -82 : 82), y: b.y };
@@ -2403,10 +2384,8 @@ export const SystemArchitectureView: React.FC = () => {
           // Docked port sockets & arrowhead (arrowheads emphasize focused/traced edges on dense maps)
           drawPortPin(ctx, p0.x, p0.y, 3.1, baseColor, true, isTraced || isHoverEdge, isLight);
           drawPortPin(ctx, p3.x, p3.y, 3.1, baseColor, true, isTraced || isHoverEdge, isLight);
-          if (edgeFocused || visibleTopology.edges.length <= 10 || visibleTopology.isFlowchart2D) {
-            const endAngle = visibleTopology.isFlowchart2D
-              ? Math.atan2(p3.y - p2.y, Math.max(8, p3.x - p2.x))
-              : Math.atan2(p3.y - p2.y, p3.x - p2.x);
+          if (edgeFocused || visibleTopology.edges.length <= 10) {
+            const endAngle = Math.atan2(p3.y - p2.y, p3.x - p2.x);
             drawArrowHead(ctx, p3.x, p3.y, endAngle, baseColor, isTraced ? 8.5 : 7);
           }
 
@@ -2464,7 +2443,8 @@ export const SystemArchitectureView: React.FC = () => {
           const isDimmed =
             Boolean(canvasHighlightNodes && !canvasHighlightNodes.has(n.id)) ||
             Boolean(filterMatches && !filterMatches.has(n.id)) ||
-            Boolean(curHovered && !activeTrace && !hoverNeighbors.has(n.id));
+            Boolean(fadeUnchanged && !changeMarks.has(n.id) && !downstreamIds.has(n.id)) ||
+            Boolean(curHovered && !canvasHighlightEdges && !hoverNeighbors.has(n.id));
           rects.push({ id: n.id, x: p.x - w / 2, y: p.y - h / 2, w, h });
           drawRoleNode(
             ctx,
@@ -2481,6 +2461,8 @@ export const SystemArchitectureView: React.FC = () => {
             isCurrentTrace ? 0.6 + 0.4 * Math.sin(t * 4) : 0,
             isLight
           );
+          const mark = changeMarks.get(n.id);
+          if (mark) drawChangeBadge(ctx, mark, p.x + w / 2, p.y - h / 2);
         }
 
         ctx.restore();
@@ -2493,200 +2475,14 @@ export const SystemArchitectureView: React.FC = () => {
         return;
       }
 
-      // 3D Observatory Hologram Table (works at System, Internals, AND Logic Flow depths!)
       drawBlueprintGrid(ctx, cssW, cssH, { x: cssW * 0.5, y: cssH * 0.5, zoom: 0.75 }, isLight, accent);
-
-      const curOrbit = orbitRef.current;
-      const cx = cssW / 2;
-      const cy = cssH / 2 + 10;
-      const layerY = [-145, 0, 145];
-      const planeW = 315;
-      const planeD = 190;
-      const planeColors = ["#facc15", accent, "#34d399"];
-
-      [2, 1, 0].forEach((li) => {
-        const y = layerY[li];
-        const pColor = planeColors[li];
-        const corners = [
-          project3D(-planeW, y, -planeD, curOrbit.yaw, curOrbit.pitch, curOrbit.zoom, cx, cy),
-          project3D(planeW, y, -planeD, curOrbit.yaw, curOrbit.pitch, curOrbit.zoom, cx, cy),
-          project3D(planeW, y, planeD, curOrbit.yaw, curOrbit.pitch, curOrbit.zoom, cx, cy),
-          project3D(-planeW, y, planeD, curOrbit.yaw, curOrbit.pitch, curOrbit.zoom, cx, cy),
-        ];
-
-        ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(corners[0].sx, corners[0].sy);
-        for (let i = 1; i < 4; i++) ctx.lineTo(corners[i].sx, corners[i].sy);
-        ctx.closePath();
-
-        const planeGrad = ctx.createLinearGradient(corners[0].sx, corners[0].sy, corners[2].sx, corners[2].sy);
-        planeGrad.addColorStop(0, hexAlpha(pColor, isLight ? 0.08 : 0.095));
-        planeGrad.addColorStop(1, hexAlpha(pColor, isLight ? 0.02 : 0.025));
-        ctx.fillStyle = planeGrad;
-        ctx.fill();
-
-        // Perspective grid subdivisions across the 3D hologram plane
-        ctx.strokeStyle = hexAlpha(pColor, isLight ? 0.14 : 0.14);
-        ctx.lineWidth = 0.8;
-        ctx.beginPath();
-        for (let gx = -2; gx <= 2; gx++) {
-          const xVal = (gx / 3) * planeW;
-          const a = project3D(xVal, y, -planeD, curOrbit.yaw, curOrbit.pitch, curOrbit.zoom, cx, cy);
-          const b = project3D(xVal, y, planeD, curOrbit.yaw, curOrbit.pitch, curOrbit.zoom, cx, cy);
-          ctx.moveTo(a.sx, a.sy);
-          ctx.lineTo(b.sx, b.sy);
-        }
-        for (let gz = -1; gz <= 1; gz++) {
-          const zVal = (gz / 2) * planeD;
-          const a = project3D(-planeW, y, zVal, curOrbit.yaw, curOrbit.pitch, curOrbit.zoom, cx, cy);
-          const b = project3D(planeW, y, zVal, curOrbit.yaw, curOrbit.pitch, curOrbit.zoom, cx, cy);
-          ctx.moveTo(a.sx, a.sy);
-          ctx.lineTo(b.sx, b.sy);
-        }
-        ctx.stroke();
-
-        // Luminous plane border
-        ctx.beginPath();
-        ctx.moveTo(corners[0].sx, corners[0].sy);
-        for (let i = 1; i < 4; i++) ctx.lineTo(corners[i].sx, corners[i].sy);
-        ctx.closePath();
-        ctx.strokeStyle = hexAlpha(pColor, isLight ? 0.42 : 0.36);
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-
-        ctx.fillStyle = isLight ? "#334155" : "rgba(226, 232, 240, 0.82)";
-        ctx.font = "700 10px 'JetBrains Mono', Inter, 'Segoe UI', sans-serif";
-        ctx.textAlign = "left";
-        ctx.fillText(layerNames[li].toUpperCase(), corners[0].sx + 10, corners[0].sy + 15);
-        ctx.restore();
-      });
-
-      const nodePos3D = new Map<
-        string,
-        { x3: number; y3: number; z3: number; sx: number; sy: number; depth: number; scale: number; node: SysNode }
-      >();
-      layers.forEach((group, li) => {
-        const y = layerY[li];
-        const cols = Math.max(1, Math.min(4, group.length));
-        const rows = Math.max(1, Math.ceil(group.length / cols));
-        group.forEach((node, idx) => {
-          const c = idx % cols;
-          const r = Math.floor(idx / cols);
-          const x = cols === 1 ? 0 : -225 + (450 * c) / (cols - 1);
-          const z = rows === 1 ? 0 : -110 + (220 * r) / (rows - 1);
-          const p = project3D(x, y, z, curOrbit.yaw, curOrbit.pitch, curOrbit.zoom, cx, cy);
-          nodePos3D.set(node.id, { x3: x, y3: y, z3: z, ...p, node });
-        });
-      });
-
-      // 3D Arcing Bezier Conduits with curve-locked comets
-      visibleTopology.edges.forEach((e, idx) => {
-        const a = nodePos3D.get(e.from);
-        const b = nodePos3D.get(e.to);
-        if (!a || !b) return;
-        const isTraced = canvasHighlightEdges ? canvasHighlightEdges.has(e.id) : false;
-        const isHoverEdge = hoverEdgeIds.has(e.id);
-        const isDimmed =
-          Boolean(activeTrace && !isTraced) ||
-          Boolean(curHovered && !activeTrace && !isHoverEdge);
-        const baseColor = edgeColorForKind(e.kind, isTraced || isHoverEdge);
-
-        // Build smooth 3D quadratic arc between (a.x3, a.y3, a.z3) and (b.x3, b.y3, b.z3)
-        const sameLayer = Math.abs(a.y3 - b.y3) < 1;
-        const midX = (a.x3 + b.x3) * 0.5;
-        const midY = (a.y3 + b.y3) * 0.5 - (sameLayer ? 48 : 26);
-        const midZ = (a.z3 + b.z3) * 0.5 + (sameLayer ? 18 : 0);
-
-        const evalArc = (u: number) => {
-          const inv = 1 - u;
-          const wx = inv * inv * a.x3 + 2 * inv * u * midX + u * u * b.x3;
-          const wy = inv * inv * a.y3 + 2 * inv * u * midY + u * u * b.y3;
-          const wz = inv * inv * a.z3 + 2 * inv * u * midZ + u * u * b.z3;
-          return project3D(wx, wy, wz, curOrbit.yaw, curOrbit.pitch, curOrbit.zoom, cx, cy);
-        };
-
-        const steps = 14;
-        const arcPts: Array<{ sx: number; sy: number; scale: number }> = [];
-        for (let s = 0; s <= steps; s++) {
-          arcPts.push(evalArc(s / steps));
-        }
-
-        ctx.save();
-        if (isDimmed) ctx.globalAlpha = 0.16;
-
-        if (isTraced || isHoverEdge) {
-          ctx.beginPath();
-          ctx.moveTo(arcPts[0].sx, arcPts[0].sy);
-          for (let s = 1; s < arcPts.length; s++) ctx.lineTo(arcPts[s].sx, arcPts[s].sy);
-          ctx.strokeStyle = hexAlpha(baseColor, isTraced ? 0.34 : 0.26);
-          ctx.lineWidth = isTraced ? 6 : 4.5;
-          ctx.stroke();
-        }
-
-        ctx.beginPath();
-        ctx.moveTo(arcPts[0].sx, arcPts[0].sy);
-        for (let s = 1; s < arcPts.length; s++) ctx.lineTo(arcPts[s].sx, arcPts[s].sy);
-        ctx.strokeStyle = baseColor;
-        ctx.lineWidth = isTraced ? 2.4 : isHoverEdge ? 2.0 : 1.4;
-        ctx.stroke();
-
-        // Curve-locked 3D comet trail
-        if (!reducedMotion && (isTraced || liveFlow || isHoverEdge)) {
-          const speed = isTraced ? 0.85 : isHoverEdge ? 0.65 : 0.34;
-          const phase = (t * speed + idx * 0.13) % 1;
-          const cometColor = isTraced ? "#fde047" : isHoverEdge ? "#fef08a" : "#facc15";
-          for (let seg = 5; seg >= 1; seg--) {
-            const u = Math.max(0, phase - seg * 0.025);
-            const pt = evalArc(u);
-            ctx.beginPath();
-            ctx.arc(pt.sx, pt.sy, Math.max(1.2, (isTraced ? 3.2 : 2.3) * pt.scale * (1 - seg * 0.13)), 0, Math.PI * 2);
-            ctx.fillStyle = hexAlpha(cometColor, 0.45 * (1 - seg / 6));
-            ctx.fill();
-          }
-          const head = evalArc(phase);
-          const hr = Math.max(1.8, (isTraced ? 3.6 : 2.7) * head.scale);
-          ctx.beginPath();
-          ctx.arc(head.sx, head.sy, hr * 2.1, 0, Math.PI * 2);
-          ctx.fillStyle = hexAlpha(cometColor, 0.26);
-          ctx.fill();
-          ctx.beginPath();
-          ctx.arc(head.sx, head.sy, hr, 0, Math.PI * 2);
-          ctx.fillStyle = "#fef9c3";
-          ctx.fill();
-        }
-        ctx.restore();
-      });
-
-      const sorted = Array.from(nodePos3D.values()).sort((a, b) => b.depth - a.depth);
-      const rects3D: Array<{ id: string; x: number; y: number; w: number; h: number }> = [];
-      for (const item of sorted) {
-        const w = (item.node.role === "decision" ? 138 : 146) * item.scale;
-        const h = (item.node.role === "decision" ? 54 : 48) * item.scale;
-        const isCurrentTrace = item.node.id === canvasActiveNodeId;
-        const isHovered = item.node.id === curHovered;
-        const isDimmed =
-          Boolean(canvasHighlightNodes && !canvasHighlightNodes.has(item.node.id)) ||
-          Boolean(filterMatches && !filterMatches.has(item.node.id)) ||
-          Boolean(curHovered && !activeTrace && !hoverNeighbors.has(item.node.id));
-        rects3D.push({ id: item.node.id, x: item.sx - w / 2, y: item.sy - h / 2, w, h });
-        drawRoleNode(
+      if (systemMap) {
+        nodeRects3DRef.current = drawSystemMap(
           ctx,
-          item.node,
-          item.sx,
-          item.sy,
-          w,
-          h,
-          item.scale,
-          item.node.id === selectedNodeId,
-          isCurrentTrace,
-          isDimmed,
-          isHovered,
-          isCurrentTrace ? 0.6 + 0.4 * Math.sin(t * 4) : 0,
-          isLight
+          { ...sceneState, map: systemMap, nodes: sceneNodes(), edges: sceneEdges(), openFrameId: outside?.frame.id ?? null },
+          createProjection(systemMap, orbitRef.current, cssW, cssH)
         );
       }
-      nodeRects3DRef.current = rects3D;
 
       if (moving || isAnimatingFlow || liveFlow) {
         rafId = window.requestAnimationFrame(draw);
@@ -2706,10 +2502,19 @@ export const SystemArchitectureView: React.FC = () => {
     // Track container size with ResizeObserver so draw() never triggers forced layout reflows.
     const initRect = container.getBoundingClientRect();
     viewportSizeRef.current = { w: Math.max(1, initRect.width), h: Math.max(1, initRect.height) };
+    let settleTimer = 0;
+    const settleViewport = () => {
+      const { w, h } = viewportSizeRef.current;
+      setViewport((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    settleViewport();
     const ro = new ResizeObserver((entries) => {
       const cr = entries[0]?.contentRect;
       if (cr) {
         viewportSizeRef.current = { w: Math.max(1, cr.width), h: Math.max(1, cr.height) };
+        if (!cameraMovedRef.current) refitRef.current();
+        window.clearTimeout(settleTimer);
+        settleTimer = window.setTimeout(settleViewport, 120);
         scheduleDraw();
       }
     });
@@ -2723,6 +2528,7 @@ export const SystemArchitectureView: React.FC = () => {
 
     return () => {
       ro.disconnect();
+      window.clearTimeout(settleTimer);
       document.removeEventListener("visibilitychange", onVisibility);
       scheduleDrawRef.current = () => {};
       if (rafId) window.cancelAnimationFrame(rafId);
@@ -2730,7 +2536,11 @@ export const SystemArchitectureView: React.FC = () => {
   }, [
     renderMode,
     showMarkdown,
+    flowOpen,
     visibleTopology,
+    drawn,
+    outside,
+    systemMap,
     nodeOffsets,
     selectedNodeId,
     activeTrace,
@@ -2742,9 +2552,84 @@ export const SystemArchitectureView: React.FC = () => {
     currentCrumb.kind,
     filterMatches,
     liveFlow,
+    flowLayout,
+    stepNumbers,
+    changeMarks,
+    downstreamIds,
+    fadeUnchanged,
+    activeRepo,
     settings.themeId,
     settings.accentColor,
   ]);
+
+  // Frame the whole flow, or the selected path, until the user moves the camera.
+  const fitFlow = useCallback(
+    (immediate = false) => {
+      if (!flowLayout) {
+        syncCamera2D({ x: 0, y: 0, zoom: 1 }, immediate);
+        return;
+      }
+      const { w, h } = viewportSizeRef.current;
+      const cardSpace = activePath && w > 900 ? DETAILS_CARD_W + 36 : 40;
+      syncCamera2D(
+        fitCamera(
+          activePath ? boundsOf(flowLayout.pos, activePath.nodeIds) : flowLayout.bounds,
+          w,
+          h,
+          { left: 40, right: cardSpace, top: 64, bottom: 64 },
+          activePath ? 0.75 : flowLayout.frame ? 0.42 : 0.6
+        ),
+        immediate
+      );
+    },
+    [flowLayout, activePath, syncCamera2D]
+  );
+
+  const screenKey = drillStack.map((c) => c.label).join("›");
+  const fitKeyRef = useRef<{ screen: string; frame: string }>({ screen: "", frame: "" });
+  useEffect(() => {
+    if (renderMode !== "2d" || visibleTopology.nodes.length === 0) return;
+    const frame = `${activePathId ?? ""}|${focusNodeId ?? ""}|${groupMode}|${useAiFlowOverlay}`;
+    const last = fitKeyRef.current;
+    const sameScreen = last.screen === screenKey;
+    if (sameScreen && last.frame === frame && cameraMovedRef.current) return;
+    fitKeyRef.current = { screen: screenKey, frame };
+    cameraMovedRef.current = false;
+    fitFlow(!sameScreen);
+  }, [fitFlow, renderMode, visibleTopology, screenKey, activePathId, focusNodeId, groupMode, useAiFlowOverlay]);
+
+  // Bring the current step into view when it is outside the frame.
+  const showCurrentStep = useCallback((immediate = false) => {
+    const p = canvasActiveNodeId ? flowLayout?.pos.get(canvasActiveNodeId) : null;
+    if (!p || renderMode !== "2d") return;
+    const cam = targetCamera2DRef.current;
+    const { w, h } = viewportSizeRef.current;
+    // The details card covers the right side, or the lower half of a narrow pane.
+    const wide = w > 900;
+    const right = wide ? w - DETAILS_CARD_W - 24 : w - 8;
+    const bottom = wide ? h - 48 : h * 0.42;
+    const halfW = (FLOW_CARD_W / 2) * cam.zoom;
+    const halfH = (FLOW_CARD_H / 2) * cam.zoom;
+    const sx = p.x * cam.zoom + cam.x;
+    const sy = p.y * cam.zoom + cam.y;
+    const inside = sx - halfW > 8 && sx + halfW < right && sy - halfH > 8 && sy + halfH < bottom;
+    if (!inside) syncCamera2D({ ...cam, x: cam.x + right / 2 - sx, y: cam.y + bottom / 2 - sy }, immediate);
+  }, [canvasActiveNodeId, flowLayout, renderMode, syncCamera2D]);
+  useEffect(() => showCurrentStep(), [showCurrentStep]);
+  refitRef.current = () => {
+    fitFlow(true);
+    showCurrentStep(true);
+  };
+
+  const resetView = () => {
+    if (renderMode === "3d") {
+      syncOrbit({ ...DEFAULT_ORBIT });
+      return;
+    }
+    cameraMovedRef.current = false;
+    setNodeOffsets({});
+    fitFlow();
+  };
 
   const handleSaveMemory = async () => {
     const targetRepo = activeDrillRepo ?? activeRepo;
@@ -2915,8 +2800,18 @@ export const SystemArchitectureView: React.FC = () => {
   };
 
   const drillIntoNode = (node: SysNode) => {
+    // A card around the opened project: open that one instead, or show it in the whole system.
+    if (node.outsideId) {
+      if (node.repoPath) {
+        void enterElementInternals(node.repoPath, node.label, node.scopePath ?? null);
+      } else {
+        void jumpToCrumb(0);
+        setSelectedNodeId(node.outsideId);
+      }
+      return;
+    }
     if (currentCrumb.kind === "system") {
-      const targetRepo = node.repoPath ?? (node.layer === 1 ? activeRepo : null);
+      const targetRepo = repoOfNode(node);
       if (targetRepo) {
         void enterElementInternals(targetRepo, node.label, node.scopePath ?? null);
         return;
@@ -2937,8 +2832,14 @@ export const SystemArchitectureView: React.FC = () => {
     startTraceFrom(node.id);
   };
 
+  const selectNode = (id: string) => {
+    const onPath = activePath?.nodeIds.indexOf(id) ?? -1;
+    if (onPath >= 0) setPathStepIdx(onPath);
+    setSelectedNodeId(id);
+  };
+
   const selectedSysNode =
-    visibleTopology.nodes.find((n) => n.id === selectedNodeId) ?? null;
+    drawn.nodes.find((n) => n.id === selectedNodeId) ?? null;
   const focusedSysNode =
     focusNodeId ? visibleTopology.nodes.find((n) => n.id === focusNodeId) ?? null : null;
 
@@ -2948,10 +2849,12 @@ export const SystemArchitectureView: React.FC = () => {
       ? (["client", "service", "cli", "database", "queue", "cloud", "docs"] as SysRole[]).filter(
           (r) => visibleTopology.nodes.some((n) => n.role === r)
         )
-      : ["trigger", "decision", "step", "io", "error", "output"];
+      : (["trigger", "decision", "step", "database", "queue", "cloud", "io", "error", "output"] as SysRole[]).filter(
+          (r) => !["database", "queue", "cloud"].includes(r) || visibleTopology.nodes.some((n) => n.role === r)
+        );
 
   const ctxNode = ctxMenu?.nodeId
-    ? visibleTopology.nodes.find((n) => n.id === ctxMenu.nodeId) ?? null
+    ? drawn.nodes.find((n) => n.id === ctxMenu.nodeId) ?? null
     : null;
 
   const ctxItems: ContextMenuItem[] = useMemo(() => {
@@ -2961,10 +2864,22 @@ export const SystemArchitectureView: React.FC = () => {
       showToast(`Copied ${what}`);
     };
 
+    if (ctxNode?.outsideId) {
+      return [
+        {
+          id: "open-outside",
+          label: ctxNode.repoPath ? "Inspect Internals" : "Show in System",
+          hint: "2×Click",
+          icon: <GitBranch size={13} />,
+          onSelect: () => drillIntoNode(ctxNode),
+        },
+      ];
+    }
+
     if (ctxNode) {
       const items: ContextMenuItem[] = [];
       if (currentCrumb.kind === "system") {
-        const targetRepo = ctxNode.repoPath ?? (ctxNode.layer === 1 ? activeRepo : null);
+        const targetRepo = repoOfNode(ctxNode);
         if (targetRepo) {
           items.push({
             id: "inspect-internals",
@@ -3002,8 +2917,8 @@ export const SystemArchitectureView: React.FC = () => {
 
       items.push({
         id: "trace-here",
-        label: "Trace Execution from Here",
-        icon: <Play size={13} />,
+        label: "Show Paths Through Here",
+        icon: <GitBranch size={13} />,
         onSelect: () => startTraceFrom(ctxNode.id, null),
       });
       items.push({
@@ -3097,7 +3012,7 @@ export const SystemArchitectureView: React.FC = () => {
         : []),
       {
         id: "trace-entry",
-        label: activeTrace ? "Stop Trace" : "Trace from Entry",
+        label: activeTrace ? "Stop Trace" : "Show First Path",
         icon: activeTrace ? <Pause size={13} /> : <Play size={13} />,
         onSelect: () => {
           if (activeTrace) {
@@ -3129,14 +3044,7 @@ export const SystemArchitectureView: React.FC = () => {
         id: "reset-view",
         label: "Reset Camera & Layout",
         icon: <RotateCcw size={13} />,
-        onSelect: () => {
-          if (renderMode === "3d") {
-            syncOrbit({ yaw: -0.45, pitch: 0.48, zoom: 1 });
-          } else {
-            syncCamera2D({ x: 0, y: 0, zoom: 1 });
-            setNodeOffsets({});
-          }
-        },
+        onSelect: resetView,
       },
     ];
     if (memoryNote) {
@@ -3235,14 +3143,67 @@ export const SystemArchitectureView: React.FC = () => {
         </span>
 
         <div className="view-mode-actions">
-          <input
-            ref={quickFilterRef}
-            className="sys-quick-filter"
-            value={quickFilter}
-            onChange={(e) => setQuickFilter(e.target.value)}
-            placeholder="/ Filter…"
-            aria-label="Filter system nodes"
-          />
+          {currentCrumb.kind === "system" && (
+            <div className="orbit-switcher">
+              <button
+                className={`orbit-btn ${flowOpen || showMarkdown ? "" : "active"}`}
+                title="Projects, services and how they are connected"
+                onClick={() => {
+                  setShowMarkdown(false);
+                  setSystemLens("map");
+                }}
+              >
+                Map
+              </button>
+              <button
+                className={`orbit-btn ${flowOpen ? "active" : ""}`}
+                title="Which screen calls which endpoint, where the data goes and what a change affects"
+                onClick={() => {
+                  setShowMarkdown(false);
+                  setSystemLens("flow");
+                }}
+              >
+                Data flow
+              </button>
+            </div>
+          )}
+
+          {!flowOpen && (
+            <input
+              ref={quickFilterRef}
+              className="sys-quick-filter"
+              value={quickFilter}
+              onChange={(e) => setQuickFilter(e.target.value)}
+              placeholder="/ Filter…"
+              aria-label="Filter system nodes"
+            />
+          )}
+
+          {currentCrumb.kind === "system" &&
+            !flowOpen &&
+            inventory &&
+            (systemTopology.source === "architecture.md" || showDetected) && (
+              <div className="orbit-switcher">
+                <button
+                  className={`orbit-btn ${systemTopology.source === "architecture.md" ? "active" : ""}`}
+                  title="The system as written in docs/architecture.md"
+                  onClick={() => setShowDetected(false)}
+                >
+                  Diagram
+                </button>
+                <button
+                  className={`orbit-btn ${systemTopology.source === "detected" ? "active" : ""}`}
+                  title={
+                    missingComponents.length > 0
+                      ? `Not in the diagram: ${missingComponents.map((c) => c.name).join(", ")}`
+                      : "The system as read from config files and code"
+                  }
+                  onClick={() => setShowDetected(true)}
+                >
+                  Detected{missingComponents.length > 0 ? ` (${missingComponents.length} not in diagram)` : ""}
+                </button>
+              </div>
+            )}
 
           <div className="orbit-switcher">
             <button
@@ -3265,10 +3226,10 @@ export const SystemArchitectureView: React.FC = () => {
             </button>
           </div>
 
-          <div style={{ position: "relative" }}>
+          <div style={{ position: "relative" }} hidden={flowOpen}>
             <button
               className={`ghost-btn${viewMenuOpen ? " active" : ""}`}
-              title="View options (Zones/Roles, Diff Mode, Docs Root)"
+              title="Layout, badges, changes and docs source"
               onClick={() => setViewMenuOpen((v) => !v)}
             >
               <span>View ▾</span>
@@ -3277,8 +3238,14 @@ export const SystemArchitectureView: React.FC = () => {
               <div className="sys-view-popover" onMouseLeave={() => setViewMenuOpen(false)}>
                 {currentCrumb.kind === "system" && (
                   <div className="sys-popover-row">
-                    <span>Group By</span>
+                    <span>Layout</span>
                     <div className="orbit-switcher">
+                      <button
+                        className={`orbit-btn ${groupMode === "flow" ? "active" : ""}`}
+                        onClick={() => setGroupMode("flow")}
+                      >
+                        Flow
+                      </button>
                       <button
                         className={`orbit-btn ${groupMode === "projects" ? "active" : ""}`}
                         onClick={() => setGroupMode("projects")}
@@ -3317,25 +3284,23 @@ export const SystemArchitectureView: React.FC = () => {
                     </button>
                   </div>
                 </div>
-                {totalWorkspaceDirty > 0 && (
-                  <div className="sys-popover-row">
-                    <span>Diff (D)</span>
-                    <div className="orbit-switcher">
-                      <button
-                        className={`orbit-btn ${previewMode === "live-diff" ? "active" : ""}`}
-                        onClick={() => setPreviewMode("live-diff")}
-                      >
-                        Live+Diff
-                      </button>
-                      <button
-                        className={`orbit-btn ${previewMode === "head" ? "active" : ""}`}
-                        onClick={() => setPreviewMode("head")}
-                      >
-                        HEAD
-                      </button>
-                    </div>
+                <div className="sys-popover-row">
+                  <span>Changes (D)</span>
+                  <div className="orbit-switcher">
+                    <button
+                      className={`orbit-btn ${previewMode === "live-diff" ? "active" : ""}`}
+                      onClick={() => setPreviewMode("live-diff")}
+                    >
+                      Show
+                    </button>
+                    <button
+                      className={`orbit-btn ${previewMode === "head" ? "active" : ""}`}
+                      onClick={() => setPreviewMode("head")}
+                    >
+                      Hide
+                    </button>
                   </div>
-                )}
+                </div>
                 {currentCrumb.kind !== "system" && aiFlowRaw && (
                   <div className="sys-popover-row">
                     <span>Source</span>
@@ -3417,6 +3382,18 @@ export const SystemArchitectureView: React.FC = () => {
             </button>
           ) : null}
 
+          {!flowOpen && (
+            <button
+              className={`ghost-btn${pathsOpen ? " active" : ""}`}
+              title="Show or hide changes and code paths (P)"
+              aria-pressed={pathsOpen}
+              onClick={() => setPathsOpen((v) => !v)}
+            >
+              <GitBranch size={11} />
+              <span>Paths{impacted.length > 0 ? ` (${impacted.length} changed)` : ""}</span>
+            </button>
+          )}
+
           {visibleTopology.nodes.length >= 2 && (
             <button
               className="ghost-btn"
@@ -3428,20 +3405,14 @@ export const SystemArchitectureView: React.FC = () => {
             </button>
           )}
 
-          {(currentCrumb.kind !== "system" || Boolean(selectedNodeId) || Boolean(activeTrace)) && (
+          {(currentCrumb.kind === "logic" || activeTrace) && (
             <button
               className={`ghost-btn ${activeTrace ? "active" : ""}`}
-              title="Trace execution path from trigger or selected node"
-              onClick={() => {
-                if (activeTrace) {
-                  setTracePlaying((p) => !p);
-                } else {
-                  startTraceFrom(undefined, activeTraceInputs);
-                }
-              }}
+              title="Fill in input values and watch which branches run"
+              onClick={() => (activeTrace ? setTracePlaying((v) => !v) : openInputsForTrace())}
             >
               {tracePlaying ? <Pause size={11} /> : <Play size={11} />}
-              <span>{activeTrace ? (tracePlaying ? "Pause" : "Play") : "Trace"}</span>
+              <span>{activeTrace ? (tracePlaying ? "Pause" : "Play") : "Try inputs"}</span>
             </button>
           )}
 
@@ -3492,7 +3463,7 @@ export const SystemArchitectureView: React.FC = () => {
             Boolean(commitDrift) &&
             (commitDrift!.totalCommitsAhead > 0 || commitDrift!.totalImpactedArtifacts > 0);
           const showSchemaNotice =
-            systemTopology.source === "auto-baseline" || forceShowArchDoc;
+            (systemTopology.source !== "architecture.md" && !showDetected) || forceShowArchDoc;
           if (!hasDrift && !showSchemaNotice) return null;
 
           return (
@@ -3534,9 +3505,10 @@ export const SystemArchitectureView: React.FC = () => {
                   <>
                     <Sparkles size={13} className="sys-drift-icon" />
                     <span>
-                      Showing auto-generated baseline (no saved <code>docs/architecture.md</code>{" "}
-                      schema yet). Generate a zone-aware schema with AI to anchor commits and track
-                      drift.
+                      {inventoryError
+                        ? `Could not read the system: ${inventoryError}`
+                        : "This view is read from your config files and code. Generate a diagram with AI to add names and grouping, saved as "}
+                      {!inventoryError && <code>docs/architecture.md</code>}
                     </span>
                   </>
                 )}
@@ -3556,7 +3528,7 @@ export const SystemArchitectureView: React.FC = () => {
                   <button
                     className="ghost-btn"
                     disabled={syncingDrift}
-                    onClick={() => void handleSyncImpacted(false)}
+                    onClick={() => void handleSyncImpacted()}
                   >
                     <RefreshCw size={11} className={syncingDrift ? "spin" : ""} /> Sync Anchors
                   </button>
@@ -3564,17 +3536,19 @@ export const SystemArchitectureView: React.FC = () => {
                 {availableClis.length > 0 && (
                   <button
                     className="primary-sm"
-                    disabled={syncingDrift || generating}
+                    disabled={syncingDrift || generating || architectureUpdating}
                     onClick={() =>
-                      hasDrift ? void handleSyncImpacted(true) : void handleGenerate("logic-flow")
+                      hasDrift && archRaw
+                        ? void updateArchitecture({ includeLocal: true })
+                        : void handleGenerate("logic-flow")
                     }
                   >
                     <Sparkles size={11} />
-                    {syncingDrift || generating
+                    {syncingDrift || generating || architectureUpdating
                       ? "Updating…"
                       : hasDrift
                       ? `Update Docs with AI (${selectedCli})`
-                      : `Generate Schema with AI (${selectedCli})`}
+                      : `Generate Diagram with AI (${selectedCli})`}
                   </button>
                 )}
                 <button
@@ -3651,10 +3625,55 @@ export const SystemArchitectureView: React.FC = () => {
             onPopOut={() => void dcosmosBridge.openDocWindow(effectiveDocsRepo, activeAiDocPath)}
           />
         </div>
+      ) : flowOpen ? (
+        <div className={`sys-body${isFullscreen ? " is-fullscreen" : ""}`}>
+          <DataFlowView
+            repoPaths={flowPaths}
+            revision={graph}
+            inventory={inventory}
+            mode={renderMode}
+            isLight={Boolean(resolveTheme(settings.themeId).isLight)}
+          />
+        </div>
       ) : (
+        <div className={`sys-body${isFullscreen ? " is-fullscreen" : ""}`}>
+          {pathsOpen && (
+            <PathsPanel
+              title={currentCrumb.kind === "system" ? "the system" : currentCrumb.label}
+              nodes={visibleTopology.nodes}
+              edgeLabels={edgeLabels}
+              paths={codePaths}
+              activePath={activePath}
+              stepIdx={pathStep}
+              throughLabel={
+                throughNodeId
+                  ? visibleTopology.nodes.find((n) => n.id === throughNodeId)?.label ?? null
+                  : null
+              }
+              changes={changeMarks}
+              showChanges={showChanges}
+              scope={diffScope}
+              changesLoading={changesLoading}
+              changesError={changesError}
+              repoChanges={repoChanges}
+              impacted={impacted}
+              activeHandlerId={crumbHandler}
+              onlyChanges={onlyChanges}
+              onOnlyChanges={setOnlyChanges}
+              onScope={setDiffScope}
+              onOpenImpact={(i) => void openImpactedPath(i)}
+              onSelectPath={(p) => selectPathStep(p)}
+              onStep={(idx) => selectPathStep(activePath, idx)}
+              onClearThrough={() => {
+                setThroughNodeId(null);
+                selectPathStep(null);
+              }}
+              onClose={() => setPathsOpen(false)}
+            />
+          )}
         <div
           ref={containerRef}
-          className={`canvas-wrapper${isFullscreen ? " is-fullscreen" : ""}${
+          className={`canvas-wrapper${
             activeJourney && activeJourneyStep ? " has-journey" : ""
           }`}
         >
@@ -3668,11 +3687,17 @@ export const SystemArchitectureView: React.FC = () => {
             ref={canvasRef}
             className={`blueprint-canvas${hoveredNodeId ? " is-hovering-node" : ""}`}
             onMouseDown={(e) => {
-              if (e.button !== 0) return;
+              if (e.button !== 0 && !(e.button === 1 && renderMode === "3d")) return;
               setCtxMenu(null);
               if (renderMode === "3d") {
+                if (e.button === 1 || e.shiftKey) {
+                  e.preventDefault();
+                  const { panX, panY } = targetOrbitRef.current;
+                  dragRef.current = { mode: "pan3d", x: e.clientX, y: e.clientY, panX, panY };
+                  return;
+                }
                 const hitId = hitTest3D(e.clientX, e.clientY);
-                if (hitId) setSelectedNodeId(hitId);
+                if (hitId) selectNode(hitId);
                 dragRef.current = {
                   mode: "orbit",
                   x: e.clientX,
@@ -3684,7 +3709,7 @@ export const SystemArchitectureView: React.FC = () => {
               }
               const hitId = hitTest2D(e.clientX, e.clientY);
               if (hitId) {
-                setSelectedNodeId(hitId);
+                selectNode(hitId);
                 const cur = nodeOffsets[hitId] ?? { x: 0, y: 0 };
                 dragRef.current = {
                   mode: "node2d",
@@ -3722,9 +3747,15 @@ export const SystemArchitectureView: React.FC = () => {
                 syncOrbit({
                   ...targetOrbitRef.current,
                   yaw: d.yaw + (e.clientX - d.x) * 0.008,
-                  pitch: Math.max(-1.3, Math.min(1.3, d.pitch + (e.clientY - d.y) * 0.006)),
+                  pitch: Math.max(MIN_PITCH, Math.min(MAX_PITCH, d.pitch + (e.clientY - d.y) * 0.006)),
                 });
+              } else if (d.mode === "pan3d") {
+                syncOrbit(
+                  { ...targetOrbitRef.current, panX: d.panX + e.clientX - d.x, panY: d.panY + e.clientY - d.y },
+                  true
+                );
               } else if (d.mode === "pan2d") {
+                cameraMovedRef.current = true;
                 syncCamera2D(
                   {
                     ...targetCamera2DRef.current,
@@ -3762,7 +3793,7 @@ export const SystemArchitectureView: React.FC = () => {
                 if (selectedNodeId) setSelectedNodeId(null);
                 return;
               }
-              const node = visibleTopology.nodes.find((n) => n.id === hitId);
+              const node = drawn.nodes.find((n) => n.id === hitId);
               if (node) drillIntoNode(node);
             }}
             onContextMenu={(e) => {
@@ -3787,14 +3818,23 @@ export const SystemArchitectureView: React.FC = () => {
               e.preventDefault();
               const factor = e.deltaY < 0 ? 1.12 : 0.89;
               if (renderMode === "3d") {
+                const o = targetOrbitRef.current;
+                const zoom = Math.max(0.4, Math.min(6, o.zoom * factor));
+                const rect = e.currentTarget.getBoundingClientRect();
+                // Keep the point under the cursor in place.
+                const px = e.clientX - rect.left - rect.width / 2;
+                const py = e.clientY - rect.top - rect.height / 2 + 16;
                 syncOrbit({
-                  ...targetOrbitRef.current,
-                  zoom: Math.max(0.25, Math.min(4.5, targetOrbitRef.current.zoom * factor)),
+                  ...o,
+                  zoom,
+                  panX: px - ((px - o.panX) * zoom) / o.zoom,
+                  panY: py - ((py - o.panY) * zoom) / o.zoom,
                 });
               } else {
                 const rect = e.currentTarget.getBoundingClientRect();
                 const sx = e.clientX - rect.left;
                 const sy = e.clientY - rect.top;
+                cameraMovedRef.current = true;
                 syncCamera2D(
                   zoomCameraAtPoint(
                     targetCamera2DRef.current,
@@ -4382,6 +4422,19 @@ export const SystemArchitectureView: React.FC = () => {
                 />
               )}
 
+              {currentCrumb.kind === "system" && (
+                <InfraDetails
+                  node={selectedSysNode}
+                  nodes={visibleTopology.nodes}
+                  edges={visibleTopology.edges}
+                  onSelect={selectNode}
+                  onCopy={(text) => {
+                    void navigator.clipboard?.writeText(text);
+                    showToast("Copied path");
+                  }}
+                />
+              )}
+
               {selectedSysNode.bindings && selectedSysNode.bindings.length > 0 && (
                 <div className="logic-bindings-row">
                   {selectedSysNode.bindings.map((b) => {
@@ -4404,7 +4457,29 @@ export const SystemArchitectureView: React.FC = () => {
                 </div>
               )}
 
-              {selectedSysNode.codeSnippet && (
+              {changeMarks.has(selectedSysNode.id) && (
+                <div className={`node-change state-${changeMarks.get(selectedSysNode.id)!.state}`}>
+                  {changeMarks.get(selectedSysNode.id)!.detail}
+                </div>
+              )}
+              {changeMarks.get(selectedSysNode.id)?.patch && (
+                <pre className="logic-code-peek node-patch">
+                  {changeMarks
+                    .get(selectedSysNode.id)!
+                    .patch!.split("\n")
+                    .map((line, i) => (
+                      <span
+                        key={i}
+                        className={
+                          line.startsWith("+") ? "is-add" : line.startsWith("-") ? "is-del" : line.startsWith("@@") ? "is-hunk" : ""
+                        }
+                      >
+                        {line}
+                      </span>
+                    ))}
+                </pre>
+              )}
+              {selectedSysNode.codeSnippet && !changeMarks.get(selectedSysNode.id)?.patch && (
                 <pre className="logic-code-peek">{selectedSysNode.codeSnippet}</pre>
               )}
 
@@ -4424,15 +4499,20 @@ export const SystemArchitectureView: React.FC = () => {
               )}
 
               <div className="btn-row" style={{ marginTop: 8, flexWrap: "wrap" }}>
-                {currentCrumb.kind === "system" ? (
+                {selectedSysNode.outsideId ? (
+                  <button className="primary-sm" onClick={() => drillIntoNode(selectedSysNode)}>
+                    {selectedSysNode.repoPath ? "Inspect Internals →" : "Show in System →"}
+                  </button>
+                ) : currentCrumb.kind === "system" ? (
                   <>
+                    <button className="ghost-btn" onClick={() => startTraceFrom(selectedSysNode.id, null)}>
+                      <GitBranch size={11} /> Paths through here
+                    </button>
                     <button
                       className="primary-sm"
                       onClick={() => drillIntoNode(selectedSysNode)}
                     >
-                      {selectedSysNode.repoPath || (selectedSysNode.layer === 1 && activeRepo)
-                        ? "Inspect Internals →"
-                        : "Focus Layer →"}
+                      {repoOfNode(selectedSysNode) ? "Inspect Internals →" : "Focus Connections →"}
                     </button>
                     <button
                       className="ghost-btn"
@@ -4440,11 +4520,11 @@ export const SystemArchitectureView: React.FC = () => {
                     >
                       <Route size={11} /> Journey from here
                     </button>
-                    {(selectedSysNode.repoPath || activeRepo) && (
+                    {repoOfNode(selectedSysNode) && (
                       <button
                         className="ghost-btn"
                         onClick={() =>
-                          void openRepo(selectedSysNode.repoPath ?? activeRepo!, "c4Context")
+                          void openRepo(repoOfNode(selectedSysNode)!, "c4Context")
                         }
                       >
                         Open in C4 →
@@ -4463,9 +4543,9 @@ export const SystemArchitectureView: React.FC = () => {
                     )}
                     <button
                       className="ghost-btn"
-                      onClick={() => startTraceFrom(selectedSysNode.id)}
+                      onClick={() => startTraceFrom(selectedSysNode.id, null)}
                     >
-                      <Play size={11} /> Trace from here
+                      <GitBranch size={11} /> Paths through here
                     </button>
                     {activeDrillRepo && (
                       <button
@@ -4875,6 +4955,20 @@ export const SystemArchitectureView: React.FC = () => {
                 <span>{ROLE_META[role].label}</span>
               </span>
             ))}
+            {(["modified", "added"] as const)
+              .filter((state) => Array.from(changeMarks.values()).some((m) => m.state === state))
+              .map((state) => (
+                <span key={state} className="sys-legend-item">
+                  <span className="sys-legend-dot" style={{ background: CHANGE_COLOR[state] }} />
+                  <span>{state === "added" ? "NEW CODE" : "CHANGED"}</span>
+                </span>
+              ))}
+            {downstreamIds.size > 0 && useFlow && renderMode === "2d" && (
+              <span className="sys-legend-item">
+                <span className="sys-legend-dot is-ring" style={{ borderColor: DOWNSTREAM_COLOR }} />
+                <span>RUNS AFTER A CHANGE</span>
+              </span>
+            )}
           </div>
 
           <div className="canvas-hud">
@@ -4882,15 +4976,15 @@ export const SystemArchitectureView: React.FC = () => {
               {Math.round((renderMode === "3d" ? orbitRef.current.zoom : camera2DRef.current.zoom) * 100)}%
             </span>
             <span>
-              {currentCrumb.kind === "system"
-                ? renderMode === "3d"
-                  ? "Drag to orbit · Double-click element to inspect internals"
-                  : "Drag nodes or canvas · Double-click element to inspect internals"
+              {renderMode === "3d"
+                ? "Drag to turn · Shift-drag to move · Double-click a card to open it"
+                : currentCrumb.kind === "system"
+                ? "Click a card for its paths · Double-click to open it"
                 : currentCrumb.kind === "internals"
-                ? "Double-click handler for Logic Flow · Click Trace to animate"
+                ? "Double-click a handler to see its code path"
                 : activeTrace
                 ? `Tracing step ${traceStepIdx + 1}/${activeTrace.order.length}`
-                : "Click any step to peek code · Double-click ↳ DRILL helpers"}
+                : "Click a step to see its code · ← → walk the selected path"}
             </span>
             {drillStack.length > 1 && (
               <button
@@ -4902,16 +4996,9 @@ export const SystemArchitectureView: React.FC = () => {
             )}
             <button
               className="hud-btn"
-              onClick={() => {
-                if (renderMode === "3d") {
-                  syncOrbit({ yaw: -0.45, pitch: 0.48, zoom: 1 });
-                } else {
-                  syncCamera2D({ x: 0, y: 0, zoom: 1 });
-                  setNodeOffsets({});
-                }
-              }}
+              onClick={resetView}
             >
-              {renderMode === "3d" ? "Reset 3D" : "Reset 2D"}
+              {renderMode === "3d" ? "Reset 3D" : "Fit"}
             </button>
             <button
               className={`hud-btn hud-btn-icon${liveFlow ? " is-active" : ""}`}
@@ -4944,6 +5031,7 @@ export const SystemArchitectureView: React.FC = () => {
                 </button>
               ))}
           </div>
+        </div>
         </div>
       )}
     </div>

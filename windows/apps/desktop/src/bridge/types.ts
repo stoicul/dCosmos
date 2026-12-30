@@ -202,6 +202,8 @@ export interface WorkspaceEntry {
   driftCount: number;
   activeAgentCount: number;
   subprojects?: SubprojectEntry[];
+  /** The Git checkout this folder is in: the folder itself or one above it. */
+  repoRoot?: string | null;
 }
 
 export interface ProjectAppearanceOverride {
@@ -250,6 +252,8 @@ export interface AppSettings {
   projectDocsStorage?: Record<string, ProjectDocsStorageOverride>;
   aiProvider?: string | null;
   aiModel?: string | null;
+  /** Update the system architecture with AI after a push. When off, the app only shows a notice. */
+  autoUpdateArchitecture: boolean;
 }
 
 export interface OpenWorkspacePayload {
@@ -412,6 +416,23 @@ export interface ImpactedArtifactReport {
   message: string;
 }
 
+/** Pushed commits of one project that the system architecture does not describe yet. */
+export interface ProjectPushStatus {
+  repoPath: string;
+  name: string;
+  branch: string;
+  newCommits: number;
+  changedFiles: number;
+  /** Commits on `origin` that still have to be pulled. */
+  notPulled: number;
+}
+
+export interface ArchitecturePushStatus {
+  /** Names the pushed commits. Empty when there are none. */
+  key: string;
+  projects: ProjectPushStatus[];
+}
+
 export interface WorkingTreeNodeDelta {
   id: string;
   kind: "service" | "handler" | "binding" | "table" | "module" | "logic" | string;
@@ -538,4 +559,93 @@ export interface ImpactedJourneySummary {
   precomputedBranchChoices: Record<string, string>;
   downstreamBindingsAfterEdit: string[];
   scenarioVariant: string | null;
+}
+
+export interface ChangedFileStat {
+  path: string;
+  added: number;
+  removed: number;
+}
+
+/** Every text file changed in one repository for a diff scope. */
+export interface InfraEvidence {
+  repoPath: string;
+  file: string;
+  line: number;
+  note: string;
+}
+
+export interface InfraUnit {
+  id: string;
+  name: string;
+  repoPath: string;
+  scopePath: string | null;
+  kind: "web" | "mobile" | "desktop" | "api" | "worker" | "cli" | "service" | "library";
+  runtime: string;
+  zone: ExecutionZone;
+}
+
+export interface InfraComponent {
+  id: string;
+  name: string;
+  tech: string;
+  kind: string;
+  provider: string;
+  zone: ExecutionZone;
+  declared: boolean;
+  facts: string[];
+  items: string[];
+  evidence: InfraEvidence[];
+}
+
+export interface InfraLink {
+  id: string;
+  from: string;
+  to: string;
+  label: string;
+  kind: "flow" | "async";
+}
+
+/** The system as read from manifests, infrastructure files and code, without AI. */
+export interface SystemInventory {
+  units: InfraUnit[];
+  components: InfraComponent[];
+  links: InfraLink[];
+  truncated: boolean;
+}
+
+export interface RepoChangeSummary {
+  repoPath: string;
+  files: ChangedFileStat[];
+}
+
+export interface FlowProject {
+  name: string;
+  path: string;
+  kind: string;
+  runtime: string;
+}
+
+export interface FlowEndpoint {
+  file: number;
+  line: number;
+  /** "GET" ... | "ANY" | "IPC" */
+  method: string;
+  path: string;
+  handler: string;
+}
+
+/** How data moves through the code of a workspace. Files, areas and projects are referred to by index. */
+export interface DataFlow {
+  projects: FlowProject[];
+  /** A screen, feature or module of a project. */
+  areas: Array<{ project: number; name: string }>;
+  files: Array<{ path: string; area: number }>;
+  /** `[importing file, imported file]` */
+  imports: Array<[number, number]>;
+  endpoints: FlowEndpoint[];
+  calls: Array<{ file: number; line: number; endpoint: number }>;
+  tables: string[];
+  tableUses: Array<{ file: number; line: number; table: number; writes: boolean }>;
+  truncated: boolean;
 }

@@ -2,6 +2,59 @@
 
 All notable changes to **dCosmos** will be documented in this file.
 
+## [0.7.0] - 2026-12-30
+
+### Added
+- **System view: real infrastructure without AI (Windows):**
+  - Databases, caches, buckets, queues, topics, schedules, gateways and external services are read from Compose, Kubernetes, wrangler, Terraform, CloudFormation / SAM / Serverless, CDK / Pulumi / SST, Bicep, package manifests, imports and API hosts in code. Connections are labelled with what moves over them (`SQL`, `publish`, `consume`, `webhook`).
+  - **Diagram | Detected** switches between `docs/architecture.md` and the detected system, and counts detected components the diagram does not mention.
+  - The details card lists a component's version, tables, connections and the files and lines where it was found. Environment variable values are never included.
+  - The Flow layout draws stores as cylinders, messaging as hexagons and apps as rounded cards, each with its kind.
+  - Opening a project shows its databases, queues and external services next to its handlers.
+- **System architecture follows your pushes (Windows and macOS):**
+  - When commits reach `origin`, dCosmos updates `docs/architecture.md` with AI. It checks every 20 seconds while it is open, and once when it starts. It reads local Git files only: no hook, no CI step and no fetch.
+  - Settings, **Update the system architecture with AI after a push**: on by default. When it is off, the top bar shows a button for each new push.
+  - The AI reads your projects but cannot change them. dCosmos checks its answer, writes only `docs/architecture.md`, and keeps the version before it in `.dcosmos/architecture.previous.md`.
+- **System view: real infrastructure without AI (macOS):**
+  - The same detection in native Swift, with the same results as Windows. **Diagram | Detected**, the count of components missing from the diagram, and the details card with tables, connections and source lines work as on Windows.
+  - Opening a project shows its databases, queues and external services in their own shapes. The AI prompt for `docs/architecture.md` lists the detected components and connections.
+- **System view: readable flow, code paths and changed paths (Windows):**
+  - The System view opens in 2D with a new **Flow** layout in which every arrow reads in one direction. **Projects**, **Zones**, **Roles** and 3D remain available.
+  - A **Changes & paths** panel (`P`) lists the paths through the current screen. Selecting one numbers its steps on the canvas, and `←` / `→` walk through it with the code for each step.
+  - Changed cards and steps are marked on the canvas for uncommitted work, the last commit or the whole branch. Opening a changed function starts on its first changed step and shows the diff.
+  - Changed files that are not on a detected code path are listed instead of being left out.
+  - `%% @dcosmos-bind <node> path="<repo>/<folder>"` links a card to one folder, so several cards can share a repository.
+- **System view: Data flow (Windows and macOS):**
+  - **Map | Data flow** shows how data moves through the code of all projects: which screen calls which endpoint, which part of the API handles it, and which tables and services that part uses. It is read from your files, without AI and without a diagram.
+  - Calls are matched to endpoints by method and path. NestJS, Next.js, Express, Hono, Fastify, FastAPI, Flask, axum, Go routers and Tauri commands are recognized.
+  - 2D is a flow from screens to data in which thicker lines carry more calls. 3D shows each project as a platform and its parts as blocks; taller blocks have more traffic. Selecting a part leaves only its data path standing and lists every call with file and line.
+  - **Impact of changes** follows uncommitted work, the last commit or the branch to everything that depends on it, through imports, calls and shared packages in every project. Each change shows how far it reaches and can be viewed alone. **What if I change this?** does the same for any part before you edit it.
+- **System view: connected 3D map (Windows and macOS):**
+  - 3D shows the whole system on one tilted map. Cards sit inside the frames of the diagram, such as Docker Compose inside a server, and arrows link cards and whole frames across them. It replaces the three stacked layers.
+  - Opening a project keeps the rest of the system in view. In 3D the project unfolds in place; in 2D its contents are framed, with the parts that call it on the left and the parts it uses on the right. Double-click one of those to open it.
+  - Drag turns the map, Shift-drag moves it.
+
+### Changed
+- **Trace** without inputs now shows real paths through a step. **Try inputs** runs the input-driven simulation from the function's entry.
+- An unlinked card no longer opens another card's repository.
+
+### Fixed
+- In a repository with several projects, changed files are assigned to the project they are in. Before, every project listed the changes of the whole repository under wrong paths (Windows).
+- Nested groups and arrows that point at a whole group are read from diagrams (Windows and macOS).
+- "Error reporting" services such as Sentry are no longer drawn as failures (Windows and macOS).
+- A project named "web" is no longer linked to a card about webhooks (Windows and macOS).
+- Double-clicking a card on the right side no longer hits the details card that opens there (Windows).
+- When all projects of a workspace are folders of one repository, the diagram at the root of that repository is used. Before, dCosmos looked inside the active folder and found none (Windows and macOS).
+- A file change in the open project no longer moves you from the System view to the project view (Windows).
+- Generating a workspace diagram now records the commit of every project, not only the first (Windows).
+- Git output longer than 64 KB no longer blocks the app (macOS).
+- Generated diagrams drew queues as decision diamonds, because the prompt lost one pair of braces. macOS now shows such older diagrams with queues too.
+- Labels with brackets, such as `[("Orders (prod)")]`, and `-. text .->` links were not read from diagrams.
+- Steps next to an edit were reported as changed, because diff context lines counted as changes.
+- Changes in large repositories were missed when the function was outside the overview's handler limit, and new files inside new folders were not listed.
+- Functions in a new file each reported the size of the whole file.
+- The **Diff** switch in the View menu had no effect. It now shows or hides changes.
+
 ## [0.6.0] - 2026-12-29
 
 ### Added

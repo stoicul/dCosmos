@@ -711,7 +711,13 @@ public enum SystemDigestAndNotes {
                 commitsMap[name] = String(oid.prefix(12))
             }
         }
-        let dossier = collectWorkspaceInfraDossier(workspacePaths: workspacePaths)
+        let inventory = SystemInventoryScanner.scan(projectPaths: workspacePaths)
+        let dossier = """
+        \(collectWorkspaceInfraDossier(workspacePaths: workspacePaths))
+
+        Components and connections found in config files and code (with where they were found). Every one of them must appear in the diagram unless the files show that it is unused:
+        \(InventoryTopology.describe(inventory, maxLength: 24_000))
+        """
 
         let dir = repoURL.appendingPathComponent("docs", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -802,7 +808,7 @@ public enum SystemDigestAndNotes {
         return "docs/architecture.md"
     }
 
-    private static func enrichedEnvironment() -> [String: String] {
+    static func enrichedEnvironment() -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         let home = NSHomeDirectory()
         let extras = [
@@ -1321,7 +1327,7 @@ public enum SystemDigestAndNotes {
         return report
     }
 
-    private static func parseProjectCommits(from archMd: String) -> [String: String] {
+    static func parseProjectCommits(from archMd: String) -> [String: String] {
         var map: [String: String] = [:]
         var inCommits = false
         for line in archMd.components(separatedBy: "\n").prefix(40) {
@@ -1343,7 +1349,7 @@ public enum SystemDigestAndNotes {
         return map
     }
 
-    private static func stampProjectCommits(in archMd: String, commits: [String: String]) -> String {
+    static func stampProjectCommits(in archMd: String, commits: [String: String]) -> String {
         let iso = ISO8601DateFormatter().string(from: Date())
         var block = "anchoredAt: \"\(iso)\"\nprojectCommits:\n"
         for k in commits.keys.sorted() {

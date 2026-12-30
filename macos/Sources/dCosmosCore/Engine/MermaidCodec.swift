@@ -39,6 +39,8 @@ public struct ParsedMermaidTopologyEdge: Equatable {
 public struct ParsedMermaidSubgraph: Equatable {
     public let id: String
     public let label: String
+    /// The subgraph this one is written in.
+    public var parentId: String? = nil
 }
 
 public struct ParsedMermaidTopology {
@@ -209,11 +211,11 @@ public enum MermaidCodec {
                 if let br = rest.firstIndex(of: "[") {
                     let sgId = String(rest[..<br]).trimmingCharacters(in: .whitespaces)
                     let sgLbl = String(rest[br...]).trimmingCharacters(in: CharacterSet(charactersIn: "[]\"' "))
-                    subgraphs.append(ParsedMermaidSubgraph(id: sgId, label: sgLbl.isEmpty ? sgId : sgLbl))
+                    subgraphs.append(ParsedMermaidSubgraph(id: sgId, label: sgLbl.isEmpty ? sgId : sgLbl, parentId: subgraphStack.last))
                     subgraphStack.append(sgId)
                 } else {
                     let sgId = slugIdentifier(rest)
-                    subgraphs.append(ParsedMermaidSubgraph(id: sgId, label: rest.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))))
+                    subgraphs.append(ParsedMermaidSubgraph(id: sgId, label: rest.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")), parentId: subgraphStack.last))
                     subgraphStack.append(sgId)
                 }
                 continue
@@ -434,7 +436,9 @@ public enum MermaidCodec {
     }
 
     private static func inferEdgeKind(label: String?, arrow: String) -> String? {
+        // "Error reporting" names a service, not a failure.
         let low = (label ?? "").lowercased()
+            .replacingOccurrences(of: #"\berrors?\s+(reports?|reporting|tracking|monitoring|logs?|logging)\b"#, with: "", options: .regularExpression)
         if low.contains("error") || low.contains("reject") || low.contains("fail") || low.contains("catch") || low.contains("throw") {
             return "error"
         }

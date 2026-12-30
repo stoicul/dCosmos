@@ -3,7 +3,7 @@ import dCosmosCore
 import SwiftUI
 
 private struct SysRenderNode: Identifiable {
-    let id: String
+    var id: String
     let label: String
     let subtitle: String
     let layer: Int
@@ -25,6 +25,13 @@ private struct SysRenderNode: Identifiable {
     let conditionExpr: String?
     let transformHint: String?
     let diffState: String? // "added" | "modified" | "removed"
+    /// Shown instead of the role's own tag, e.g. "TOPIC" for a queue-shaped card.
+    var tag: String? = nil
+    var infra: InfraComponent? = nil
+    /// Stands for a whole frame of the diagram that an arrow points at.
+    var isGroup = false
+    /// Id in the system diagram, set on cards shown around an opened project.
+    var outsideId: String? = nil
     var x: Double = 0
     var y: Double = 0
     var width: Double = 224
@@ -37,6 +44,40 @@ private struct SysEdge: Identifiable {
     let to: String
     let label: String?
     var kind: String = "flow"
+}
+
+private struct SysGraph {
+    var nodes: [SysRenderNode] = []
+    var edges: [SysEdge] = []
+    /// Frames of the diagram.
+    var groups: [MapGroup] = []
+    var outside: SysOutside?
+}
+
+/// The rest of the system, shown around an opened project.
+private struct SysOutside {
+    var nodes: [SysRenderNode]
+    var edges: [SysEdge]
+    var groups: [MapGroup]
+    /// Stands for the opened project; edges of the system point at it.
+    let frameId: String
+    let frameLabel: String
+    /// The frame around the contents of the project in 2D.
+    var box: CGRect = .zero
+}
+
+/// Keeps the last 3D layout, so turning the map does not compute it again.
+private final class SystemMapCache {
+    private var key: Int?
+    private var map: SystemMap?
+
+    func map(key: Int, make: () -> SystemMap) -> SystemMap {
+        if self.key == key, let map { return map }
+        let made = make()
+        self.key = key
+        map = made
+        return made
+    }
 }
 
 private enum SysGroupBy: String, CaseIterable {
@@ -71,8 +112,8 @@ struct SystemArchitectureView: View {
 
     // View & Camera state (separate 2D pan vs 3D cx/cy offset)
     @State private var view3D: Bool = false
-    @State private var orbitYaw: Double = -0.45
-    @State private var orbitPitch: Double = 0.48
+    @State private var orbitYaw: Double = SystemMapProjection.defaultYaw
+    @State private var orbitPitch: Double = SystemMapProjection.defaultPitch
     @State private var dragBaseOrbit: (yaw: Double, pitch: Double)?
     @State private var pan2D: CGSize = .zero
     @State private var pan3D: CGSize = .zero
@@ -81,6 +122,11 @@ struct SystemArchitectureView: View {
     @State private var pinchBaseZoom: Double?
     @State private var flowCometsEnabled: Bool = true
     @State private var isFullscreen: Bool = false
+    @State private var mapCache = SystemMapCache()
+
+    // Map or data flow. Held without observing it: only `DataFlowView` draws from it.
+    @State private var showsDataFlow = false
+    @State private var dataFlow = DataFlowState()
 
     // Filtering, Grouping, Source
     @State private var quickFilter: String = ""
@@ -102,6 +148,12 @@ struct SystemArchitectureView: View {
 
     // L0 / L1 / L2 live state & cache
     @State private var l0ProjectMeta: [String: ElementInternals] = [:]
+    @State private var inventory: SystemInventory?
+    @State private var inventoryTask: Task<Void, Never>?
+    /// Detected components that the written diagram does not mention.
+    @State private var missingComponents: [String] = []
+    /// Shows the detected system although a written diagram exists.
+    @State private var preferDetected: Bool = false
     @State private var internals: ElementInternals?
     @State private var logicFlow: LogicFlowGraph?
     @State private var aiFlowCache: (nodes: [SysRenderNode], edges: [SysEdge], sourceRelPath: String)?
@@ -157,6 +209,9 @@ struct SystemArchitectureView: View {
         let built = buildRenderGraph(depth: depth, archDoc: archDoc)
         let activeSlice = computeActiveSlice(edges: built.edges)
         let traceResult = computeActiveTrace(depth: depth, nodes: built.nodes, edges: built.edges)
+        // Everything on the canvas: the open screen and the system around it.
+        let shownNodes = built.nodes + (built.outside?.nodes ?? [])
+        let shownEdges = built.edges + (built.outside?.edges ?? [])
 
         VStack(spacing: 0) {
             toolbar(depth: depth, archDoc: archDoc, theme: theme, accent: accent)
@@ -176,109 +231,117 @@ struct SystemArchitectureView: View {
             }
 
             HStack(spacing: 0) {
-                ZStack {
-                    systemCanvas(
-                        nodes: built.nodes,
-                        edges: built.edges,
-                        slice: activeSlice,
-                        trace: traceResult,
-                        depth: depth,
-                        theme: theme,
-                        accent: accent
-                    )
+                if isDataFlowOpen {
+                    DataFlowView(state: dataFlow, theme: theme, accent: accent)
+                } else {
+                    ZStack {
+                        systemCanvas(
+                            nodes: shownNodes,
+                            edges: shownEdges,
+                            graph: built,
+                            slice: activeSlice,
+                            trace: traceResult,
+                            depth: depth,
+                            theme: theme,
+                            accent: accent
+                        )
 
-                    // Floating loading indicator (delayed 140ms)
-                    if depthLoading {
-                        VStack {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.mini)
-                                Text("Loading layer…")
-                                    .font(.caption2.monospaced())
-                                    .foregroundColor(Color(hex: theme.textSecondaryHex))
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color(hex: theme.panelHex).opacity(0.92))
-                            .cornerRadius(8)
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(hex: accent).opacity(0.35), lineWidth: 1))
-                            .padding(.top, 12)
-                            Spacer()
-                        }
-                    }
-
-                    // Top-left floating "View Explanation" pill when Screen Memory exists
-                    if let note = memoryNote, !memoryOpen {
-                        VStack {
-                            HStack {
-                                Button(action: {
-                                    wipDrawerOpen = false
-                                    memoryOpen = true
-                                    memoryEditing = false
-                                }) {
-                                    HStack(spacing: 5) {
-                                        Circle()
-                                            .fill(note.isStale ? Color(hex: "#FBBF24") : Color(hex: "#34D399"))
-                                            .frame(width: 6, height: 6)
-                                        Text("View Explanation")
-                                            .font(.system(size: 11, weight: .semibold))
-                                        if note.isStale {
-                                            Text("STALE")
-                                                .font(.system(size: 8.5, weight: .bold))
-                                                .foregroundColor(Color(hex: "#FBBF24"))
-                                        }
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Color(hex: theme.panelHex).opacity(0.94))
-                                    .cornerRadius(99)
-                                    .overlay(Capsule().stroke(Color(hex: accent).opacity(0.4), lineWidth: 1))
+                        // Floating loading indicator (delayed 140ms)
+                        if depthLoading {
+                            VStack {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini)
+                                    Text("Loading layer…")
+                                        .font(.caption2.monospaced())
+                                        .foregroundColor(Color(hex: theme.textSecondaryHex))
                                 }
-                                .buttonStyle(.plain)
-                                .padding(12)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color(hex: theme.panelHex).opacity(0.92))
+                                .cornerRadius(8)
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(hex: accent).opacity(0.35), lineWidth: 1))
+                                .padding(.top, 12)
                                 Spacer()
                             }
+                        }
+
+                        // Top-left floating "View Explanation" pill when Screen Memory exists
+                        if let note = memoryNote, !memoryOpen {
+                            VStack {
+                                HStack {
+                                    Button(action: {
+                                        wipDrawerOpen = false
+                                        memoryOpen = true
+                                        memoryEditing = false
+                                    }) {
+                                        HStack(spacing: 5) {
+                                            Circle()
+                                                .fill(note.isStale ? Color(hex: "#FBBF24") : Color(hex: "#34D399"))
+                                                .frame(width: 6, height: 6)
+                                            Text("View Explanation")
+                                                .font(.system(size: 11, weight: .semibold))
+                                            if note.isStale {
+                                                Text("STALE")
+                                                    .font(.system(size: 8.5, weight: .bold))
+                                                    .foregroundColor(Color(hex: "#FBBF24"))
+                                            }
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Color(hex: theme.panelHex).opacity(0.94))
+                                        .cornerRadius(99)
+                                        .overlay(Capsule().stroke(Color(hex: accent).opacity(0.4), lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(12)
+                                    Spacer()
+                                }
+                                Spacer()
+                            }
+                        }
+
+                        // Bottom overlays: Legend + HUD + Trace / Slice / Floating Selection Card
+                        VStack(spacing: 8) {
                             Spacer()
+
+                            HStack(alignment: .bottom, spacing: 10) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    if !sliceSeeds.isEmpty, let slice = activeSlice {
+                                        sliceBriefCard(nodes: built.nodes, edges: built.edges, slice: slice, theme: theme, accent: accent)
+                                    }
+
+                                    if traceActive || (depth.isLogic && logicFlow != nil) {
+                                        traceSimulatorBar(depth: depth, nodes: built.nodes, trace: traceResult, theme: theme, accent: accent)
+                                    }
+
+                                    roleLegendBar(depth: depth, theme: theme)
+                                }
+
+                                Spacer()
+
+                                VStack(alignment: .trailing, spacing: 8) {
+                                    if let selId = selectedNodeId, let sel = shownNodes.first(where: { $0.id == selId }) {
+                                        floatingSelectionCard(
+                                            node: sel,
+                                            nodes: shownNodes,
+                                            edges: shownEdges,
+                                            depth: depth,
+                                            trace: traceResult,
+                                            theme: theme,
+                                            accent: accent
+                                        )
+                                    }
+
+                                    canvasHudBar(depth: depth, theme: theme, accent: accent)
+                                }
+                            }
+                            .padding(12)
                         }
                     }
 
-                    // Bottom overlays: Legend + HUD + Trace / Slice / Floating Selection Card
-                    VStack(spacing: 8) {
-                        Spacer()
-
-                        HStack(alignment: .bottom, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                if !sliceSeeds.isEmpty, let slice = activeSlice {
-                                    sliceBriefCard(nodes: built.nodes, edges: built.edges, slice: slice, theme: theme, accent: accent)
-                                }
-
-                                if traceActive || (depth.isLogic && logicFlow != nil) {
-                                    traceSimulatorBar(depth: depth, nodes: built.nodes, trace: traceResult, theme: theme, accent: accent)
-                                }
-
-                                roleLegendBar(depth: depth, theme: theme)
-                            }
-
-                            Spacer()
-
-                            VStack(alignment: .trailing, spacing: 8) {
-                                if let selId = selectedNodeId, let sel = built.nodes.first(where: { $0.id == selId }) {
-                                    floatingSelectionCard(
-                                        node: sel,
-                                        depth: depth,
-                                        trace: traceResult,
-                                        theme: theme,
-                                        accent: accent
-                                    )
-                                }
-
-                                canvasHudBar(depth: depth, theme: theme, accent: accent)
-                            }
-                        }
-                        .padding(12)
-                    }
                 }
 
-                if showCodePeek, let sel = currentSelectedNode(nodes: built.nodes) {
+                if !isDataFlowOpen, showCodePeek, let sel = currentSelectedNode(nodes: built.nodes) {
                     codePeekPane(node: sel, theme: theme, accent: accent)
                 }
 
@@ -327,19 +390,33 @@ struct SystemArchitectureView: View {
             stopTrace()
             depthSpinnerTask?.cancel()
             depthLoadTask?.cancel()
+            inventoryTask?.cancel()
             removeKeyMonitor()
         }
+        .onChange(of: store.architectureRevision) { _ in
+            refreshL0ProjectMeta()
+            loadDataFlow()
+        }
+        .onChange(of: isDataFlowOpen) { _ in loadDataFlow() }
+        .onChange(of: view3D) { dataFlow.set3D($0) }
+        .onChange(of: inventory) { _ in loadDataFlow() }
+        .onChange(of: store.activeWorkspaceProjects.map(\.dirtyCount)) { _ in loadDataFlow() }
         .onChange(of: store.settings.activeWorkspaceId) { _ in
             resetForWorkspaceSwitch()
         }
         .onChange(of: store.activeWorkspaceProjects.map { $0.path }) { _ in
             refreshL0ProjectMeta()
+            loadDataFlow()
         }
         .onChange(of: store.systemDrillStack) { nextStack in
             stopTrace()
             selectedNodeId = nil
             sliceSeeds.removeAll()
             nodeOffsets.removeAll()
+            if view3D {
+                pan3D = .zero
+                zoom = 1.0
+            }
             if let top = nextStack.last {
                 // Auto-switch to 2D on L2 entry for clean left-to-right DAG flow
                 if case .logic = top {
@@ -358,6 +435,21 @@ struct SystemArchitectureView: View {
         .onChange(of: flowSource) { _ in
             loadDepthData(depth, forceRefresh: false)
         }
+    }
+
+    // MARK: - Data Flow
+
+    /// The data flow is about the whole system, so it is only offered on the system screen.
+    private var isDataFlowOpen: Bool {
+        guard showsDataFlow else { return false }
+        if case .system = store.systemDrillStack.last ?? .system(label: rootCrumbLabel) { return true }
+        return false
+    }
+
+    private func loadDataFlow() {
+        guard isDataFlowOpen else { return }
+        dataFlow.set3D(view3D)
+        dataFlow.load(paths: store.activeWorkspaceProjects.map(\.path), inventory: inventory)
     }
 
     // MARK: - Breadcrumb Helpers
@@ -390,8 +482,8 @@ struct SystemArchitectureView: View {
         pinchBaseZoom = nil
         pan2D = .zero
         pan3D = .zero
-        orbitYaw = -0.45
-        orbitPitch = 0.48
+        orbitYaw = SystemMapProjection.defaultYaw
+        orbitPitch = SystemMapProjection.defaultPitch
         selectedNodeId = nil
         hoveredNodeId = nil
         sliceSeeds.removeAll()
@@ -402,6 +494,9 @@ struct SystemArchitectureView: View {
         logicFlow = nil
         aiFlowCache = nil
         bannerDismissed = false
+        inventory = nil
+        missingComponents = []
+        preferDetected = false
         refreshL0ProjectMeta()
         loadScreenMemory(for: .system(label: rootCrumbLabel))
     }
@@ -409,6 +504,10 @@ struct SystemArchitectureView: View {
     private func runtimeSummaryBadge(depth: SystemDrillCrumb, archDoc: DiscoveredArchDoc?) -> String {
         switch depth {
         case .system:
+            if showsDetected(archDoc), let inventory {
+                let scope = inventory.truncated ? "partly read" : "\(inventory.components.count) components"
+                return "Detected · \(scope)"
+            }
             if let archDoc {
                 return "AI / \(archDoc.relPath)"
             }
@@ -470,21 +569,37 @@ struct SystemArchitectureView: View {
 
             Spacer()
 
-            // Quick Filter
-            HStack(spacing: 4) {
-                Image(systemName: "line.3.horizontal.decrease.circle")
-                    .font(.caption2)
-                    .foregroundColor(Color(hex: theme.textMutedHex))
-                TextField("Filter… (/)", text: $quickFilter)
-                    .textFieldStyle(.plain)
-                    .font(.caption)
-                    .frame(width: 112)
-                    .focused($filterFocused)
+            if case .system = depth {
+                Picker("", selection: $showsDataFlow) {
+                    Text("Map").tag(false)
+                    Text("Data flow").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 140)
+                .help("Switch between the system map and how data moves through the code")
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(Color(hex: theme.elevatedHex))
-            .cornerRadius(6)
+
+            if !isDataFlowOpen, case .system = depth, hasUsableDiagram(archDoc), inventory != nil {
+                detectedSwitch(diagramPath: archDoc?.relPath ?? "the diagram", theme: theme)
+            }
+
+            // Quick Filter
+            if !isDataFlowOpen {
+                HStack(spacing: 4) {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                        .font(.caption2)
+                        .foregroundColor(Color(hex: theme.textMutedHex))
+                    TextField("Filter… (/)", text: $quickFilter)
+                        .textFieldStyle(.plain)
+                        .font(.caption)
+                        .frame(width: 112)
+                        .focused($filterFocused)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color(hex: theme.elevatedHex))
+                .cornerRadius(6)
+            }
 
             // 2D / 3D Toggle
             Picker("", selection: $view3D) {
@@ -495,42 +610,44 @@ struct SystemArchitectureView: View {
             .frame(width: 82)
 
             // Expanded View Menu
-            Menu("View") {
-                Picker("Group By", selection: $groupBy) {
-                    ForEach(SysGroupBy.allCases, id: \.self) { g in
-                        Text("Group By: \(g.rawValue)").tag(g)
+            if !isDataFlowOpen {
+                Menu("View") {
+                    Picker("Group By", selection: $groupBy) {
+                        ForEach(SysGroupBy.allCases, id: \.self) { g in
+                            Text("Group By: \(g.rawValue)").tag(g)
+                        }
                     }
-                }
-                Toggle("Tech Badges", isOn: Binding(
-                    get: { store.settings.showTechBadges },
-                    set: { val in store.updateSettings { $0.showTechBadges = val } }
-                ))
-                Divider()
-                Picker("Diff Mode", selection: $store.previewMode) {
-                    Text("Live+Diff").tag("live-diff")
-                    Text("HEAD").tag("head")
-                }
-                Picker("Source", selection: $flowSource) {
-                    ForEach(SysFlowSource.allCases, id: \.self) { src in
-                        Text(src.rawValue).tag(src)
-                    }
-                }
-                if let target = markdownTargetForCurrentDepth(depth: depth, archDoc: archDoc) {
+                    Toggle("Tech Badges", isOn: Binding(
+                        get: { store.settings.showTechBadges },
+                        set: { val in store.updateSettings { $0.showTechBadges = val } }
+                    ))
                     Divider()
-                    Button("View Markdown Source (\(target.relPath))") {
-                        markdownSourceTarget = MarkdownSourceTarget(repoPath: target.repoPath, relPath: target.relPath)
+                    Picker("Diff Mode", selection: $store.previewMode) {
+                        Text("Live+Diff").tag("live-diff")
+                        Text("HEAD").tag("head")
+                    }
+                    Picker("Source", selection: $flowSource) {
+                        ForEach(SysFlowSource.allCases, id: \.self) { src in
+                            Text(src.rawValue).tag(src)
+                        }
+                    }
+                    if let target = markdownTargetForCurrentDepth(depth: depth, archDoc: archDoc) {
+                        Divider()
+                        Button("View Markdown Source (\(target.relPath))") {
+                            markdownSourceTarget = MarkdownSourceTarget(repoPath: target.repoPath, relPath: target.relPath)
+                        }
+                    }
+                    if let docsPath = store.resolvedDocsStorage.docsRepoPath {
+                        Divider()
+                        Button("Docs: \(URL(fileURLWithPath: docsPath).lastPathComponent)") {
+                            store.settingsInitialTab = .docs
+                            store.settingsOpen = true
+                        }
                     }
                 }
-                if let docsPath = store.resolvedDocsStorage.docsRepoPath {
-                    Divider()
-                    Button("Docs: \(URL(fileURLWithPath: docsPath).lastPathComponent)") {
-                        store.settingsInitialTab = .docs
-                        store.settingsOpen = true
-                    }
-                }
+                .menuStyle(.borderlessButton)
+                .font(.caption)
             }
-            .menuStyle(.borderlessButton)
-            .font(.caption)
 
             // Contextual status pill (Sync or WIP)
             if let drift = store.commitDrift, (drift.totalImpactedArtifacts > 0 || drift.totalCommitsAhead > 0) {
@@ -616,27 +733,29 @@ struct SystemArchitectureView: View {
             }
 
             // Trace toggle (works at L0, L1, L2)
-            Button(action: {
-                if traceActive {
-                    let count = buildRenderGraph(depth: depth, archDoc: archDoc).nodes.count
-                    togglePlayTrace(maxSteps: max(1, count))
-                } else {
-                    traceActive = true
-                    traceStepIndex = 0
+            if !isDataFlowOpen {
+                Button(action: {
+                    if traceActive {
+                        let count = buildRenderGraph(depth: depth, archDoc: archDoc).nodes.count
+                        togglePlayTrace(maxSteps: max(1, count))
+                    } else {
+                        traceActive = true
+                        traceStepIndex = 0
+                    }
+                }) {
+                    Label(traceActive ? (tracePlaying ? "Pause" : "Play") : "Trace", systemImage: tracePlaying ? "pause.fill" : "play.fill")
+                        .font(.caption)
                 }
-            }) {
-                Label(traceActive ? (tracePlaying ? "Pause" : "Play") : "Trace", systemImage: tracePlaying ? "pause.fill" : "play.fill")
-                    .font(.caption)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
 
-            Button(action: { showCodePeek.toggle() }) {
-                Label("Code", systemImage: "chevron.left.forwardslash.chevron.right")
-                    .font(.caption)
+                Button(action: { showCodePeek.toggle() }) {
+                    Label("Code", systemImage: "chevron.left.forwardslash.chevron.right")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
 
             Button(action: {
                 wipDrawerOpen = false
@@ -677,6 +796,24 @@ struct SystemArchitectureView: View {
 
     // MARK: - Drift, Hijack & Auto-Baseline Banners
 
+    @ViewBuilder
+    private func detectedSwitch(diagramPath: String, theme: CosmosTheme) -> some View {
+        Picker("", selection: $preferDetected) {
+            Text("Diagram").tag(false)
+            Text("Detected").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 150)
+        .help("Switch between \(diagramPath) and the system read from config files and code")
+        if !missingComponents.isEmpty {
+            Button("\(missingComponents.count) not in diagram") { preferDetected = true }
+                .buttonStyle(.plain)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(Color(hex: theme.goldHex))
+                .help("Found in config or code, but not in the diagram: \(missingComponents.joined(separator: ", "))")
+        }
+    }
+
     private func driftBanner(drift: ImpactedArtifactReport, archDoc: DiscoveredArchDoc?, theme: CosmosTheme, accent: String) -> some View {
         let driftedProjects = drift.projects.filter { $0.commitsAhead > 0 }
         let summaryList = driftedProjects.prefix(4).map { "\($0.name) (+\($0.commitsAhead) commits)" }.joined(separator: " · ")
@@ -704,11 +841,11 @@ struct SystemArchitectureView: View {
             .controlSize(.mini)
 
             Button("Update Docs with AI (\(selectedCliId))") {
-                generateSystemMap(cliId: selectedCliId)
+                store.updateArchitecture(includeLocal: true)
             }
             .buttonStyle(.bordered)
             .controlSize(.mini)
-            .disabled(aiBusy)
+            .disabled(aiBusy || store.architectureUpdating)
 
             Button(action: { bannerDismissed = true }) {
                 Image(systemName: "xmark")
@@ -726,7 +863,7 @@ struct SystemArchitectureView: View {
         HStack(spacing: 8) {
             Image(systemName: "info.circle.fill")
                 .foregroundColor(Color(hex: "#FBBF24"))
-            Text("Single-subproject map (\(doc.relPath) in \(URL(fileURLWithPath: doc.repoPath).lastPathComponent)) detected inside a multi-project workspace. Showing auto-baseline instead — generate a workspace-level docs/architecture.md.")
+            Text("Single-subproject map (\(doc.relPath) in \(URL(fileURLWithPath: doc.repoPath).lastPathComponent)) found inside a multi-project workspace. Showing the detected system instead — generate a workspace-level docs/architecture.md.")
                 .font(.caption)
                 .foregroundColor(Color(hex: theme.textPrimaryHex))
                 .lineLimit(2)
@@ -751,7 +888,9 @@ struct SystemArchitectureView: View {
         HStack(spacing: 8) {
             Image(systemName: "sparkles")
                 .foregroundColor(Color(hex: accent))
-            Text("Auto-baseline topology active — no docs/architecture.md found yet. Generate a rich architecture map to anchor cross-repo connections.")
+            Text(inventory == nil
+                ? "Reading config files and code…"
+                : "Showing the system detected in config files and code. Generate docs/architecture.md to add descriptions and grouping.")
                 .font(.caption)
                 .foregroundColor(Color(hex: theme.textPrimaryHex))
                 .lineLimit(1)
@@ -829,203 +968,86 @@ struct SystemArchitectureView: View {
         .background(Color(hex: theme.panelHex).opacity(0.75))
     }
 
-    // MARK: - 3D Projection & Layout
+    // MARK: - 3D Map
 
-    private struct Projected3D {
-        let sx: Double
-        let sy: Double
-        let depth: Double
-        let scale: Double
-    }
-
-    private func project3D(x: Double, y: Double, z: Double, yaw: Double, pitch: Double, zoom: Double, cx: Double, cy: Double) -> Projected3D {
-        let cosY = cos(yaw)
-        let sinY = sin(yaw)
-        let cosP = cos(pitch)
-        let sinP = sin(pitch)
-
-        let rx = x * cosY - z * sinY
-        let rz = x * sinY + z * cosY
-        let ry = y * cosP - rz * sinP
-        let rz2 = y * sinP + rz * cosP
-
-        let fov = 760.0
-        let dist = fov + rz2 + 420.0
-        let scale = (fov / max(120.0, dist)) * zoom
-        return Projected3D(sx: cx + rx * scale, sy: cy + ry * scale, depth: rz2, scale: scale)
-    }
-
-    private struct Frame3DBox {
-        let key: String
-        let title: String
-        let isProject: Bool
-        let zone: ExecutionZone
-        let y: Double
-        let minX: Double
-        let maxX: Double
-        let minZ: Double
-        let maxZ: Double
-        let memberIds: Set<String>
-    }
-
-    private func compute3DPositions(nodes: [SysRenderNode], isSystem: Bool = true) -> (pos: [String: (x3: Double, y3: Double, z3: Double, node: SysRenderNode)], planeW: Double, planeD: Double, frames: [Frame3DBox]) {
-        let layerY: [Double] = [-165.0, 0.0, 165.0]
-        var result: [String: (Double, Double, Double, SysRenderNode)] = [:]
-        var frames3D: [Frame3DBox] = []
-
-        if isSystem && groupBy == .projects {
-            // Assign each project/shared frame to a semantic 3D plane so related tiers sit together cleanly
-            func planeForFrame(first: SysRenderNode, title: String, isProject: Bool) -> Int {
-                let low = title.lowercased()
-                if low.contains("admin") || low.contains("ops") || low.contains("portal") || low.contains("client") || low.contains("edge") || first.zone == .local || first.zone == .edge {
-                    return 0
-                }
-                if isProject && (low.contains("core") || low.contains("serverless") || low.contains("olap") || low.contains("gateway") || low.contains("customer") || low.contains("scanner")) {
-                    return 1
-                }
-                if !isProject && (low.contains("compute") || low.contains("api")) {
-                    return 1
-                }
-                return 2
+    /// Frame of every card in 3D: the groups of the diagram, or projects, zones or roles.
+    private func mapFrames(for graph: SysGraph, depth: SystemDrillCrumb, accent: String) -> (groups: [MapGroup], groupOf: [String: String]) {
+        var groups: [MapGroup] = []
+        var groupOf: [String: String] = [:]
+        func put(_ n: SysRenderNode, in id: String, label: String, colorHex: String) {
+            if !groups.contains(where: { $0.id == id }) { groups.append(MapGroup(id: id, label: label, colorHex: colorHex)) }
+            groupOf[n.id] = id
+        }
+        if let outside = graph.outside {
+            groups = outside.groups.map {
+                $0.id == outside.frameId ? MapGroup(id: $0.id, label: $0.label, parentId: $0.parentId, colorHex: accent) : $0
             }
-
-            var frameOrder: [String] = []
-            var membersByKey: [String: [SysRenderNode]] = [:]
-            var metaByKey: [String: (title: String, isProject: Bool, zone: ExecutionZone)] = [:]
-            for n in nodes {
+            for n in outside.nodes {
+                guard let id = n.subgraphId else { continue }
+                put(n, in: id, label: n.subgraphLabel ?? n.zoneLabel, colorHex: SystemTopology.zoneStyle(n.zone).colorHex)
+            }
+            for n in graph.nodes { groupOf[n.id] = outside.frameId }
+            return (groups, groupOf)
+        }
+        let cards = graph.nodes.filter { !$0.isGroup }
+        let usesDiagram = depth.isSystem && groupBy == .projects && cards.contains { $0.subgraphId != nil }
+        if usesDiagram { groups = graph.groups }
+        let layerNames: [String]
+        switch depth {
+        case .system: layerNames = ["Edge & Clients", "Core Services", "Data & External"]
+        case .internals: layerNames = ["Triggers & Routes", "Handlers & Logic", "Bindings & Storage"]
+        case .logic: layerNames = ["Entry & Inputs", "Branches & Steps", "Effects & Return"]
+        }
+        for n in cards {
+            let zoneColor = SystemTopology.zoneStyle(n.zone).colorHex
+            if usesDiagram {
+                if let id = n.subgraphId { put(n, in: id, label: n.subgraphLabel ?? n.zoneLabel, colorHex: zoneColor) }
+            } else if !depth.isSystem || groupBy == .roles {
+                let layer = min(2, max(0, n.layer))
+                put(n, in: "layer:\(layer)", label: layerNames[layer], colorHex: ["#FACC15", accent, "#34D399"][layer])
+            } else if groupBy == .projects {
                 let info = projectFrameInfo(for: n)
-                if membersByKey[info.key] == nil {
-                    frameOrder.append(info.key)
-                    metaByKey[info.key] = (info.title, info.isProject, n.zone)
-                }
-                membersByKey[info.key, default: []].append(n)
-            }
-
-            var framesByPlane: [[String]] = [[], [], []]
-            for key in frameOrder {
-                guard let members = membersByKey[key], let first = members.first, let meta = metaByKey[key] else { continue }
-                let planeIdx = planeForFrame(first: first, title: meta.title, isProject: meta.isProject)
-                framesByPlane[planeIdx].append(key)
-            }
-
-            let cellX = 195.0
-            let cellZ = 105.0
-            let padX = 105.0
-            let padZ = 56.0
-            let frameGapX = 90.0
-            var maxHalfW = 360.0
-            var maxHalfD = 210.0
-
-            for (li, keys) in framesByPlane.enumerated() where !keys.isEmpty {
-                let y = layerY[li]
-                struct Placed3DFrame {
-                    let key: String
-                    let members: [SysRenderNode]
-                    let innerCols: Int
-                    let innerRows: Int
-                    let w: Double
-                    let d: Double
-                }
-                let specs: [Placed3DFrame] = keys.map { key in
-                    let members = membersByKey[key] ?? []
-                    let innerCols = members.count <= 2 ? max(1, members.count) : (members.count <= 4 ? 2 : 3)
-                    let innerRows = max(1, Int(ceil(Double(members.count) / Double(innerCols))))
-                    let w = Double(innerCols - 1) * cellX + padX * 2
-                    let d = Double(innerRows - 1) * cellZ + padZ * 2
-                    return Placed3DFrame(key: key, members: members, innerCols: innerCols, innerRows: innerRows, w: w, d: d)
-                }
-
-                let rowMax = specs.count <= 3 ? specs.count : 2
-                let frameRows = Int(ceil(Double(specs.count) / Double(rowMax)))
-                let frameGapZ = 80.0
-                var rowStart = 0
-                var rowZHeights: [Double] = []
-                while rowStart < specs.count {
-                    let rowEnd = min(specs.count, rowStart + rowMax)
-                    let rh = specs[rowStart..<rowEnd].map { $0.d }.max() ?? 120.0
-                    rowZHeights.append(rh)
-                    rowStart = rowEnd
-                }
-                let totalD = rowZHeights.reduce(0, +) + Double(max(0, frameRows - 1)) * frameGapZ
-                maxHalfD = max(maxHalfD, totalD * 0.5 + 54.0)
-
-                var zCursor = -totalD * 0.5
-                rowStart = 0
-                var rIdx = 0
-                while rowStart < specs.count {
-                    let rowEnd = min(specs.count, rowStart + rowMax)
-                    let slice = Array(specs[rowStart..<rowEnd])
-                    let rowD = rowZHeights[rIdx]
-                    let totalW = slice.map { $0.w }.reduce(0, +) + Double(max(0, slice.count - 1)) * frameGapX
-                    maxHalfW = max(maxHalfW, totalW * 0.5 + 54.0)
-
-                    var xCursor = -totalW * 0.5
-                    let zCenter = zCursor + rowD * 0.5
-                    for spec in slice {
-                        let xCenter = xCursor + spec.w * 0.5
-                        let minX = xCursor
-                        let maxX = xCursor + spec.w
-                        let minZ = zCenter - spec.d * 0.5
-                        let maxZ = zCenter + spec.d * 0.5
-
-                        for (idx, node) in spec.members.enumerated() {
-                            let c = idx % spec.innerCols
-                            let r = idx / spec.innerCols
-                            let nx = xCenter + (Double(c) - Double(spec.innerCols - 1) * 0.5) * cellX
-                            let nz = zCenter + (Double(r) - Double(spec.innerRows - 1) * 0.5) * cellZ
-                            result[node.id] = (nx, y, nz, node)
-                        }
-
-                        if let meta = metaByKey[spec.key] {
-                            frames3D.append(Frame3DBox(
-                                key: spec.key,
-                                title: meta.title,
-                                isProject: meta.isProject,
-                                zone: meta.zone,
-                                y: y,
-                                minX: minX,
-                                maxX: maxX,
-                                minZ: minZ,
-                                maxZ: maxZ,
-                                memberIds: Set(spec.members.map { $0.id })
-                            ))
-                        }
-                        xCursor += spec.w + frameGapX
-                    }
-                    zCursor += rowD + frameGapZ
-                    rowStart = rowEnd
-                    rIdx += 1
-                }
-            }
-            return (result, maxHalfW, maxHalfD, frames3D)
-        }
-
-        var groups: [[SysRenderNode]] = [[], [], []]
-        for n in nodes {
-            let li = max(0, min(2, n.layer))
-            groups[li].append(n)
-        }
-        let maxCount = groups.map { $0.count }.max() ?? 1
-        let maxCols = max(1, min(5, maxCount))
-        let maxRows = max(1, Int(ceil(Double(maxCount) / Double(maxCols))))
-        let planeW = max(360.0, Double(maxCols) * 106.0 + 52.0)
-        let planeD = max(210.0, Double(maxRows) * 104.0 + 48.0)
-
-        for (li, group) in groups.enumerated() where !group.isEmpty {
-            let y = layerY[li]
-            let cols = max(1, min(5, group.count))
-            let rows = max(1, Int(ceil(Double(group.count) / Double(cols))))
-            let spanX = planeW * 1.48
-            let spanZ = planeD * 1.15
-            for (idx, node) in group.enumerated() {
-                let c = idx % cols
-                let r = idx / cols
-                let x = cols == 1 ? 0.0 : -spanX * 0.5 + (spanX * Double(c)) / Double(cols - 1)
-                let z = rows == 1 ? 0.0 : -spanZ * 0.5 + (spanZ * Double(r)) / Double(rows - 1)
-                result[node.id] = (x, y, z, node)
+                put(n, in: info.key, label: info.title, colorHex: info.isProject ? accent : zoneColor)
+            } else {
+                put(n, in: "zone:\(n.zone.rawValue)", label: SystemTopology.zoneStyle(n.zone).label, colorHex: zoneColor)
             }
         }
-        return (result, planeW, planeD, frames3D)
+        return (groups, groupOf)
+    }
+
+    private func mapRenderer(
+        nodes: [SysRenderNode],
+        edges: [SysEdge],
+        graph: SysGraph,
+        depth: SystemDrillCrumb,
+        size: CGSize,
+        theme: CosmosTheme,
+        accent: String
+    ) -> SystemMapRenderer {
+        let framed = mapFrames(for: graph, depth: depth, accent: accent)
+        // The map is tilted, so it can be deeper than the canvas is high.
+        let aspect = max(80, size.width - 48) / max(80, size.height - 96) * sin(SystemMapProjection.defaultPitch)
+        let ids = nodes.filter { !$0.isGroup }.map(\.id)
+        var hasher = Hasher()
+        hasher.combine(ids)
+        hasher.combine(framed.groupOf)
+        for g in framed.groups { hasher.combine([g.id, g.label, g.parentId ?? "", g.colorHex]) }
+        for e in edges { hasher.combine([e.from, e.to]) }
+        hasher.combine((aspect * 20).rounded())
+        let map = mapCache.map(key: hasher.finalize()) {
+            SystemMap(nodes: ids, groupOf: framed.groupOf, groups: framed.groups, edges: edges.map { ($0.from, $0.to) }, aspect: aspect)
+        }
+        let projection = SystemMapProjection(
+            map: map,
+            yaw: orbitYaw,
+            pitch: orbitPitch,
+            zoom: zoom,
+            panX: pan3D.width,
+            panY: pan3D.height,
+            viewW: size.width,
+            viewH: size.height
+        )
+        return SystemMapRenderer(map: map, projection: projection, theme: theme, openFrameId: graph.outside?.frameId)
     }
 
     // MARK: - Canvas Rendering
@@ -1033,6 +1055,7 @@ struct SystemArchitectureView: View {
     private func systemCanvas(
         nodes: [SysRenderNode],
         edges: [SysEdge],
+        graph: SysGraph,
         slice: SystemSliceResult?,
         trace: SimulatedTraceResult?,
         depth: SystemDrillCrumb,
@@ -1061,6 +1084,9 @@ struct SystemArchitectureView: View {
 
         return GeometryReader { geo in
             let canvasSize = geo.size
+            let map = view3D
+                ? mapRenderer(nodes: visibleNodes, edges: visibleEdges, graph: graph, depth: depth, size: canvasSize, theme: theme, accent: accent)
+                : nil
 
             TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animateComets)) { timeline in
                 let phase = animateComets ? timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 100.0) : 0.0
@@ -1072,11 +1098,10 @@ struct SystemArchitectureView: View {
                     // 2-tier blueprint drafting grid + radial spotlight in both 2D and 3D
                     drawSysBlueprintGrid(ctx: &ctx, size: size, zoom: view3D ? 1.0 : zoom, pan: activePan, theme: theme, accent: accent)
 
-                    if view3D {
+                    if let map {
                         draw3DScene(
                             ctx: &ctx,
-                            size: size,
-                            nodes: visibleNodes,
+                            map: map,
                             edges: visibleEdges,
                             nodeMap: nodeMap,
                             trace: trace,
@@ -1094,6 +1119,7 @@ struct SystemArchitectureView: View {
                             size: size,
                             nodes: visibleNodes,
                             edges: visibleEdges,
+                            outside: slice == nil ? graph.outside : nil,
                             nodeMap: nodeMap,
                             trace: trace,
                             hoverNeighbors: hoverNeighbors,
@@ -1111,7 +1137,7 @@ struct SystemArchitectureView: View {
             .onContinuousHover { phase in
                 switch phase {
                 case .active(let loc):
-                    let hit = hitTest(loc: loc, nodes: visibleNodes, size: canvasSize)
+                    let hit = hitTest(loc: loc, nodes: visibleNodes, map: map)
                     hoveredNodeId = hit?.id
                 case .ended:
                     hoveredNodeId = nil
@@ -1122,7 +1148,7 @@ struct SystemArchitectureView: View {
                     .onChanged { val in
                         if !view3D {
                             if draggingNodeId == nil && dragBasePan == nil {
-                                if let hit = hitTest(loc: val.startLocation, nodes: visibleNodes, size: canvasSize) {
+                                if let hit = hitTest(loc: val.startLocation, nodes: visibleNodes, map: map) {
                                     draggingNodeId = hit.id
                                     dragNodeBaseOffset = nodeOffsets[hit.id] ?? .zero
                                 } else {
@@ -1138,10 +1164,20 @@ struct SystemArchitectureView: View {
                                 pan2D = CGSize(width: base.width + val.translation.width, height: base.height + val.translation.height)
                             }
                         } else {
-                            if dragBaseOrbit == nil { dragBaseOrbit = (orbitYaw, orbitPitch) }
-                            if let base = dragBaseOrbit {
+                            // Shift-drag moves the map, a plain drag turns it.
+                            if dragBaseOrbit == nil && dragBasePan == nil {
+                                if NSEvent.modifierFlags.contains(.shift) {
+                                    dragBasePan = pan3D
+                                } else {
+                                    dragBaseOrbit = (orbitYaw, orbitPitch)
+                                }
+                            }
+                            if let base = dragBasePan {
+                                pan3D = CGSize(width: base.width + val.translation.width, height: base.height + val.translation.height)
+                            } else if let base = dragBaseOrbit {
                                 orbitYaw = base.yaw + val.translation.width * 0.008
-                                orbitPitch = min(1.25, max(-1.15, base.pitch + val.translation.height * 0.007))
+                                let range = SystemMapProjection.pitchRange
+                                orbitPitch = min(range.upperBound, max(range.lowerBound, base.pitch + val.translation.height * 0.007))
                             }
                         }
                     }
@@ -1153,14 +1189,14 @@ struct SystemArchitectureView: View {
                     }
             )
             .onTapGesture(count: 2) { loc in
-                if let hit = hitTest(loc: loc, nodes: visibleNodes, size: canvasSize) {
+                if let hit = hitTest(loc: loc, nodes: visibleNodes, map: map) {
                     drillIntoNode(hit, depth: depth)
                 } else {
                     selectedNodeId = nil
                 }
             }
             .onTapGesture(count: 1) { loc in
-                if let hit = hitTest(loc: loc, nodes: visibleNodes, size: canvasSize) {
+                if let hit = hitTest(loc: loc, nodes: visibleNodes, map: map) {
                     selectedNodeId = hit.id
                     if NSEvent.modifierFlags.contains(.shift) {
                         if sliceSeeds.contains(hit.id) { sliceSeeds.remove(hit.id) } else { sliceSeeds.insert(hit.id) }
@@ -1215,8 +1251,7 @@ struct SystemArchitectureView: View {
 
     private func draw3DScene(
         ctx: inout GraphicsContext,
-        size: CGSize,
-        nodes: [SysRenderNode],
+        map: SystemMapRenderer,
         edges: [SysEdge],
         nodeMap: [String: SysRenderNode],
         trace: SimulatedTraceResult?,
@@ -1228,229 +1263,40 @@ struct SystemArchitectureView: View {
         theme: CosmosTheme,
         accent: String
     ) {
-        let cx = size.width * 0.5 + pan3D.width
-        let cy = size.height * 0.5 + 10.0 + pan3D.height
-        let layerY: [Double] = [-165.0, 0.0, 165.0]
-        let layout3D = compute3DPositions(nodes: nodes, isSystem: depth.isSystem)
-        let planeW = layout3D.planeW
-        let planeD = layout3D.planeD
-        let isFocused = (hoveredNodeId != nil || selectedNodeId != nil || trace != nil)
-        let planeColors = ["#FACC15", accent, "#34D399"]
-        let layerNames: [String]
-        switch depth {
-        case .system:
-            layerNames = (groupBy == .projects)
-                ? ["Clients, Ops & Edge", "Project Compute & Services", "Queues, Data, SaaS & IaC"]
-                : ["Edge & Clients", "Core Services", "Data & External"]
-        case .internals:
-            layerNames = ["Triggers & Routes", "Handlers & Logic", "Bindings & Storage"]
-        case .logic:
-            layerNames = ["Entry & Inputs", "Branches & Steps", "Effects & Return"]
-        }
-
-        // 1. Hologram Planes
-        for li in [2, 1, 0] {
-            let y = layerY[li]
-            let pColor = Color(hex: planeColors[li])
-            let c0 = project3D(x: -planeW, y: y, z: -planeD, yaw: orbitYaw, pitch: orbitPitch, zoom: zoom, cx: cx, cy: cy)
-            let c1 = project3D(x: planeW, y: y, z: -planeD, yaw: orbitYaw, pitch: orbitPitch, zoom: zoom, cx: cx, cy: cy)
-            let c2 = project3D(x: planeW, y: y, z: planeD, yaw: orbitYaw, pitch: orbitPitch, zoom: zoom, cx: cx, cy: cy)
-            let c3 = project3D(x: -planeW, y: y, z: planeD, yaw: orbitYaw, pitch: orbitPitch, zoom: zoom, cx: cx, cy: cy)
-
-            var planePath = Path()
-            planePath.move(to: CGPoint(x: c0.sx, y: c0.sy))
-            planePath.addLine(to: CGPoint(x: c1.sx, y: c1.sy))
-            planePath.addLine(to: CGPoint(x: c2.sx, y: c2.sy))
-            planePath.addLine(to: CGPoint(x: c3.sx, y: c3.sy))
-            planePath.closeSubpath()
-
-            let grad = Gradient(colors: [
-                pColor.opacity(theme.isLight ? 0.08 : 0.095),
-                pColor.opacity(theme.isLight ? 0.02 : 0.025)
-            ])
-            ctx.fill(planePath, with: .linearGradient(grad, startPoint: CGPoint(x: c0.sx, y: c0.sy), endPoint: CGPoint(x: c2.sx, y: c2.sy)))
-
-            var gridPath = Path()
-            for gx in -2...2 {
-                let xVal = (Double(gx) / 3.0) * planeW
-                let a = project3D(x: xVal, y: y, z: -planeD, yaw: orbitYaw, pitch: orbitPitch, zoom: zoom, cx: cx, cy: cy)
-                let b = project3D(x: xVal, y: y, z: planeD, yaw: orbitYaw, pitch: orbitPitch, zoom: zoom, cx: cx, cy: cy)
-                gridPath.move(to: CGPoint(x: a.sx, y: a.sy))
-                gridPath.addLine(to: CGPoint(x: b.sx, y: b.sy))
-            }
-            for gz in -1...1 {
-                let zVal = (Double(gz) / 2.0) * planeD
-                let a = project3D(x: -planeW, y: y, z: zVal, yaw: orbitYaw, pitch: orbitPitch, zoom: zoom, cx: cx, cy: cy)
-                let b = project3D(x: planeW, y: y, z: zVal, yaw: orbitYaw, pitch: orbitPitch, zoom: zoom, cx: cx, cy: cy)
-                gridPath.move(to: CGPoint(x: a.sx, y: a.sy))
-                gridPath.addLine(to: CGPoint(x: b.sx, y: b.sy))
-            }
-            ctx.stroke(gridPath, with: .color(pColor.opacity(0.14)), lineWidth: 0.8)
-            ctx.stroke(planePath, with: .color(pColor.opacity(theme.isLight ? 0.42 : 0.36)), lineWidth: 1.4)
-
-            ctx.draw(
-                Text(layerNames[li].uppercased())
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(theme.isLight ? Color(hex: "#334155") : Color(hex: "#E2E8F0").opacity(0.84)),
-                at: CGPoint(x: c0.sx + 10, y: c0.sy + 6),
-                anchor: .topLeading
-            )
-
-            // Draw perspective-projected Project / Shared Frame pads on this plane
-            for frame in layout3D.frames where abs(frame.y - y) < 1 {
-                let fc0 = project3D(x: frame.minX, y: y, z: frame.minZ, yaw: orbitYaw, pitch: orbitPitch, zoom: zoom, cx: cx, cy: cy)
-                let fc1 = project3D(x: frame.maxX, y: y, z: frame.minZ, yaw: orbitYaw, pitch: orbitPitch, zoom: zoom, cx: cx, cy: cy)
-                let fc2 = project3D(x: frame.maxX, y: y, z: frame.maxZ, yaw: orbitYaw, pitch: orbitPitch, zoom: zoom, cx: cx, cy: cy)
-                let fc3 = project3D(x: frame.minX, y: y, z: frame.maxZ, yaw: orbitYaw, pitch: orbitPitch, zoom: zoom, cx: cx, cy: cy)
-
-                var fPath = Path()
-                fPath.move(to: CGPoint(x: fc0.sx, y: fc0.sy))
-                fPath.addLine(to: CGPoint(x: fc1.sx, y: fc1.sy))
-                fPath.addLine(to: CGPoint(x: fc2.sx, y: fc2.sy))
-                fPath.addLine(to: CGPoint(x: fc3.sx, y: fc3.sy))
-                fPath.closeSubpath()
-
-                let fColor = frame.isProject ? Color(hex: accent) : Color(hex: SystemTopology.zoneStyle(frame.zone).colorHex)
-                let inFocus = !isFocused || frame.memberIds.contains { (trace == nil || trace!.nodeSet.contains($0)) && (hoverNeighbors.isEmpty || hoverNeighbors.contains($0)) }
-                let fAlpha = inFocus ? 1.0 : 0.28
-
-                ctx.fill(fPath, with: .color(fColor.opacity((frame.isProject ? 0.11 : 0.065) * fAlpha)))
-                if frame.isProject {
-                    ctx.stroke(fPath, with: .color(fColor.opacity(0.62 * fAlpha)), lineWidth: 1.5)
-                } else {
-                    ctx.stroke(fPath, with: .color(fColor.opacity(0.38 * fAlpha)), style: StrokeStyle(lineWidth: 1.15, dash: [6, 4]))
-                }
-                let fTitle = frame.title.uppercased()
-                let avgScale = (fc0.scale + fc1.scale) * 0.5
-                drawSysPillLabel(
-                    ctx: &ctx,
-                    text: fTitle,
-                    center: CGPoint(x: (fc0.sx + fc1.sx) * 0.5, y: min(fc0.sy, fc1.sy) - 4),
-                    textColor: fColor.opacity(0.96 * fAlpha),
-                    bgColor: Color(hex: theme.panelHex).opacity(0.92 * fAlpha),
-                    borderColor: fColor.opacity(0.55 * fAlpha),
-                    fontSize: max(7.0, min(9.5, 8.2 * avgScale))
-                )
-            }
-        }
-
-        // 2. 3D Arcing Conduits + Arrowheads + Comets (calm at rest, rich on hover/select/trace)
-        let pos3D = layout3D.pos
-        for (edgeIdx, e) in edges.enumerated() {
-            guard let a = pos3D[e.from], let b = pos3D[e.to] else { continue }
-            let sameLayer = abs(a.y3 - b.y3) < 1
-            let sameFrame: Bool = {
-                if depth.isSystem && groupBy == .projects {
-                    return projectFrameInfo(for: a.node).key == projectFrameInfo(for: b.node).key
-                }
-                return a.node.subgraphId != nil && a.node.subgraphId == b.node.subgraphId
-            }()
-            let midX = (a.x3 + b.x3) * 0.5
-            let midY = (a.y3 + b.y3) * 0.5 - (sameLayer ? 48.0 : 26.0)
-            let midZ = (a.z3 + b.z3) * 0.5 + (sameLayer ? 18.0 : 0.0)
-
+        let isFocused = hoveredNodeId != nil || selectedNodeId != nil || trace != nil
+        let focusId = hoveredNodeId ?? selectedNodeId
+        let styles = edges.map { e -> MapEdgeStyle in
             let inTrace = trace == nil || trace!.edgeIds.contains(e.id)
-            let inHover = hoverNeighbors.isEmpty || (hoverNeighbors.contains(e.from) && hoverNeighbors.contains(e.to))
-            let isEdgeHighlighted = isFocused && inTrace && inHover
-            let isAsync = e.kind == "async" || a.node.role == .queue || b.node.role == .queue
-            let edgeColor = sysEdgeColor(kind: isAsync ? "async" : e.kind, accent: accent)
-            let alpha: Double
-            if isEdgeHighlighted {
-                alpha = 0.94
-            } else if isFocused {
-                alpha = 0.075
-            } else {
-                alpha = sameFrame ? 0.22 : 0.48
-            }
-
-            var arcPath = Path()
-            let steps = 16
-            var midPt = CGPoint.zero
-            var startPt = CGPoint.zero
-            var endPt = CGPoint.zero
-            var prevPt = CGPoint.zero
-
-            for s in 0...steps {
-                let u = Double(s) / Double(steps)
-                let inv = 1.0 - u
-                let wx = inv * inv * a.x3 + 2.0 * inv * u * midX + u * u * b.x3
-                let wy = inv * inv * a.y3 + 2.0 * inv * u * midY + u * u * b.y3
-                let wz = inv * inv * a.z3 + 2.0 * inv * u * midZ + u * u * b.z3
-                let pt = project3D(x: wx, y: wy, z: wz, yaw: orbitYaw, pitch: orbitPitch, zoom: zoom, cx: cx, cy: cy)
-                let cg = CGPoint(x: pt.sx, y: pt.sy)
-                if s == 0 {
-                    arcPath.move(to: cg)
-                    startPt = cg
-                } else {
-                    arcPath.addLine(to: cg)
-                }
-                if s == steps / 2 { midPt = cg }
-                if s == steps - 1 { prevPt = cg }
-                if s == steps { endPt = cg }
-            }
-
-            if isEdgeHighlighted {
-                ctx.stroke(arcPath, with: .color(edgeColor.opacity(0.28)), lineWidth: 5.5)
-            }
-            let baseLineW: Double = isEdgeHighlighted ? 2.4 : (sameFrame ? 1.05 : 1.45)
-            if isAsync {
-                ctx.stroke(arcPath, with: .color(edgeColor.opacity(alpha)), style: StrokeStyle(lineWidth: baseLineW, dash: [6, 4]))
-            } else {
-                ctx.stroke(arcPath, with: .color(edgeColor.opacity(alpha)), lineWidth: baseLineW)
-            }
-
-            if !isFocused || isEdgeHighlighted {
-                let angle = atan2(endPt.y - prevPt.y, endPt.x - prevPt.x)
-                drawSysArrowHead(ctx: &ctx, tip: endPt, angle: angle, color: edgeColor.opacity(alpha), size: isEdgeHighlighted ? 8.0 : 6.2)
-            }
-
-            if animateComets && (isEdgeHighlighted || (!isFocused && !sameFrame)) {
-                let t = (phase * 0.40 + Double(edgeIdx) * 0.19).truncatingRemainder(dividingBy: 1.0)
-                drawSysQuadComet(ctx: &ctx, p0: startPt, c: midPt, p1: endPt, t: t, color: edgeColor)
-            }
-
-            if let lbl = e.label, !lbl.isEmpty, isEdgeHighlighted {
-                drawSysPillLabel(
-                    ctx: &ctx,
-                    text: lbl,
-                    center: CGPoint(x: midPt.x, y: midPt.y - 6),
-                    textColor: Color(hex: theme.textPrimaryHex),
-                    bgColor: Color(hex: theme.panelHex).opacity(0.95),
-                    borderColor: edgeColor.opacity(0.65)
-                )
-            }
+            let inHover = focusId == nil || e.from == focusId || e.to == focusId
+            let strong = isFocused && inTrace && inHover
+            let isAsync = e.kind == "async" || nodeMap[e.from]?.role == .queue || nodeMap[e.to]?.role == .queue
+            return MapEdgeStyle(
+                from: e.from,
+                to: e.to,
+                label: e.label,
+                color: sysEdgeColor(kind: isAsync ? "async" : e.kind, accent: accent),
+                dashed: isAsync,
+                alpha: strong ? 0.95 : (isFocused ? 0.12 : 0.6),
+                strong: strong
+            )
         }
-
-        // 3. Depth-sorted 3D Node Cards
-        let projectedNodes = pos3D.values.map { item -> (node: SysRenderNode, proj: Projected3D) in
-            (item.node, project3D(x: item.x3, y: item.y3, z: item.z3, yaw: orbitYaw, pitch: orbitPitch, zoom: zoom, cx: cx, cy: cy))
-        }.sorted { $0.proj.depth > $1.proj.depth }
-
-        for item in projectedNodes {
-            let n = item.node
-            let p = item.proj
-            let w = (n.role == .decision ? 156.0 : 168.0) * p.scale
-            let h = (n.role == .decision ? 62.0 : 60.0) * p.scale
-            let rect = CGRect(x: p.sx - w * 0.5, y: p.sy - h * 0.5, width: w, height: h)
-
+        map.draw(ctx: &ctx, edges: styles, phase: animateComets ? phase : nil, animateAll: !isFocused) { ctx, card in
+            guard let n = nodeMap[card.id] else { return }
             let matchesFilter = q.isEmpty || n.label.lowercased().contains(q) || n.subtitle.lowercased().contains(q) || n.zone.rawValue.contains(q) || n.role.rawValue.contains(q)
             let inTrace = trace == nil || trace!.nodeSet.contains(n.id)
             let inHover = hoverNeighbors.isEmpty || hoverNeighbors.contains(n.id)
-            let alpha = (matchesFilter && inTrace && inHover) ? 1.0 : 0.22
-            let isSel = (n.id == selectedNodeId) || sliceSeeds.contains(n.id)
-            let isTraceHead = isCurrentTraceHead(trace: trace, nodeId: n.id)
-
             drawSysNodeShape(
                 ctx: &ctx,
                 node: n,
-                rect: rect,
-                scale: p.scale,
-                alpha: alpha,
-                isSelected: isSel,
+                rect: card.rect,
+                scale: card.scale,
+                alpha: (matchesFilter && inTrace && inHover) ? 1.0 : 0.22,
+                isSelected: n.id == selectedNodeId || sliceSeeds.contains(n.id),
                 isHovered: hoveredNodeId == n.id,
-                isTraceHead: isTraceHead,
+                isTraceHead: isCurrentTraceHead(trace: trace, nodeId: n.id),
                 theme: theme,
-                accent: accent
+                accent: accent,
+                isCompact: card.scale < 0.72
             )
         }
     }
@@ -1460,6 +1306,7 @@ struct SystemArchitectureView: View {
         size: CGSize,
         nodes: [SysRenderNode],
         edges: [SysEdge],
+        outside: SysOutside?,
         nodeMap: [String: SysRenderNode],
         trace: SimulatedTraceResult?,
         hoverNeighbors: Set<String>,
@@ -1477,7 +1324,17 @@ struct SystemArchitectureView: View {
 
         // Project / Subgraph / Zone container boxes at L0/L1 2D
         let isFocused = (hoveredNodeId != nil || selectedNodeId != nil || trace != nil)
-        if !depth.isLogic && !nodes.isEmpty {
+        if let outside {
+            let box = Path(roundedRect: outside.box, cornerRadius: 18)
+            ctx.fill(box, with: .color(Color(hex: accent).opacity(0.05)))
+            ctx.stroke(box, with: .color(Color(hex: accent).opacity(0.6)), lineWidth: 1.6)
+            ctx.draw(
+                Text(outside.frameLabel)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(Color(hex: theme.textPrimaryHex)),
+                in: CGRect(x: outside.box.minX + 18, y: outside.box.minY + 14, width: outside.box.width - 36, height: 20)
+            )
+        } else if !depth.isLogic && !nodes.isEmpty {
             let hasProjectFrames = depth.isSystem && groupBy == .projects
             let hasSubgraphs = depth.isSystem && groupBy == .zones && nodes.contains { $0.subgraphId != nil }
             if hasProjectFrames || hasSubgraphs {
@@ -1564,6 +1421,10 @@ struct SystemArchitectureView: View {
 
         // Smart edge port routing with vertical/horizontal Bezier handles, dashed async/queue edges, arrowheads & comets
         for (edgeIdx, e) in edges.enumerated() {
+            if let outside, e.from == outside.frameId || e.to == outside.frameId {
+                drawOutsideEdge(e, index: edgeIdx, outside: outside, nodeMap: nodeMap, isFocused: isFocused, phase: animateComets ? phase : nil, ctx: &ctx, theme: theme, accent: accent)
+                continue
+            }
             guard let s = nodeMap[e.from], let t = nodeMap[e.to] else { continue }
             let sMid = CGPoint(x: s.x + s.width * 0.5, y: s.y + s.height * 0.5)
             let tMid = CGPoint(x: t.x + t.width * 0.5, y: t.y + t.height * 0.5)
@@ -1686,6 +1547,56 @@ struct SystemArchitectureView: View {
                 isTraceHead: isTraceHead,
                 theme: theme,
                 accent: accent
+            )
+        }
+    }
+
+    /// Connects the frame of the opened project with a card beside it.
+    private func drawOutsideEdge(
+        _ e: SysEdge,
+        index: Int,
+        outside: SysOutside,
+        nodeMap: [String: SysRenderNode],
+        isFocused: Bool,
+        phase: Double?,
+        ctx: inout GraphicsContext,
+        theme: CosmosTheme,
+        accent: String
+    ) {
+        let leavesFrame = e.from == outside.frameId
+        guard let card = nodeMap[leavesFrame ? e.to : e.from] else { return }
+        let isLeft = card.x < outside.box.minX
+        let atCard = CGPoint(x: isLeft ? card.x + card.width : card.x, y: card.y + card.height / 2)
+        let atFrame = CGPoint(
+            x: isLeft ? outside.box.minX : outside.box.maxX,
+            y: min(max(atCard.y, outside.box.minY + 16), outside.box.maxY - 16)
+        )
+        let start = leavesFrame ? atFrame : atCard
+        let end = leavesFrame ? atCard : atFrame
+        let reach = (end.x - start.x) * 0.45
+        let c1 = CGPoint(x: start.x + reach, y: start.y)
+        let c2 = CGPoint(x: end.x - reach, y: end.y)
+        let isStrong = card.id == hoveredNodeId || card.id == selectedNodeId
+        let isAsync = e.kind == "async" || card.role == .queue
+        let color = sysEdgeColor(kind: isAsync ? "async" : e.kind, accent: accent)
+        let alpha = isStrong ? 0.95 : (isFocused ? 0.2 : 0.6)
+        var path = Path()
+        path.move(to: start)
+        path.addCurve(to: end, control1: c1, control2: c2)
+        ctx.stroke(path, with: .color(color.opacity(alpha)), style: StrokeStyle(lineWidth: isStrong ? 2.4 : 1.5, dash: isAsync ? [6, 4] : []))
+        drawSysArrowHead(ctx: &ctx, tip: end, angle: end.x > start.x ? 0 : Double.pi, color: color.opacity(alpha), size: isStrong ? 8.0 : 6.5)
+        if let phase, isStrong || !isFocused {
+            let u = (phase * 0.38 + Double(index) * 0.17).truncatingRemainder(dividingBy: 1.0)
+            drawSysBezierComet(ctx: &ctx, p0: start, c1: c1, c2: c2, p1: end, t: u, color: color)
+        }
+        if let label = e.label, !label.isEmpty, isStrong || !isFocused {
+            drawSysPillLabel(
+                ctx: &ctx,
+                text: truncate(label, max: 24),
+                center: CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2),
+                textColor: Color(hex: theme.textPrimaryHex),
+                bgColor: Color(hex: theme.panelHex).opacity(0.95),
+                borderColor: color.opacity(0.65)
             )
         }
     }
@@ -1829,7 +1740,8 @@ struct SystemArchitectureView: View {
         isHovered: Bool,
         isTraceHead: Bool,
         theme: CosmosTheme,
-        accent: String
+        accent: String,
+        isCompact: Bool = false
     ) {
         let nColor = Color(hex: n.colorHex)
         let borderColor = isTraceHead ? Color(hex: theme.goldHex) : (isSelected ? Color(hex: accent) : (isHovered ? Color.white.opacity(0.8) : nColor))
@@ -1916,10 +1828,33 @@ struct SystemArchitectureView: View {
             ctx.stroke(Path(roundedRect: glow, cornerRadius: 12 * scale), with: .color(borderColor.opacity(0.35)), lineWidth: 4 * scale)
         }
 
+        // Small cards show only the icon and the name, in larger text.
+        if isCompact {
+            let inset = (n.role == .queue || n.role == .client ? 18.0 : 10.0) * scale
+            let middle = rect.midY + (n.role == .database ? 5 * scale : 0)
+            let icon = 24 * scale
+            var symbol = ctx.resolve(Image(systemName: SystemTopology.systemSymbolName(for: n.icon)))
+            symbol.shading = .color(nColor.opacity(0.95 * alpha))
+            ctx.draw(symbol, in: CGRect(x: rect.minX + inset, y: middle - icon / 2, width: icon, height: icon))
+            // "Caddy · reverse proxy": the first part is the name.
+            let name = n.label.components(separatedBy: " · ").first ?? n.label
+            let fontSize = max(14, min(21, 10.5 / max(0.01, scale))) * scale
+            let text = ctx.resolve(
+                Text(name)
+                    .font(.system(size: fontSize, weight: .semibold))
+                    .foregroundColor(Color(hex: theme.textPrimaryHex).opacity(alpha))
+            )
+            let left = rect.minX + inset + icon + 7 * scale
+            let space = CGSize(width: max(10, rect.maxX - inset - left), height: rect.height - 8 * scale)
+            let size = text.measure(in: space)
+            ctx.draw(text, in: CGRect(x: left, y: middle - size.height / 2, width: space.width, height: size.height))
+            return
+        }
+
         guard scale > 0.42 else { return }
 
         // Role/tech header micro-tag
-        let microTag = SystemTopology.displayTag(role: n.role, icon: n.icon, zone: n.zone)
+        let microTag = n.tag ?? SystemTopology.displayTag(role: n.role, icon: n.icon, zone: n.zone)
         ctx.draw(
             Text(microTag)
                 .font(.system(size: max(6.5, 7.8 * scale), weight: .bold, design: .monospaced))
@@ -2128,8 +2063,21 @@ struct SystemArchitectureView: View {
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.09), lineWidth: 1))
     }
 
+    private func connections(of node: SysRenderNode, nodes: [SysRenderNode], edges: [SysEdge]) -> [InfraConnection] {
+        let labels = Dictionary(nodes.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
+        return edges.compactMap { e -> InfraConnection? in
+            guard e.from == node.id || e.to == node.id else { return nil }
+            let isOutgoing = e.from == node.id
+            let otherId = isOutgoing ? e.to : e.from
+            guard let otherLabel = labels[otherId] else { return nil }
+            return InfraConnection(id: e.id, otherId: otherId, otherLabel: otherLabel, label: e.label ?? "", isOutgoing: isOutgoing)
+        }
+    }
+
     private func floatingSelectionCard(
         node: SysRenderNode,
+        nodes: [SysRenderNode],
+        edges: [SysEdge],
         depth: SystemDrillCrumb,
         trace: SimulatedTraceResult?,
         theme: CosmosTheme,
@@ -2152,7 +2100,7 @@ struct SystemArchitectureView: View {
                     Text(node.label)
                         .font(.system(size: 12.5, weight: .bold))
                         .foregroundColor(Color(hex: theme.textPrimaryHex))
-                    Text("\(node.role.rawValue.uppercased()) · \(node.zoneLabel)")
+                    Text("\(node.tag ?? node.role.rawValue.uppercased()) · \(node.zoneLabel)")
                         .font(.system(size: 9.5, design: .monospaced))
                         .foregroundColor(Color(hex: node.colorHex))
                 }
@@ -2178,6 +2126,21 @@ struct SystemArchitectureView: View {
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundColor(Color(hex: theme.textMutedHex))
                     .lineLimit(2)
+            }
+
+            if !depth.isLogic {
+                InfraDetailsView(
+                    component: node.infra,
+                    connections: connections(of: node, nodes: nodes, edges: edges),
+                    theme: theme,
+                    accent: accent,
+                    onSelect: { selectedNodeId = $0 },
+                    onCopy: { place in
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(place, forType: .string)
+                        store.showToast("Copied \(place)")
+                    }
+                )
             }
 
             if let snippet = node.codeSnippet, !snippet.isEmpty {
@@ -2220,9 +2183,11 @@ struct SystemArchitectureView: View {
                         .buttonStyle(.borderedProminent)
                         .controlSize(.mini)
                 }
-                Button("Journey") { openJourneyForNode(node, depth: depth) }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                if node.infra == nil {
+                    Button("Journey") { openJourneyForNode(node, depth: depth) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                }
                 Button("Trace") {
                     selectedNodeId = node.id
                     traceActive = true
@@ -2686,21 +2651,25 @@ struct SystemArchitectureView: View {
         }
     }
 
-    private func buildRenderGraph(depth: SystemDrillCrumb, archDoc: DiscoveredArchDoc?) -> (nodes: [SysRenderNode], edges: [SysEdge]) {
-        var result: (nodes: [SysRenderNode], edges: [SysEdge])
+    private func buildRenderGraph(depth: SystemDrillCrumb, archDoc: DiscoveredArchDoc?) -> SysGraph {
+        var result: SysGraph
         switch depth {
         case .system:
             result = buildL0Graph(archDoc: archDoc)
         case .internals:
-            guard let internals else { return ([], []) }
-            result = layoutLayeredLogicNodes(internals.nodes, edges: internals.edges, zone: internals.zone ?? .local, useDag2D: false)
+            guard let internals else { return SysGraph() }
+            let inner = layoutLayeredLogicNodes(internals.nodes, edges: internals.edges, zone: internals.zone ?? .local, useDag2D: false)
+            result = SysGraph(nodes: inner.0, edges: inner.1)
+            styleBindings(&result.nodes, internals: internals)
+            addOutside(to: &result, depth: depth, archDoc: archDoc)
         case .logic:
             if flowSource == .aiFlow, let ai = aiFlowCache {
-                result = (ai.nodes, ai.edges)
+                result = SysGraph(nodes: ai.nodes, edges: ai.edges)
             } else if let logicFlow {
-                result = layoutLayeredLogicNodes(logicFlow.nodes, edges: logicFlow.edges, zone: .local, useDag2D: !view3D)
+                let flow = layoutLayeredLogicNodes(logicFlow.nodes, edges: logicFlow.edges, zone: .local, useDag2D: !view3D)
+                result = SysGraph(nodes: flow.0, edges: flow.1)
             } else {
-                result = ([], [])
+                result = SysGraph()
             }
         }
 
@@ -2712,11 +2681,86 @@ struct SystemArchitectureView: View {
                     result.nodes[i].y += off.height
                 }
             }
+            for i in result.outside?.nodes.indices ?? 0..<0 {
+                if let off = nodeOffsets[result.outside!.nodes[i].id] {
+                    result.outside!.nodes[i].x += off.width
+                    result.outside!.nodes[i].y += off.height
+                }
+            }
         }
         return result
     }
 
-    private func buildL0Graph(archDoc: DiscoveredArchDoc?) -> (nodes: [SysRenderNode], edges: [SysEdge]) {
+    /// Adds the system around an opened project: all of it in 3D, the cards it is connected to in 2D.
+    private func addOutside(to graph: inout SysGraph, depth: SystemDrillCrumb, archDoc: DiscoveredArchDoc?) {
+        guard case .internals(let label, let repoPath, let elementName, let scopePath) = depth, !graph.nodes.isEmpty else { return }
+        let system = buildL0Graph(archDoc: archDoc)
+        let cards = system.nodes.filter { !$0.isGroup }
+        let key = normalizeProjectPathKey(repoPath)
+        let inRepo = cards.filter { $0.repoPath.map(normalizeProjectPathKey) == key }
+        func isNamed(_ n: SysRenderNode) -> Bool { n.label == elementName || n.label == label }
+        guard let opened = inRepo.first(where: isNamed)
+            ?? cards.first(where: isNamed)
+            ?? (inRepo.count == 1 ? inRepo[0] : inRepo.first(where: { $0.scopePath == scopePath })) else { return }
+
+        func out(_ id: String) -> String { "out:\(id)" }
+        let frameId = out(opened.id)
+        var edges = system.edges.filter { $0.from != $0.to }.map {
+            SysEdge(id: out($0.id), from: out($0.from), to: out($0.to), label: $0.label, kind: $0.kind)
+        }
+        var nodes = system.nodes.filter { $0.id != opened.id }.map { n -> SysRenderNode in
+            var copy = n
+            copy.id = out(n.id)
+            copy.outsideId = n.id
+            copy.subgraphId = n.subgraphId.map(out)
+            return copy
+        }
+        var groups = system.groups.map { MapGroup(id: out($0.id), label: $0.label, parentId: $0.parentId.map(out), colorHex: $0.colorHex) }
+        let parent = opened.subgraphId.map(out)
+        if let parent, !groups.contains(where: { $0.id == parent }) {
+            groups.append(MapGroup(id: parent, label: opened.subgraphLabel ?? opened.zoneLabel, colorHex: SystemTopology.zoneStyle(opened.zone).colorHex))
+        }
+        groups.append(MapGroup(id: frameId, label: opened.label, parentId: parent, colorHex: opened.colorHex))
+        if view3D {
+            graph.outside = SysOutside(nodes: nodes, edges: edges, groups: groups, frameId: frameId, frameLabel: opened.label)
+            return
+        }
+
+        edges = edges.filter { $0.from == frameId || $0.to == frameId }
+        let callers = Set(edges.map(\.from)).subtracting([frameId])
+        let near = callers.union(edges.map(\.to))
+        nodes = nodes.filter { near.contains($0.id) }
+        guard !nodes.isEmpty else { return }
+
+        // Callers on the left, what the project uses on the right, its contents framed in the middle.
+        let gap = 170.0
+        let step = 92.0
+        let left = 60.0
+        let minX = graph.nodes.map(\.x).min()!
+        let maxX = graph.nodes.map { $0.x + $0.width }.max()!
+        let minY = graph.nodes.map(\.y).min()!
+        let maxY = graph.nodes.map { $0.y + $0.height }.max()!
+        let leftCount = nodes.filter { callers.contains($0.id) }.count
+        let height = max(maxY - minY + 92, Double(max(leftCount, nodes.count - leftCount)) * step)
+        let boxX = left + (leftCount > 0 ? SystemMap.cardW + gap : 0)
+        let box = CGRect(x: boxX, y: 64 + (height - (maxY - minY + 92)) / 2, width: maxX - minX + 72, height: maxY - minY + 92)
+        for i in graph.nodes.indices {
+            graph.nodes[i].x += box.minX + 36 - minX
+            graph.nodes[i].y += box.minY + 58 - minY
+        }
+        for isLeft in [true, false] {
+            let side = nodes.indices.filter { callers.contains(nodes[$0].id) == isLeft }
+            for (row, i) in side.enumerated() {
+                nodes[i].x = isLeft ? left : box.maxX + gap
+                nodes[i].y = box.midY + (Double(row) - Double(side.count - 1) / 2) * step - nodes[i].height / 2
+            }
+        }
+        graph.outside = SysOutside(nodes: nodes, edges: edges, groups: groups, frameId: frameId, frameLabel: opened.label, box: box)
+    }
+
+    private func buildL0Graph(archDoc: DiscoveredArchDoc?) -> SysGraph {
+        if showsDetected(archDoc), let inventory { return buildDetectedGraph(inventory) }
+
         // Use docs/architecture.md or docs/system-map.md when valid and not hijacking a multi-project workspace
         if let doc = archDoc, !doc.isSingleSubprojectHijack,
            let block = DocSurgicalSplicer.findMermaidBlocks(in: doc.content).first {
@@ -2724,7 +2768,43 @@ struct SystemArchitectureView: View {
             if !parsed.nodes.isEmpty {
                 let projects = store.activeWorkspaceProjects
                 let subgraphLabels = Dictionary(parsed.subgraphs.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
+                let groups = parsed.subgraphs.map { g -> (group: MapGroup, zone: ExecutionZone) in
+                    let label = SystemTopology.splitRichLabel(parsed.zones[g.id]?.label ?? g.label).title
+                    let zone = parsed.zones[g.id]?.kind ?? SystemTopology.normalizeZoneKind(g.label) ?? SystemTopology.inferExecutionZone(label: label)
+                    return (MapGroup(id: g.id, label: label, parentId: g.parentId, colorHex: SystemTopology.zoneStyle(zone).colorHex), zone)
+                }
+                let groupById = Dictionary(groups.map { ($0.group.id, $0) }, uniquingKeysWith: { first, _ in first })
                 var nodes: [SysRenderNode] = parsed.nodes.map { pn in
+                    // An arrow can point at a whole frame.
+                    if let g = groupById[pn.id] {
+                        let style = SystemTopology.zoneStyle(g.zone)
+                        return SysRenderNode(
+                            id: pn.id,
+                            label: g.group.label,
+                            subtitle: "everything in this group",
+                            layer: 1,
+                            role: .service,
+                            zone: g.zone,
+                            zoneLabel: style.label,
+                            subgraphId: g.group.parentId,
+                            subgraphLabel: g.group.parentId.flatMap { groupById[$0]?.group.label },
+                            icon: .service,
+                            colorHex: style.colorHex,
+                            repoPath: nil,
+                            scopePath: nil,
+                            filePath: nil,
+                            lineStart: nil,
+                            lineEnd: nil,
+                            codeSnippet: nil,
+                            bindings: [],
+                            drillTarget: nil,
+                            conditionExpr: nil,
+                            transformHint: nil,
+                            diffState: nil,
+                            tag: "GROUP",
+                            isGroup: true
+                        )
+                    }
                     let sgId = pn.subgraphId
                     let zInfo = sgId.flatMap { parsed.zones[$0] }
                     let sgLabel = sgId.flatMap { zInfo?.label ?? subgraphLabels[$0] }
@@ -2751,7 +2831,7 @@ struct SystemArchitectureView: View {
                         }
                         return projects.first { p in
                             let pname = p.name.lowercased()
-                            return pname == lowTitle || pname == lowId || lowTitle.contains(pname) || (lowTitle.count >= 4 && pname.contains(lowTitle))
+                            return pname == lowTitle || pname == lowId || SystemTopology.hasWord(lowTitle, pname) || (lowTitle.count >= 4 && pname.contains(lowTitle))
                         }?.path
                     }()
 
@@ -2785,14 +2865,14 @@ struct SystemArchitectureView: View {
                 let edges = parsed.edges.enumerated().map {
                     SysEdge(id: "e\($0.offset)", from: $0.element.from, to: $0.element.to, label: $0.element.label, kind: $0.element.kind ?? "flow")
                 }
-                return (nodes, edges)
+                return SysGraph(nodes: nodes, edges: edges, groups: groups.map(\.group))
             }
         }
 
-        // Connected 3-tier L0 auto-baseline graph:
+        // Shown until the workspace has been read. Connected 3-tier L0 auto-baseline graph:
         // Users / Developers -> workspace projects -> Docs & Mermaid IR + Git & MCP Contracts
         let projects = store.activeWorkspaceProjects
-        guard !projects.isEmpty else { return ([], []) }
+        guard !projects.isEmpty else { return SysGraph() }
 
         var nodes: [SysRenderNode] = []
         var edges: [SysEdge] = []
@@ -2905,7 +2985,90 @@ struct SystemArchitectureView: View {
         ))
 
         layoutL0Nodes(&nodes)
-        return (nodes, edges)
+        return SysGraph(nodes: nodes, edges: edges)
+    }
+
+    private func hasUsableDiagram(_ archDoc: DiscoveredArchDoc?) -> Bool {
+        archDoc.map { !$0.isSingleSubprojectHijack } ?? false
+    }
+
+    /// The detected system is shown when it was asked for, or when there is no diagram to show.
+    private func showsDetected(_ archDoc: DiscoveredArchDoc?) -> Bool {
+        guard let inventory, !inventory.units.isEmpty else { return false }
+        return preferDetected || !hasUsableDiagram(archDoc)
+    }
+
+    private func buildDetectedGraph(_ inventory: SystemInventory) -> SysGraph {
+        let built = InventoryTopology.build(inventory)
+        let changed = Set(store.activeWorkspaceProjects.filter { $0.dirtyCount > 0 }.map { normalizeProjectPathKey($0.path) })
+        var nodes = built.nodes.map { n -> SysRenderNode in
+            let style = n.style
+            let isChanged = n.scopePath == nil && n.repoPath.map { changed.contains(normalizeProjectPathKey($0)) } == true
+            return SysRenderNode(
+                id: n.id,
+                label: n.label,
+                subtitle: n.subtitle,
+                layer: SystemTopology.layerIndex(for: style.role),
+                role: style.role,
+                zone: n.zone,
+                zoneLabel: SystemTopology.zoneStyle(n.zone).label,
+                subgraphId: style.group,
+                subgraphLabel: style.group,
+                icon: style.icon,
+                colorHex: SystemTopology.roleColorHex(role: style.role, icon: style.icon),
+                repoPath: n.repoPath,
+                scopePath: n.scopePath,
+                filePath: nil,
+                lineStart: nil,
+                lineEnd: nil,
+                codeSnippet: nil,
+                bindings: [],
+                drillTarget: n.repoPath,
+                conditionExpr: nil,
+                transformHint: nil,
+                diffState: isChanged ? "modified" : nil,
+                tag: style.tag,
+                infra: n.component
+            )
+        }
+        layoutL0Nodes(&nodes)
+        let edges = built.links.map { SysEdge(id: $0.id, from: $0.from, to: $0.to, label: $0.label.isEmpty ? nil : $0.label, kind: $0.kind) }
+        return SysGraph(nodes: nodes, edges: edges)
+    }
+
+    /// Draws the databases, queues and services a project uses in the shapes of the system view.
+    private func styleBindings(_ nodes: inout [SysRenderNode], internals: ElementInternals) {
+        let kinds = Dictionary(internals.bindings.map { ($0.name, $0.kind) }, uniquingKeysWith: { first, _ in first })
+        nodes = nodes.map { n in
+            guard n.role == .io, let style = kinds[n.label].flatMap(InventoryTopology.bindingStyle) else { return n }
+            return SysRenderNode(
+                id: n.id,
+                label: n.label,
+                subtitle: n.subtitle,
+                layer: n.layer,
+                role: style.role,
+                zone: n.zone,
+                zoneLabel: n.zoneLabel,
+                icon: style.icon,
+                colorHex: SystemTopology.roleColorHex(role: style.role, icon: style.icon),
+                repoPath: nil,
+                scopePath: nil,
+                filePath: n.filePath,
+                lineStart: nil,
+                lineEnd: nil,
+                codeSnippet: nil,
+                bindings: [],
+                drillTarget: nil,
+                conditionExpr: nil,
+                transformHint: nil,
+                diffState: n.diffState,
+                tag: style.tag,
+                x: n.x,
+                y: n.y,
+                width: n.width,
+                height: n.height
+            )
+        }
     }
 
     private func projectFrameInfo(for node: SysRenderNode) -> (key: String, title: String, isProject: Bool) {
@@ -3098,8 +3261,35 @@ struct SystemArchitectureView: View {
         }
     }
 
+    private func refreshInventory(projectPaths: [String]) {
+        inventoryTask?.cancel()
+        guard !projectPaths.isEmpty else {
+            inventory = nil
+            missingComponents = []
+            return
+        }
+        inventoryTask = Task { @MainActor in
+            let found = await Task.detached(priority: .userInitiated) {
+                SystemInventoryScanner.scan(projectPaths: projectPaths)
+            }.value
+            guard !Task.isCancelled else { return }
+            inventory = found
+            guard let doc = findArchitectureDoc(), hasUsableDiagram(doc),
+                  let block = DocSurgicalSplicer.findMermaidBlocks(in: doc.content).first else {
+                missingComponents = []
+                return
+            }
+            let labels = MermaidCodec.parseTopology(from: block.innerContent).nodes.map { n -> String in
+                let rich = SystemTopology.splitRichLabel(n.label)
+                return "\(rich.title) \(rich.subtitle ?? "")"
+            }
+            missingComponents = InventoryTopology.missingFromDiagram(found, labels: labels).map(\.name)
+        }
+    }
+
     private func refreshL0ProjectMeta() {
         let projects = store.activeWorkspaceProjects.map { (path: $0.path, name: $0.name) }
+        refreshInventory(projectPaths: projects.map(\.path))
         guard !projects.isEmpty else {
             l0ProjectMeta = [:]
             return
@@ -3254,9 +3444,21 @@ struct SystemArchitectureView: View {
     }
 
     private func drillIntoNode(_ node: SysRenderNode, depth: SystemDrillCrumb) {
+        // A card around the opened project: open that one instead, or go back to the whole system.
+        if node.outsideId != nil {
+            let root = SystemDrillCrumb.system(label: rootCrumbLabel)
+            if let rp = node.repoPath {
+                store.systemDrillStack = [root, .internals(label: node.label, repoPath: rp, elementName: node.label, scopePath: node.scopePath)]
+            } else {
+                store.systemDrillStack = [root]
+            }
+            return
+        }
         switch depth {
         case .system:
-            guard let rp = node.repoPath ?? primaryRepoURL?.path else { return }
+            // A database or an external service has no code of its own to open.
+            guard node.infra == nil, !node.isGroup, node.id != InventoryTopology.usersId,
+                  let rp = node.repoPath ?? primaryRepoURL?.path else { return }
             store.systemDrillStack.append(.internals(label: node.label, repoPath: rp, elementName: node.label, scopePath: node.scopePath))
         case .internals(_, let rp, let elName, _):
             guard let target = node.drillTarget else { return }
@@ -3287,27 +3489,15 @@ struct SystemArchitectureView: View {
         pinchBaseZoom = nil
         pan2D = .zero
         pan3D = .zero
-        orbitYaw = -0.45
-        orbitPitch = 0.48
+        orbitYaw = SystemMapProjection.defaultYaw
+        orbitPitch = SystemMapProjection.defaultPitch
         nodeOffsets.removeAll()
     }
 
-    private func hitTest(loc: CGPoint, nodes: [SysRenderNode], size: CGSize) -> SysRenderNode? {
-        if view3D {
-            let cx = size.width * 0.5 + pan3D.width
-            let cy = size.height * 0.5 + 10.0 + pan3D.height
-            let pos3D = compute3DPositions(nodes: nodes, isSystem: store.systemDrillStack.last?.isSystem ?? true).pos
-            let projected = pos3D.values.map { item -> (node: SysRenderNode, proj: Projected3D) in
-                (item.node, project3D(x: item.x3, y: item.y3, z: item.z3, yaw: orbitYaw, pitch: orbitPitch, zoom: zoom, cx: cx, cy: cy))
-            }.sorted { $0.proj.depth < $1.proj.depth }
-
-            for item in projected {
-                let w = (item.node.role == .decision ? 156.0 : 168.0) * item.proj.scale
-                let h = (item.node.role == .decision ? 62.0 : 60.0) * item.proj.scale
-                let rect = CGRect(x: item.proj.sx - w * 0.5, y: item.proj.sy - h * 0.5, width: w, height: h)
-                if rect.contains(loc) { return item.node }
-            }
-            return nil
+    private func hitTest(loc: CGPoint, nodes: [SysRenderNode], map: SystemMapRenderer?) -> SysRenderNode? {
+        if let map {
+            guard let card = map.cards.last(where: { $0.rect.contains(loc) }) else { return nil }
+            return nodes.first { $0.id == card.id }
         }
         let wx = (loc.x - pan2D.width) / max(0.1, zoom)
         let wy = (loc.y - pan2D.height) / max(0.1, zoom)
@@ -3413,6 +3603,10 @@ struct SystemArchitectureView: View {
             // Let text fields handle typing normally except Escape
             let isEditingText = (NSApp.keyWindow?.firstResponder is NSTextView)
             if event.keyCode == 53 { // Esc
+                if isDataFlowOpen, dataFlow.selected != nil {
+                    dataFlow.select(nil)
+                    return nil
+                }
                 if isFullscreen {
                     isFullscreen = false
                     return nil
@@ -3423,7 +3617,8 @@ struct SystemArchitectureView: View {
                 }
                 return event
             }
-            guard !isEditingText else { return event }
+            // The other keys act on the map.
+            guard !isEditingText, !isDataFlowOpen else { return event }
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             guard mods.isEmpty else { return event }
 
@@ -3434,14 +3629,14 @@ struct SystemArchitectureView: View {
             case "d":
                 let depth = store.systemDrillStack.last ?? .system(label: rootCrumbLabel)
                 let built = buildRenderGraph(depth: depth, archDoc: findArchitectureDoc())
-                if let selId = selectedNodeId, let sel = built.nodes.first(where: { $0.id == selId }) {
+                if let selId = selectedNodeId, let sel = (built.nodes + (built.outside?.nodes ?? [])).first(where: { $0.id == selId }) {
                     drillIntoNode(sel, depth: depth)
                     return nil
                 }
             case "j":
                 let depth = store.systemDrillStack.last ?? .system(label: rootCrumbLabel)
                 let built = buildRenderGraph(depth: depth, archDoc: findArchitectureDoc())
-                if let selId = selectedNodeId, let sel = built.nodes.first(where: { $0.id == selId }) {
+                if let selId = selectedNodeId, let sel = (built.nodes + (built.outside?.nodes ?? [])).first(where: { $0.id == selId }) {
                     openJourneyForNode(sel, depth: depth)
                 } else {
                     openWindow(value: DetachedJourneyPayload(repoPath: store.resolvedDocsStorage.docsRepoPath ?? primaryRepoURL?.path, initialTab: "impacted", diffScope: "wip"))

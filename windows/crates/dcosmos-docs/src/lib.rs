@@ -1,8 +1,10 @@
+pub mod architecture;
 pub mod digest;
 pub mod drift;
 pub mod frameworks;
 pub mod splicer;
 
+pub use architecture::{read_architecture_reply, ArchitectureReply, NO_CHANGE};
 pub use digest::{render_system_digest, write_system_digest};
 
 use dcosmos_core::{

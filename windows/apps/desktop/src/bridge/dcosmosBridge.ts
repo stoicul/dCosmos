@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppSettings,
+  ArchitecturePushStatus,
   AvailableRelease,
   DiagramLens,
   DiffScope,
@@ -9,6 +10,9 @@ import type {
   ExplainMode,
   ImpactedArtifactReport,
   ImpactedJourneySummary,
+  RepoChangeSummary,
+  DataFlow,
+  SystemInventory,
   LocalAiCli,
   LogicFlowGraph,
   ManagedBlockPatch,
@@ -49,6 +53,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   projectDocsStorage: {},
   aiProvider: null,
   aiModel: null,
+  autoUpdateArchitecture: true,
 };
 
 function makeMockPayload(repoPath: string, lens: DiagramLens): OpenWorkspacePayload {
@@ -918,8 +923,7 @@ export const dcosmosBridge = {
 
   async syncImpactedArtifacts(
     projectPaths: string[],
-    archRepoPath?: string | null,
-    cliId?: string | null
+    archRepoPath?: string | null
   ): Promise<ImpactedArtifactReport> {
     if (!isTauriRuntime()) {
       return {
@@ -935,7 +939,35 @@ export const dcosmosBridge = {
     return invoke<ImpactedArtifactReport>("sync_impacted_artifacts", {
       projectPaths,
       archRepoPath: archRepoPath ?? null,
-      cliId: cliId ?? null,
+    });
+  },
+
+  async getArchitecturePushStatus(
+    projectPaths: string[],
+    docsRepoPath: string
+  ): Promise<ArchitecturePushStatus> {
+    if (!isTauriRuntime()) return { key: "", projects: [] };
+    return invoke<ArchitecturePushStatus>("get_architecture_push_status", {
+      projectPaths,
+      docsRepoPath,
+    });
+  },
+
+  /** Returns whether the diagram changed. */
+  async updateArchitectureWithCli(
+    projectPaths: string[],
+    docsRepoPath: string,
+    cliId: string,
+    model: string | null | undefined,
+    includeLocal: boolean
+  ): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("update_architecture_with_cli", {
+      projectPaths,
+      docsRepoPath,
+      cliId,
+      model: model?.trim() || null,
+      includeLocal,
     });
   },
 
@@ -1129,6 +1161,24 @@ export const dcosmosBridge = {
       repoPaths,
       query: query ?? null,
     });
+  },
+
+  async scanSystemInventory(repoPaths: string[]): Promise<SystemInventory | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<SystemInventory>("scan_system_inventory", { repoPaths });
+  },
+
+  async scanDataFlow(repoPaths: string[]): Promise<DataFlow | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<DataFlow>("scan_data_flow", { repoPaths });
+  },
+
+  async listRepoChanges(
+    repoPaths: string[],
+    diffScope: DiffScope = "wip"
+  ): Promise<RepoChangeSummary[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<RepoChangeSummary[]>("list_repo_changes", { repoPaths, diffScope });
   },
 
   async listImpactedJourneys(

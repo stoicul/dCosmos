@@ -1,3 +1,4 @@
+mod arch_update;
 mod updater;
 
 use dcosmos_cache::SymbolCache;
@@ -746,6 +747,10 @@ fn make_workspace_entry(p: &Path) -> Option<WorkspaceEntry> {
         drift_count: 0,
         active_agent_count: if dirty > 0 { 1 } else { 0 },
         subprojects,
+        repo_root: p
+            .ancestors()
+            .find(|dir| dir.join(".git").exists())
+            .map(|dir| dir.to_string_lossy().to_string()),
     })
 }
 
@@ -1228,6 +1233,59 @@ async fn list_workspace_endpoints(
 }
 
 #[tauri::command]
+async fn scan_system_inventory(repo_paths: Vec<String>) -> Result<dcosmos_core::SystemInventory, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let roots: Vec<PathBuf> = repo_paths.into_iter().take(24).map(PathBuf::from).collect();
+        dcosmos_extract::scan_system_inventory(&roots)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn scan_data_flow(repo_paths: Vec<String>) -> Result<dcosmos_core::DataFlow, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let roots: Vec<PathBuf> = repo_paths.into_iter().take(24).map(PathBuf::from).collect();
+        dcosmos_extract::scan_data_flow(&roots)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_repo_changes(
+    repo_paths: Vec<String>,
+    diff_scope: Option<String>,
+) -> Result<Vec<dcosmos_core::RepoChangeSummary>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let scope = match diff_scope.as_deref().unwrap_or("wip") {
+            "head" => "head",
+            "branch" => "branch",
+            _ => "wip",
+        };
+        repo_paths
+            .into_iter()
+            .take(24)
+            .filter(|p| Path::new(p).is_dir())
+            .filter_map(|repo_path| {
+                let files: Vec<dcosmos_core::ChangedFileStat> =
+                    dcosmos_git::diff_file_line_hunks(Path::new(&repo_path), scope)
+                        .into_iter()
+                        .map(|(path, hunks)| dcosmos_core::ChangedFileStat {
+                            path,
+                            added: hunks.iter().map(|h| h.added).sum(),
+                            removed: hunks.iter().map(|h| h.removed).sum(),
+                        })
+                        .collect();
+                (!files.is_empty()).then_some(dcosmos_core::RepoChangeSummary { repo_path, files })
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn list_impacted_journeys(
     repo_paths: Vec<String>,
     diff_scope: Option<String>,
@@ -1607,6 +1665,36 @@ fn append_cli_model_arg(args: &mut Vec<String>, model: Option<&str>) {
     }
 }
 
+/// The detected system as plain lines for an AI prompt, cut at a line end to stay within `max_len`.
+fn describe_inventory(inv: &dcosmos_core::SystemInventory, max_len: usize) -> String {
+    let name = |id: &str| {
+        inv.units
+            .iter()
+            .find(|u| u.id == id)
+            .map(|u| u.name.clone())
+            .or_else(|| inv.components.iter().find(|c| c.id == id).map(|c| c.name.clone()))
+            .unwrap_or_default()
+    };
+    let units = inv.units.iter().map(|u| format!("- service {}: {} ({})", u.name, u.runtime, u.kind));
+    let components = inv.components.iter().map(|c| {
+        let place = c.evidence.first().map(|e| format!("{}:{}", e.file, e.line)).unwrap_or_default();
+        format!("- {} {}: {} [{}] {}", c.kind, c.name, c.tech, c.facts.join("; "), place)
+    });
+    let links = inv
+        .links
+        .iter()
+        .map(|l| format!("- {} {} {} ({})", name(&l.from), if l.kind == "async" { "-.->" } else { "-->" }, name(&l.to), l.label));
+    let mut out = String::new();
+    for line in components.chain(units).chain(links) {
+        if out.len() + line.len() + 1 > max_len {
+            break;
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
 fn collect_workspace_infra_dossier(paths: &[String]) -> String {
     use std::collections::BTreeSet;
     let skip_dirs = [
@@ -1916,10 +2004,6 @@ async fn generate_system_map_with_cli(
             msg
         })?;
 
-        let repo_name = root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("Project");
         let target_file = root.join("docs").join("architecture.md");
         let before_content = fs::read_to_string(&target_file).ok();
 
@@ -1939,7 +2023,25 @@ async fn generate_system_map_with_cli(
             }
             v
         };
-        let dossier = collect_workspace_infra_dossier(&all_scan_paths);
+        let scanned_commits: std::collections::BTreeMap<String, String> = all_scan_paths
+            .iter()
+            .map(Path::new)
+            .filter_map(|p| Some((p.file_name()?.to_str()?.to_string(), dcosmos_git::resolve_head_oid_fast(p)?)))
+            .collect();
+        let signals = collect_workspace_infra_dossier(&all_scan_paths);
+        // The prompt is a command-line argument, and `cmd.exe` accepts about 8,000 characters in total.
+        let low_exe = exe.to_ascii_lowercase();
+        let max_command = if low_exe.ends_with(".cmd") || low_exe.ends_with(".bat") { 7_800 } else { 28_000 };
+        let other_args: usize = all_scan_paths.iter().map(|p| p.len() + 14).sum::<usize>() + 5_200;
+        let inventory_room = usize::saturating_sub(max_command, other_args + signals.len());
+        let dossier = format!(
+            "{}\n\nComponents and connections found in config files and code (with where they were found). Every one of them must appear in the diagram unless the files show that it is unused:\n{}",
+            signals,
+            describe_inventory(
+                &dcosmos_extract::scan_system_inventory(&all_scan_paths.iter().map(PathBuf::from).collect::<Vec<_>>()),
+                inventory_room
+            )
+        );
         let prompt = format!(
             "You are a principal cloud & systems architect producing a detailed, publication-grade system architecture diagram for dCosmos.\n\n\
             IMPORTANT: First inspect the actual infrastructure and config files across the workspace repositories listed below (e.g. `serverless*.yml`, `Pulumi*.yaml`, `infra/src/*`, `ecs-*.json`, `docker-compose*.yml`, `Dockerfile`, `wrangler.*`, `host.json`, `*.tf`, `package.json`, `pyproject.toml`, `README.md`). Use ONLY technologies, queues, databases, caches, buckets, cloud providers, and integrations confirmed by the workspace files — do NOT invent services.\n\n\
@@ -1951,7 +2053,7 @@ async fn generate_system_map_with_cli(
             2. A single ```mermaid flowchart LR block with **12-28 well-chosen architectural nodes**:\n\
                - Clients, portals & edge/CDN: stadium `([\"Name<br/>Actual Tech\"])`\n\
                - API gateways, containers, microservices & serverless compute: rectangle `[\"Name<br/>Actual Tech\"]`\n\
-               - Queues, topics, streams & event buses (AWS SQS, SNS, EventBridge, Azure Service Bus, Kafka, RabbitMQ, BullMQ, DLQs): hexagon `{{\"Name<br/>Actual Tech\"}}`\n\
+               - Queues, topics, streams & event buses (AWS SQS, SNS, EventBridge, Azure Service Bus, Kafka, RabbitMQ, BullMQ, DLQs): hexagon `{{{{\"Name<br/>Actual Tech\"}}}}`\n\
                - Databases, OLAP warehouses, caches & object storage (PostgreSQL/RDS, ClickHouse, DynamoDB, CosmosDB, Redis, S3, R2, Blob): cylinder `[(\"Name<br/>Actual Tech\")]`\n\
                - IaC, CI/CD & external SaaS: rectangle `[\"Name<br/>Actual Tech\"]`\n\
             3. Node labels MUST be two lines separated by `<br/>` ONLY: `\"Clear System Name<br/>Actual Tech Stack\"`. No `<small>`, `<b>`, `<i>`, emoji, or other HTML tags.\n\
@@ -1959,7 +2061,7 @@ async fn generate_system_map_with_cli(
             5. Include dCosmos metadata directives inside the Mermaid block:\n\
                - `%% @dcosmos-zone id=\"<subgraphId>\" kind=\"local|edge|cloud|ci|external\" label=\"<Clean Zone Label>\"`\n\
                - `%% @dcosmos-icon id=\"<nodeId>\" icon=\"web|api|worker|queue|database|kv|storage|cloud|auth|mail|cron|ai|billing|docs|git|cli|desktop|mobile|service\"`\n\
-               - `%% @dcosmos-bind <nodeId> path=\"<repoFolderName>\"` for compute/portal nodes backed by a workspace repo.\n\
+               - `%% @dcosmos-bind <nodeId> path=\"<repoFolderName>\"` for compute/portal nodes backed by a workspace repo. When several nodes live in the same repo, give each one its own folder: `path=\"<repoFolderName>/<folder>\"`.\n\
             6. Label EVERY edge with the real protocol or transport (`HTTPS / REST`, `SQS Publish`, `SQS Trigger`, `EventBridge`, `SQL`, `OLAP / HTTP`, `Redis`, `S3 Read/Write`, `Webhook`, `Pulumi Deploy`). Use solid `-->` for sync calls and dotted `-.->` for async queues/events/CI.\n\
             7. Follow the Mermaid block with concise Markdown tables: **Architecture Layers & Tech Stack**, **Data, Storage & Messaging Infrastructure**, and **Key End-to-End Flows**."
         );
@@ -2121,11 +2223,7 @@ async fn generate_system_map_with_cli(
         let after_content = fs::read_to_string(&target_file).ok();
         match (before_content.as_deref(), after_content.as_deref()) {
             (None, Some(after)) => {
-                if let Some(oid) = dcosmos_git::resolve_head_oid_fast(&root) {
-                    let mut m = std::collections::BTreeMap::new();
-                    m.insert(repo_name.to_string(), oid);
-                    let _ = stamp_project_commits_in_arch_md(&target_file, &m, &chrono::Utc::now().to_rfc3339());
-                }
+                let _ = stamp_project_commits_in_arch_md(&target_file, &scanned_commits, &chrono::Utc::now().to_rfc3339());
                 emit_debug_log(
                     &app_for_log,
                     "agent",
@@ -2138,11 +2236,9 @@ async fn generate_system_map_with_cli(
                 Ok("docs/architecture.md".to_string())
             }
             (Some(before), Some(after)) if before != after => {
-                if let Some(oid) = dcosmos_git::resolve_head_oid_fast(&root) {
-                    let mut m = parse_project_commits_from_arch_md(after);
-                    m.insert(repo_name.to_string(), oid);
-                    let _ = stamp_project_commits_in_arch_md(&target_file, &m, &chrono::Utc::now().to_rfc3339());
-                }
+                let mut commits = parse_project_commits_from_arch_md(after);
+                commits.extend(scanned_commits);
+                let _ = stamp_project_commits_in_arch_md(&target_file, &commits, &chrono::Utc::now().to_rfc3339());
                 emit_debug_log(
                     &app_for_log,
                     "agent",
@@ -3212,7 +3308,6 @@ async fn sync_impacted_artifacts(
     app: AppHandle,
     project_paths: Vec<String>,
     arch_repo_path: Option<String>,
-    cli_id: Option<String>,
 ) -> Result<dcosmos_core::ImpactedArtifactReport, String> {
     let app_log = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -3221,7 +3316,6 @@ async fn sync_impacted_artifacts(
         let mut elements = Vec::new();
         let mut all_facts = Vec::new();
         let mut synced_files = Vec::new();
-        let mut diff_context = String::new();
 
         for p in project_paths.iter().take(24) {
             let root = PathBuf::from(p);
@@ -3264,30 +3358,6 @@ async fn sync_impacted_artifacts(
                     }
                 }
             }
-
-            if cli_id.is_some() {
-                let anchored_base = arch_repo_path
-                    .as_deref()
-                    .map(PathBuf::from)
-                    .and_then(|r| fs::read_to_string(r.join("docs/architecture.md")).ok())
-                    .map(|s| parse_project_commits_from_arch_md(&s))
-                    .and_then(|m| m.get(&name).or_else(|| m.get("*")).cloned());
-                // Strictly diff committed range (anchored..HEAD) so uncommitted WIP does not leak into canonical docs.
-                let changed = if let Some(base) = &anchored_base {
-                    dcosmos_git::list_committed_changed_files_between(&root, base, "HEAD")
-                } else {
-                    Vec::new()
-                };
-                if !changed.is_empty() {
-                    let base_ref = anchored_base.as_deref().unwrap_or("HEAD");
-                    let snippet = dcosmos_git::diff_between_for_files(&root, &format!("{base_ref}..HEAD"), &changed, 2500);
-                    if !snippet.trim().is_empty() {
-                        diff_context.push_str(&format!("\n### {name} (changed: {})\n```diff\n{snippet}\n```\n", changed.join(", ")));
-                    } else {
-                        diff_context.push_str(&format!("\n### {name} (changed files: {})\n", changed.join(", ")));
-                    }
-                }
-            }
         }
 
         let target_root = arch_repo_path
@@ -3295,104 +3365,6 @@ async fn sync_impacted_artifacts(
             .map(PathBuf::from)
             .filter(|p| p.is_dir())
             .or_else(|| project_paths.first().map(PathBuf::from).filter(|p| p.is_dir()));
-
-        let mut ai_updated = false;
-        if let (Some(cid), Some(root)) = (cli_id.as_deref(), target_root.as_ref()) {
-            if let Some(exe) = locate_cli_executable(cid) {
-                use std::io::{BufRead, BufReader};
-                use std::process::Stdio;
-                let prompt = format!(
-                    "Incremental architecture update request for docs/architecture.md (and any stale .dcosmos/notes/*.md). Only update sections impacted by the changes below — do NOT rewrite unrelated parts. Preserve Mermaid `subgraph` zones, `%% @dcosmos-zone`, and `%% @dcosmos-icon` directives. Also ensure .dcosmos/system-digest.md remains accurate.\n\nChanges since anchored commit:\n{diff_context}"
-                );
-                let agy_prompt = format!(
-                    "{prompt}\nUse file read/list/write tools directly rather than shell commands so headless mode can complete without permission prompts."
-                );
-                let cli_args: Vec<String> = match cid {
-                    "codex" => vec![
-                        "exec".into(),
-                        "--approve-for-me".into(),
-                        "--skip-git-repo-check".into(),
-                        "-C".into(),
-                        root.to_string_lossy().to_string(),
-                        prompt,
-                    ],
-                    "agy" => vec![
-                        "--add-dir".into(),
-                        root.to_string_lossy().to_string(),
-                        "--mode".into(),
-                        "accept-edits".into(),
-                        "--print-timeout".into(),
-                        "180s".into(),
-                        "-p".into(),
-                        agy_prompt,
-                    ],
-                    "claude" | "gemini" => vec!["-p".into(), prompt],
-                    _ => Vec::new(),
-                };
-                if !cli_args.is_empty() {
-                    let lower_exe = exe.to_ascii_lowercase();
-                    let mut cmd = if cfg!(windows) && (lower_exe.ends_with(".cmd") || lower_exe.ends_with(".bat")) {
-                        let mut c = Command::new("cmd");
-                        c.arg("/C").arg(&exe).args(&cli_args);
-                        c
-                    } else if cfg!(windows) && lower_exe.ends_with(".ps1") {
-                        let mut c = Command::new("powershell");
-                        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &exe])
-                            .args(&cli_args);
-                        c
-                    } else {
-                        let mut c = Command::new(&exe);
-                        c.args(&cli_args);
-                        c
-                    };
-                    cmd.current_dir(root)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::piped());
-                    #[cfg(windows)]
-                    {
-                        use std::os::windows::process::CommandExt;
-                        const CREATE_NO_WINDOW: u32 = 0x08000000;
-                        cmd.creation_flags(CREATE_NO_WINDOW);
-                    }
-                    emit_debug_log(
-                        &app_log,
-                        "agent",
-                        "info",
-                        format!("Running targeted AI delta update via {cid} for impacted docs"),
-                    );
-                    if let Ok(mut child) = cmd.spawn() {
-                        let out_app = app_log.clone();
-                        let h1 = child.stdout.take().map(|out| {
-                            std::thread::spawn(move || {
-                                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                                    if !line.trim().is_empty() {
-                                        emit_debug_log(&out_app, "agent", "stdout", line);
-                                    }
-                                }
-                            })
-                        });
-                        let err_app = app_log.clone();
-                        let h2 = child.stderr.take().map(|err| {
-                            std::thread::spawn(move || {
-                                for line in BufReader::new(err).lines().map_while(Result::ok) {
-                                    if !line.trim().is_empty() {
-                                        emit_debug_log(&err_app, "agent", "stderr", line);
-                                    }
-                                }
-                            })
-                        });
-                        let status = child.wait();
-                        if let Some(h) = h1 { let _ = h.join(); }
-                        if let Some(h) = h2 { let _ = h.join(); }
-                        if status.is_ok_and(|s| s.success()) {
-                            ai_updated = true;
-                            synced_files.push(format!("docs/architecture.md (AI delta via {cid})"));
-                        }
-                    }
-                }
-            }
-        }
 
         let mut digest_path = None;
         if let Some(root) = &target_root {
@@ -3412,7 +3384,7 @@ async fn sync_impacted_artifacts(
             "system",
             "info",
             format!(
-                "Incremental sync complete (ai_updated={ai_updated}): {} file(s) updated across {} project(s)",
+                "Incremental sync complete: {} file(s) updated across {} project(s)",
                 synced_files.len(),
                 commits_map.len()
             ),
@@ -3421,11 +3393,7 @@ async fn sync_impacted_artifacts(
         let mut report = get_workspace_commit_drift_blocking(project_paths, arch_repo_path)?;
         report.digest_path = digest_path;
         report.synced_files = synced_files;
-        report.message = if ai_updated {
-            format!("Updated {} artifact(s) with AI delta & stamped commit anchors", report.synced_files.len())
-        } else {
-            format!("Synced {} artifact(s) and updated commit anchors", report.synced_files.len())
-        };
+        report.message = format!("Synced {} artifact(s) and updated commit anchors", report.synced_files.len());
         Ok(report)
     })
     .await
@@ -4087,6 +4055,9 @@ pub fn run() {
             inspect_element_internals,
             inspect_element_logic,
             list_workspace_endpoints,
+            scan_data_flow,
+            scan_system_inventory,
+            list_repo_changes,
             list_impacted_journeys,
             list_saved_journeys,
             save_journey_doc,
@@ -4096,6 +4067,8 @@ pub fn run() {
             explain_screen_with_cli,
             search_system,
             get_workspace_commit_drift,
+            arch_update::get_architecture_push_status,
+            arch_update::update_architecture_with_cli,
             sync_impacted_artifacts,
             preview_working_tree_impact,
             explain_wip_with_cli,

@@ -39,10 +39,19 @@ import { LensRail } from "./features/lenses/LensRail";
 import { CommandPalette } from "./features/palette/CommandPalette";
 import { AddProjectModal } from "./features/projects/AddProjectModal";
 import { ProjectsSidebar } from "./features/projects/ProjectsSidebar";
+import { ArchitecturePushPill } from "./features/system/ArchitecturePushPill";
 import { AgentRadarBar } from "./features/radar/AgentRadarBar";
 import { SettingsModal } from "./features/settings/SettingsModal";
 import { buildThemeCssVars, resolveEffectiveAppearance } from "./features/settings/themes";
 import { useAppStore } from "./stores/appStore";
+
+/** Only the main window watches for pushes, so one push starts one update. */
+function isDetachedWindow(): boolean {
+  return (
+    Object.keys(window).some((k) => k.startsWith("__DCOSMOS_DETACHED")) ||
+    [...new URLSearchParams(window.location.search).keys()].some((k) => k.startsWith("detached"))
+  );
+}
 
 export const App: React.FC = () => {
   const settings = useAppStore((s) => s.settings);
@@ -214,6 +223,25 @@ export const App: React.FC = () => {
       unlistenLog?.();
     };
   }, [bootstrap, checkForUpdates, hydrateAppVersion, setUpdateStatus]);
+
+  // Look for new pushes while the app is open, and once when it opens. Reads local Git files only.
+  const hasProjects = useAppStore((s) => s.workspaces.length > 0);
+  const checkArchitecturePush = useAppStore((s) => s.checkArchitecturePush);
+  useEffect(() => {
+    if (!hasProjects || isDetachedWindow()) return;
+    const first = window.setTimeout(() => void checkArchitecturePush(), 1500);
+    const timer = window.setInterval(() => void checkArchitecturePush(), 20_000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+    };
+  }, [
+    hasProjects,
+    checkArchitecturePush,
+    activeRepo,
+    settings.activeWorkspaceId,
+    settings.autoUpdateArchitecture,
+  ]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -411,6 +439,7 @@ export const App: React.FC = () => {
         </div>
 
         <div className="topbar-actions">
+          <ArchitecturePushPill />
           {updateStatus.state === "available" && (
             <button
               className="update-pill available"

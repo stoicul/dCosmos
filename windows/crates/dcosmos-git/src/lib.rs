@@ -1,4 +1,7 @@
+mod pushes;
+
 use dcosmos_core::{normalize_rel_path, ModifiedLineHunk};
+pub use pushes::{push_refs, pushed_changes, pushed_diff, PushRefs, PushedChanges};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -369,7 +372,7 @@ fn parse_hunk_range(token: &str) -> (u32, u32) {
     }
 }
 
-/// Parses standard unified diff output (`git diff --unified=1`) into per-file line hunks.
+/// Parses standard unified diff output (`git diff --unified=0`) into per-file line hunks.
 pub fn parse_unified_diff_hunks(diff_text: &str) -> BTreeMap<String, Vec<ModifiedLineHunk>> {
     let mut map: BTreeMap<String, Vec<ModifiedLineHunk>> = BTreeMap::new();
     let mut cur_file: Option<String> = None;
@@ -439,13 +442,14 @@ pub fn parse_unified_diff_hunks(diff_text: &str) -> BTreeMap<String, Vec<Modifie
 
 /// Computes per-file modified line hunks for `"wip"` (uncommitted vs HEAD),
 /// `"head"` (`HEAD~1..HEAD`), or `"branch"` (`merge-base(HEAD, main/master)..HEAD`).
+/// Hunks carry no context lines, so an untouched neighbouring step never counts as changed.
 pub fn diff_file_line_hunks(
     repo_root: &Path,
     scope: &str,
 ) -> BTreeMap<String, Vec<ModifiedLineHunk>> {
     let diff_out = match scope {
-        "head" => run_git(repo_root, &["diff", "--unified=1", "HEAD~1..HEAD"])
-            .or_else(|_| run_git(repo_root, &["show", "--unified=1", "--format=", "HEAD"]))
+        "head" => run_git(repo_root, &["diff", "--relative", "--unified=0", "HEAD~1..HEAD"])
+            .or_else(|_| run_git(repo_root, &["show", "--relative", "--unified=0", "--format=", "HEAD"]))
             .unwrap_or_default(),
         "branch" => {
             let base = ["main", "master", "origin/main", "origin/master"]
@@ -458,47 +462,46 @@ pub fn diff_file_line_hunks(
                 });
             if let Some(mb) = base {
                 let range = format!("{mb}..HEAD");
-                run_git(repo_root, &["diff", "--unified=1", &range]).unwrap_or_default()
+                run_git(repo_root, &["diff", "--relative", "--unified=0", &range]).unwrap_or_default()
             } else {
                 String::new()
             }
         }
-        _ => run_git(repo_root, &["diff", "--unified=1", "HEAD"]).unwrap_or_default(),
+        _ => run_git(repo_root, &["diff", "--relative", "--unified=0", "HEAD"]).unwrap_or_default(),
     };
 
     let mut map = parse_unified_diff_hunks(&diff_out);
 
     // Include untracked files in WIP mode as full-file added hunks so new routes/files show up.
+    // `ls-files` names them from this folder, also when it is only a part of the repository.
     if scope != "head" && scope != "branch" {
-        if let Ok(status) = run_git(repo_root, &["status", "--porcelain=v1", "-unormal"]) {
-            for line in status.lines() {
-                if let Some(raw) = line.strip_prefix("?? ") {
-                    let rel = normalize_rel_path(raw.trim().trim_matches('"'));
-                    if map.contains_key(&rel) {
-                        continue;
-                    }
-                    let abs = repo_root.join(&rel);
-                    if !abs.is_file() {
-                        continue;
-                    }
-                    if let Ok(text) = fs::read_to_string(&abs) {
-                        let count = text.lines().count().max(1) as u32;
-                        let preview = text
-                            .lines()
-                            .take(24)
-                            .map(|l| format!("+{l}"))
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        map.entry(rel).or_default().push(ModifiedLineHunk {
-                            old_start: 0,
-                            old_lines: 0,
-                            new_start: 1,
-                            new_lines: count,
-                            added: count,
-                            removed: 0,
-                            preview_patch: format!("@@ -0,0 +1,{count} @@ (new file)\n{preview}"),
-                        });
-                    }
+        if let Ok(untracked) = run_git(repo_root, &["ls-files", "--others", "--exclude-standard"]) {
+            for raw in untracked.lines() {
+                let rel = normalize_rel_path(raw.trim().trim_matches('"'));
+                if map.contains_key(&rel) || is_dcosmos_metadata_path(&rel) {
+                    continue;
+                }
+                let abs = repo_root.join(&rel);
+                if !abs.is_file() {
+                    continue;
+                }
+                if let Ok(text) = fs::read_to_string(&abs) {
+                    let count = text.lines().count().max(1) as u32;
+                    let preview = text
+                        .lines()
+                        .take(24)
+                        .map(|l| format!("+{l}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    map.entry(rel).or_default().push(ModifiedLineHunk {
+                        old_start: 0,
+                        old_lines: 0,
+                        new_start: 1,
+                        new_lines: count,
+                        added: count,
+                        removed: 0,
+                        preview_patch: format!("@@ -0,0 +1,{count} @@ (new file)\n{preview}"),
+                    });
                 }
             }
         }
@@ -545,6 +548,29 @@ index 1111111..2222222 100644
     }
 
     #[test]
+    fn changes_of_a_folder_are_named_from_that_folder() {
+        let dir = std::env::temp_dir().join(format!("dcosmos_git_sub_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for f in ["web/src", "api"] {
+            fs::create_dir_all(dir.join(f)).unwrap();
+        }
+        let git = |args: &[&str]| run_git(&dir, args).unwrap();
+        git(&["init", "-q"]);
+        fs::write(dir.join("web/src/a.ts"), "1\n").unwrap();
+        fs::write(dir.join("api/b.ts"), "1\n").unwrap();
+        git(&["add", "."]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x"]);
+        fs::write(dir.join("web/src/a.ts"), "2\n").unwrap();
+        fs::write(dir.join("api/b.ts"), "2\n").unwrap();
+        fs::write(dir.join("web/new.ts"), "1\n").unwrap();
+        let files = |d: &str| diff_file_line_hunks(&dir.join(d), "wip").into_keys().collect::<Vec<_>>();
+        assert_eq!(files("web"), ["new.ts", "src/a.ts"]);
+        assert_eq!(files("api"), ["b.ts"]);
+        assert_eq!(files("").len(), 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn lists_worktree_and_dirty_files_in_temp_git_repo() {
         let dir = std::env::temp_dir().join(format!("dcosmos_git_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -557,6 +583,17 @@ index 1111111..2222222 100644
         run_git(&dir, &["commit", "-m", "initial"]).unwrap();
 
         fs::write(dir.join("b.rs"), "pub fn extra() {}\n").unwrap();
+        fs::create_dir_all(dir.join("fresh/.dcosmos")).unwrap();
+        fs::write(dir.join("fresh/route.ts"), "export function GET() {}\n").unwrap();
+        fs::write(dir.join("fresh/.dcosmos/cache.json"), "{}\n").unwrap();
+        let wip = diff_file_line_hunks(&dir, "wip");
+        assert!(wip.contains_key("b.rs"));
+        assert!(wip.contains_key("fresh/route.ts"), "files in new folders must be listed");
+        assert!(!wip.contains_key("fresh/.dcosmos/cache.json"));
+        fs::write(dir.join("a.rs"), "pub fn init() {}\npub fn second() {}\n").unwrap();
+        let hunk = &diff_file_line_hunks(&dir, "wip")["a.rs"][0];
+        assert_eq!((hunk.new_start, hunk.new_lines), (2, 1), "context lines are not changes");
+        fs::write(dir.join("a.rs"), "pub fn init() {}\n").unwrap();
         let wts = list_worktrees(&dir);
         assert_eq!(wts.len(), 1);
         assert!(wts[0].dirty_paths.iter().any(|p| p == "b.rs"));

@@ -1288,9 +1288,10 @@ struct BlueprintCanvasView: View {
 
 // MARK: - AppKit Scroll-Wheel, Orbit & Right-Click Catcher
 
-private struct CanvasEventCatcher: NSViewRepresentable {
+struct CanvasEventCatcher: NSViewRepresentable {
     var onScroll: (CGFloat, CGFloat, NSEvent.ModifierFlags, CGPoint) -> Void
-    var onRightClick: (CGPoint) -> Void
+    /// Without it a right click is left to SwiftUI.
+    var onRightClick: ((CGPoint) -> Void)?
 
     func makeNSView(context: Context) -> EventCatcherNSView {
         let view = EventCatcherNSView()
@@ -1329,11 +1330,11 @@ private struct CanvasEventCatcher: NSViewRepresentable {
             }
 
             rightClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { [weak self] event in
-                guard let self, let win = self.window, event.window === win else { return event }
+                guard let self, let onRightClick = self.onRightClick, let win = self.window, event.window === win else { return event }
                 let local = self.convert(event.locationInWindow, from: nil)
                 guard self.bounds.contains(local) else { return event }
                 let swiftPoint = CGPoint(x: local.x, y: self.bounds.height - local.y)
-                self.onRightClick?(swiftPoint)
+                onRightClick(swiftPoint)
                 return nil
             }
         }

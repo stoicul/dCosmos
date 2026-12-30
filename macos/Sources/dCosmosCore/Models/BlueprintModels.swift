@@ -877,6 +877,8 @@ public struct AppSettings: Codable, Equatable {
     public var projectDocsStorage: [String: ProjectDocsStorageOverride]
     public var aiProvider: String?
     public var aiModel: String?
+    /// Updates the system architecture with AI after a push. When off, the app only shows a notice.
+    public var autoUpdateArchitecture: Bool
 
     public init(
         themeId: String = "dcosmos-observatory",
@@ -900,7 +902,8 @@ public struct AppSettings: Codable, Equatable {
         docsRepoPath: String? = nil,
         projectDocsStorage: [String: ProjectDocsStorageOverride] = [:],
         aiProvider: String? = nil,
-        aiModel: String? = nil
+        aiModel: String? = nil,
+        autoUpdateArchitecture: Bool = true
     ) {
         self.themeId = themeId
         self.accentColor = accentColor
@@ -924,6 +927,7 @@ public struct AppSettings: Codable, Equatable {
         self.projectDocsStorage = projectDocsStorage
         self.aiProvider = aiProvider
         self.aiModel = aiModel
+        self.autoUpdateArchitecture = autoUpdateArchitecture
     }
 
     public init(from decoder: Decoder) throws {
@@ -950,6 +954,7 @@ public struct AppSettings: Codable, Equatable {
         projectDocsStorage = try c.decodeIfPresent([String: ProjectDocsStorageOverride].self, forKey: .projectDocsStorage) ?? [:]
         aiProvider = try c.decodeIfPresent(String.self, forKey: .aiProvider)
         aiModel = try c.decodeIfPresent(String.self, forKey: .aiModel)
+        autoUpdateArchitecture = try c.decodeIfPresent(Bool.self, forKey: .autoUpdateArchitecture) ?? true
     }
 }
 

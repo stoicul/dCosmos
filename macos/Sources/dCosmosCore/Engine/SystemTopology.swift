@@ -44,6 +44,15 @@ public struct SystemSliceResult {
 }
 
 public enum SystemTopology {
+    /// "web" is a word of "Next.js web app", but not of "webhook delivery".
+    public static func hasWord(_ text: String, _ word: String) -> Bool {
+        func words(_ s: String) -> [String] {
+            s.lowercased().split { !($0.isLetter || $0.isNumber) }.map(String.init)
+        }
+        let needle = words(word)
+        return !needle.isEmpty && " \(words(text).joined(separator: " ")) ".contains(" \(needle.joined(separator: " ")) ")
+    }
+
     /// Splits Mermaid node labels like `"Core API<br/><small>Bun · ECS</small>"` into clean title and subtitle.
     public static func splitRichLabel(_ raw: String) -> (title: String, subtitle: String?) {
         let normalized = raw
@@ -69,6 +78,9 @@ public enum SystemTopology {
         return (title, subtitle)
     }
 
+    private static let messagingPattern =
+        #"\b(queues?|sqs|sns|eventbridge|event\s+bridge|kinesis|step\s+functions?|service\s+bus|kafka|rabbitmq|pubsub|pub/sub|nats|bullmq|dlq|topic|stream|broker)\b"#
+
     public static func classifyRole(label: String, shapeHint: String? = nil) -> SysRole {
         let hint = (shapeHint ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let text = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -78,7 +90,11 @@ public enum SystemTopology {
         if hint == "cylinder" || hint == "db" || hint == "[(" { return .database }
         if hint == "hexagon" || hint == "{{" { return .queue }
         if hint == "stadium" || hint == "pill" || hint == "([" { return .client }
-        if hint == "diamond" || hint == "{" { return .decision }
+        if hint == "diamond" || hint == "{" {
+            // Older generated maps drew queues as diamonds.
+            let isQueue = !text.contains("?") && text.range(of: messagingPattern, options: .regularExpression) != nil
+            return isQueue ? .queue : .decision
+        }
         if hint == "doc" || hint == "document" { return .docs }
         if hint == "cloud" { return .cloud }
 

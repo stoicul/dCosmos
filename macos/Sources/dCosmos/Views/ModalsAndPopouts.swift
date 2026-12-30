@@ -893,6 +893,20 @@ struct SettingsView: View {
                 .padding(6)
             }
 
+            GroupBox("System Architecture Updates") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("Update the system architecture with AI after a push", isOn: Binding(
+                        get: { store.settings.autoUpdateArchitecture },
+                        set: { val in store.updateSettings { $0.autoUpdateArchitecture = val } }
+                    ))
+                    Text("dCosmos compares each project's origin branch with the commit saved in docs/architecture.md, while it is open and when it starts. When this is off, the top bar shows a button for new pushes and you start the update yourself. The AI reads your projects but cannot change them.")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(6)
+            }
+
             if !hostCandidates.isEmpty {
                 GroupBox("Per-Repository Docs Overrides") {
                     VStack(alignment: .leading, spacing: 6) {

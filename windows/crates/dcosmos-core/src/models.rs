@@ -481,6 +481,9 @@ pub struct WorkspaceEntry {
     pub active_agent_count: u32,
     #[serde(default)]
     pub subprojects: Vec<SubprojectEntry>,
+    /// The Git checkout this folder is in: the folder itself or one above it.
+    #[serde(default)]
+    pub repo_root: Option<String>,
 }
 
 fn default_ambient_effect_intensity() -> f64 {
@@ -496,6 +499,10 @@ fn default_mono_font_size() -> u32 {
 }
 
 fn default_show_tech_badges() -> bool {
+    true
+}
+
+fn default_auto_update_architecture() -> bool {
     true
 }
 
@@ -572,6 +579,9 @@ pub struct AppSettings {
     pub ai_provider: Option<String>,
     #[serde(default)]
     pub ai_model: Option<String>,
+    /// Updates the system architecture with AI after a push. When off, the app only shows a notice.
+    #[serde(default = "default_auto_update_architecture")]
+    pub auto_update_architecture: bool,
 }
 
 impl Default for AppSettings {
@@ -599,6 +609,7 @@ impl Default for AppSettings {
             project_docs_storage: BTreeMap::new(),
             ai_provider: None,
             ai_model: None,
+            auto_update_architecture: true,
         }
     }
 }
@@ -882,6 +893,26 @@ pub struct ImpactedArtifactReport {
     pub message: String,
 }
 
+/// Pushed commits of one project that the system architecture does not describe yet.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectPushStatus {
+    pub repo_path: String,
+    pub name: String,
+    pub branch: String,
+    pub new_commits: u32,
+    pub changed_files: u32,
+    pub not_pulled: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchitecturePushStatus {
+    /// Names the pushed commits, so the same push is not handled twice. Empty when there are none.
+    pub key: String,
+    pub projects: Vec<ProjectPushStatus>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkingTreeNodeDelta {
@@ -1000,6 +1031,23 @@ pub struct ModifiedLogicNodeHit {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChangedFileStat {
+    pub path: String,
+    pub added: u32,
+    pub removed: u32,
+}
+
+/// Every text file changed in one repository for a diff scope, whether or not
+/// the change could be placed on a detected code path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoChangeSummary {
+    pub repo_path: String,
+    pub files: Vec<ChangedFileStat>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImpactedJourneySummary {
     pub id: String,
     pub title: String,
@@ -1023,4 +1071,140 @@ pub struct ImpactedJourneySummary {
     pub downstream_bindings_after_edit: Vec<String>,
     #[serde(default)]
     pub scenario_variant: Option<String>,
+}
+
+/// Where a system component was found. Never carries configuration values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InfraEvidence {
+    pub repo_path: String,
+    /// Path relative to `repo_path`.
+    pub file: String,
+    pub line: u32,
+    pub note: String,
+}
+
+/// A deployable or buildable part of the workspace.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InfraUnit {
+    pub id: String,
+    pub name: String,
+    pub repo_path: String,
+    /// Folder inside `repo_path`, when the unit is not the whole project.
+    pub scope_path: Option<String>,
+    pub kind: String, // "web" | "mobile" | "desktop" | "api" | "worker" | "cli" | "service" | "library"
+    pub runtime: String,
+    pub zone: ExecutionZone,
+}
+
+/// A database, queue, bucket, cloud service or SaaS that the workspace declares or uses.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InfraComponent {
+    pub id: String,
+    pub name: String,
+    pub tech: String,
+    /// "database" | "cache" | "storage" | "search" | "queue" | "topic" | "stream" | "cron" | "compute"
+    /// | "gateway" | "cdn" | "email" | "auth" | "ai" | "payment" | "monitoring" | "secrets" | "ci" | "external"
+    pub kind: String,
+    pub provider: String,
+    pub zone: ExecutionZone,
+    /// True when a config or infrastructure file declares it, false when only code uses it.
+    pub declared: bool,
+    pub facts: Vec<String>,
+    /// Tables, collections or workflows that live in this component.
+    pub items: Vec<String>,
+    pub evidence: Vec<InfraEvidence>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InfraLink {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub label: String,
+    pub kind: String, // "flow" | "async"
+}
+
+/// The system as read from manifests, infrastructure files and code, without AI.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemInventory {
+    pub units: Vec<InfraUnit>,
+    pub components: Vec<InfraComponent>,
+    pub links: Vec<InfraLink>,
+    /// True when a repository was too large to read completely.
+    pub truncated: bool,
+}
+
+/// One project of the workspace, or a package that its projects share.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowProject {
+    pub name: String,
+    pub path: String,
+    pub kind: String, // as in `InfraUnit::kind`
+    pub runtime: String,
+}
+
+/// A screen, feature or module: the files that belong together in one project.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowArea {
+    pub project: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowFile {
+    /// Absolute path with forward slashes.
+    pub path: String,
+    pub area: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowEndpoint {
+    pub file: u32,
+    pub line: u32,
+    pub method: String, // "GET" ... | "ANY" | "IPC"
+    pub path: String,
+    pub handler: String,
+}
+
+/// A place in the code that calls an endpoint of the workspace.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowCall {
+    pub file: u32,
+    pub line: u32,
+    pub endpoint: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowTableUse {
+    pub file: u32,
+    pub line: u32,
+    pub table: u32,
+    pub writes: bool,
+}
+
+/// How data moves through the code of a workspace. Files, areas and projects are referred to by index.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataFlow {
+    pub projects: Vec<FlowProject>,
+    pub areas: Vec<FlowArea>,
+    pub files: Vec<FlowFile>,
+    /// `[importing file, imported file]`
+    pub imports: Vec<(u32, u32)>,
+    pub endpoints: Vec<FlowEndpoint>,
+    pub calls: Vec<FlowCall>,
+    pub tables: Vec<String>,
+    pub table_uses: Vec<FlowTableUse>,
+    pub truncated: bool,
 }

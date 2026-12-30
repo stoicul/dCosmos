@@ -325,6 +325,26 @@ describe("dCosmos appStore & semantic zoom", () => {
     );
     expect(famRepo.docsRepoPath).toBe("D:\\development\\familyOS\\backend");
 
+    // Projects that are folders of one repository share the diagram at its root
+    const monorepo = (roots: string[]) =>
+      resolveDocsRepoConfig(
+        {
+          ...useAppStore.getState().settings,
+          docsStorageMode: "existingRepo",
+          docsRepoPath: null,
+          workspaceGroups: [{ id: "ws-fam", name: "familyOS", projectPaths: ["D:\\f\\admin", "D:\\f\\frontend/web"] }],
+          activeWorkspaceId: "ws-fam",
+        },
+        ["D:\\f\\admin", "D:\\f\\frontend\\web"].map((path, i) => ({
+          ...useAppStore.getState().workspaces[0],
+          path,
+          repoRoot: roots[i],
+        })),
+        "D:\\f\\admin"
+      ).docsRepoPath;
+    expect(monorepo(["D:\\f", "D:\\f"])).toBe("D:\\f");
+    expect(monorepo(["D:\\f\\admin", "D:\\f\\frontend\\web"])).toBe("D:\\f\\admin");
+
     await useAppStore.getState().deleteWorkspaceGroup(wsId);
   });
 });

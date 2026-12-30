@@ -178,7 +178,10 @@ struct ObservatoryView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 4) {
-                UpdateBadgePill(store: store, theme: theme, accentHex: accent)
+                Group {
+                    ArchitecturePushPill(store: store, theme: theme, accentHex: accent)
+                    UpdateBadgePill(store: store, theme: theme, accentHex: accent)
+                }
 
                 Button(action: {
                     store.addProjectInitialTab = .open

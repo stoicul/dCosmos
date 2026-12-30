@@ -282,6 +282,63 @@ export function drawServiceIcon(
       ctx.stroke();
       break;
     }
+    case "storage": {
+      // Bucket
+      ctx.beginPath();
+      ctx.ellipse(cx, cy - r * 0.6, r * 0.85, r * 0.28, 0, 0, Math.PI * 2);
+      ctx.moveTo(cx - r * 0.85, cy - r * 0.6);
+      ctx.lineTo(cx - r * 0.55, cy + r * 0.85);
+      ctx.lineTo(cx + r * 0.55, cy + r * 0.85);
+      ctx.lineTo(cx + r * 0.85, cy - r * 0.6);
+      ctx.stroke();
+      break;
+    }
+    case "mobile": {
+      // Phone
+      ctx.strokeRect(cx - r * 0.5, cy - r * 0.9, r, r * 1.8);
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.12, cy + r * 0.6);
+      ctx.lineTo(cx + r * 0.12, cy + r * 0.6);
+      ctx.stroke();
+      break;
+    }
+    case "api": {
+      // { }
+      ctx.beginPath();
+      for (const side of [-1, 1]) {
+        ctx.moveTo(cx + side * r * 0.35, cy - r * 0.8);
+        ctx.quadraticCurveTo(cx + side * r * 0.65, cy - r * 0.8, cx + side * r * 0.6, cy - r * 0.3);
+        ctx.lineTo(cx + side * r * 0.9, cy);
+        ctx.lineTo(cx + side * r * 0.6, cy + r * 0.3);
+        ctx.quadraticCurveTo(cx + side * r * 0.65, cy + r * 0.8, cx + side * r * 0.35, cy + r * 0.8);
+      }
+      ctx.stroke();
+      break;
+    }
+    case "billing": {
+      // Card
+      ctx.strokeRect(cx - r * 0.9, cy - r * 0.6, r * 1.8, r * 1.2);
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.9, cy - r * 0.15);
+      ctx.lineTo(cx + r * 0.9, cy - r * 0.15);
+      ctx.stroke();
+      break;
+    }
+    case "git": {
+      // Branch
+      ctx.beginPath();
+      ctx.arc(cx - r * 0.45, cy - r * 0.65, r * 0.22, 0, Math.PI * 2);
+      ctx.moveTo(cx - r * 0.23, cy + r * 0.65);
+      ctx.arc(cx - r * 0.45, cy + r * 0.65, r * 0.22, 0, Math.PI * 2);
+      ctx.moveTo(cx + r * 0.77, cy - r * 0.35);
+      ctx.arc(cx + r * 0.55, cy - r * 0.35, r * 0.22, 0, Math.PI * 2);
+      ctx.moveTo(cx - r * 0.45, cy - r * 0.43);
+      ctx.lineTo(cx - r * 0.45, cy + r * 0.43);
+      ctx.moveTo(cx + r * 0.55, cy - r * 0.13);
+      ctx.quadraticCurveTo(cx + r * 0.5, cy + r * 0.2, cx - r * 0.45, cy + r * 0.25);
+      ctx.stroke();
+      break;
+    }
     case "cli": {
       // >_
       ctx.beginPath();

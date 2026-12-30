@@ -9,6 +9,11 @@ dCosmos analyzes local Git worktrees. Its Windows and macOS editions run indepen
 
 ```mermaid
 flowchart LR
+    %% @dcosmos-bind win_ui path="dCosmos/windows/apps/desktop/src"
+    %% @dcosmos-bind win_core path="dCosmos/windows"
+    %% @dcosmos-bind rust_cli path="dCosmos/windows/crates/dcosmos-cli"
+    %% @dcosmos-bind mac_ui path="dCosmos/macos/Sources/dCosmos"
+    %% @dcosmos-bind mac_core path="dCosmos/macos/Sources/dCosmosCore"
     user["Developer"] --> win_ui["Windows desktop (React, Zustand, WebView2)"]
     user --> mac_ui["macOS desktop (SwiftUI and AppKit)"]
     win_ui -->|Tauri commands and events| win_core["Windows Rust engine (scan, watch, diff, docs, layout)"]

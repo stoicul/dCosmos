@@ -848,6 +848,26 @@ export const SettingsModal: React.FC = () => {
                 </div>
               </div>
 
+              <div className="settings-section">
+                <span className="settings-section-title">System Architecture Updates</span>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={settings.autoUpdateArchitecture}
+                    onChange={(e) =>
+                      void updateSettings({ autoUpdateArchitecture: e.target.checked })
+                    }
+                  />
+                  Update the system architecture with AI after a push
+                </label>
+                <div className="muted-sm">
+                  dCosmos compares each project&apos;s <code>origin</code> branch with the commit saved in{" "}
+                  <code>docs/architecture.md</code>, while it is open and when it starts. When this is off,
+                  the top bar shows a button for new pushes and you start the update yourself. The AI
+                  reads your projects but cannot change them.
+                </div>
+              </div>
+
               {docsProjects.length > 0 && (
                 <div className="settings-section">
                   <span className="settings-section-title">Per-Repository Docs Overrides</span>

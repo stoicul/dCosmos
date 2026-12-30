@@ -40,16 +40,34 @@ public enum GitWorktreeReader {
         process.arguments = ["-C", repoURL.path] + args
         let pipe = Pipe()
         process.standardOutput = pipe
-        process.standardError = Pipe()
+        process.standardError = FileHandle.nullDevice
         do {
             try process.run()
+            // Read before waiting: Git stops at a full pipe, so waiting first never ends for long output.
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             guard process.terminationStatus == 0 else { return nil }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
             return String(decoding: data, as: UTF8.self)
         } catch {
             return nil
         }
+    }
+
+    /// The Git checkout a folder is in: the folder itself or one above it.
+    public static func checkoutRoot(of folder: URL) -> URL? {
+        var root = folder.standardizedFileURL
+        while !FileManager.default.fileExists(atPath: root.appendingPathComponent(".git").path) {
+            guard root.path != "/" else { return nil }
+            root.deleteLastPathComponent()
+        }
+        return root
+    }
+
+    /// The checkout that holds every one of these folders, when they are parts of one repository.
+    public static func sharedCheckoutRoot(of paths: [String]) -> String? {
+        guard paths.count > 1 else { return nil }
+        let roots = Set(paths.map { checkoutRoot(of: URL(fileURLWithPath: $0))?.path })
+        return roots.count == 1 ? roots.first ?? nil : nil
     }
 
     public static func currentBranch(at repoURL: URL) -> String? {
@@ -368,6 +386,31 @@ public enum GitWorktreeReader {
         }
         flushHunk()
         return map
+    }
+
+    /// Files inside `folder` that a scope (as in `diffFileLineHunks`) added or changed, named from that
+    /// folder, also when it is only a part of a repository. Nil when Git could not be read.
+    public static func changedFiles(in folder: URL, scope: String) -> [String]? {
+        func diff(_ range: String) -> String? {
+            runGit(at: folder, args: ["diff", "--name-only", "--relative", "--diff-filter=d", "-z", range, "--", "."])
+        }
+        var listed: String?
+        switch scope {
+        case "head":
+            listed = diff("HEAD~1..HEAD")
+                ?? runGit(at: folder, args: ["show", "--name-only", "--relative", "--diff-filter=d", "--format=", "-z", "HEAD"])
+        case "branch":
+            let base = ["main", "master", "origin/main", "origin/master"].lazy.compactMap {
+                runGit(at: folder, args: ["merge-base", "HEAD", $0])?.trimmingCharacters(in: .whitespacesAndNewlines)
+            }.first { !$0.isEmpty }
+            // Without a main branch there is nothing to compare with.
+            listed = base.map { diff("\($0)..HEAD") } ?? runGit(at: folder, args: ["rev-parse", "--git-dir"]).map { _ in "" }
+        default:
+            // A repository without a commit has only new files.
+            guard let new = runGit(at: folder, args: ["ls-files", "--others", "--exclude-standard", "-z"]) else { return nil }
+            listed = (diff("HEAD") ?? "") + new
+        }
+        return listed.map { $0.split(separator: "\0").map(String.init).filter { !isDcosmosMetadataPath($0) } }
     }
 
     /// Computes per-file modified line hunks for `"wip"` (uncommitted vs HEAD),

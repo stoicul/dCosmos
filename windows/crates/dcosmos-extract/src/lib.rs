@@ -1,3 +1,4 @@
+pub mod infra;
 pub mod logic_flow;
 pub mod other_langs;
 pub mod rust_lang;
@@ -5,6 +6,8 @@ pub mod schema_sql_prisma;
 pub mod search;
 pub mod ts_js_lang;
 
+pub use infra::flow::scan_data_flow;
+pub use infra::scan_system_inventory;
 pub use logic_flow::{
     extract_element_internals, extract_handler_logic_flow, infer_execution_zone,
     list_impacted_journeys_for_repo, list_workspace_endpoints,
