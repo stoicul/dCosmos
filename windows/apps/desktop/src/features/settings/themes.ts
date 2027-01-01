@@ -57,7 +57,7 @@ export interface ThemePreset {
 export const THEME_PRESETS: ThemePreset[] = [
   {
     id: "dcosmos-observatory",
-    label: "dCosmos Observatory",
+    label: "sCosmos Observatory",
     group: "Cosmos",
     swatchBg: "#090d16",
     swatchFg: "#f8fafc",

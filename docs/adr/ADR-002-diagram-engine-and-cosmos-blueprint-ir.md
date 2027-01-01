@@ -2,15 +2,15 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-25
-- **Related Plan:** [dCosmos Product & Architecture Plan](../dcosmos-product-and-architecture-plan.md)
+- **Related Plan:** [sCosmos Product & Architecture Plan](../dcosmos-product-and-architecture-plan.md)
 
 ---
 
 ## Context
 
-dCosmos must satisfy two seemingly contradictory requirements:
+sCosmos must satisfy two seemingly contradictory requirements:
 1. **Universal Git & Existing Docs Compatibility:** Diagrams saved into the user's repository (`docs/*.md`, ADRs, **Astro Starlight** `.mdx`, VitePress, Docusaurus) must render natively in GitHub PRs, IDE previews, and static doc builds without proprietary plugins or vendor lock-in.
-2. **Real-Time, Multi-Scenario, Zero-Jank Visual System Design:** While coding agents modify dozens of files per minute, dCosmos must update complex system diagrams (`100–2,000+` nodes across C4 layers, Sequence flows, ER schemas, and Statecharts) in **`< 35 ms` at 60/120fps**, support semantic zoom, animate structural *Before → After* diffs, and **never scramble existing node positions** on incremental edits.
+2. **Real-Time, Multi-Scenario, Zero-Jank Visual System Design:** While coding agents modify dozens of files per minute, sCosmos must update complex system diagrams (`100–2,000+` nodes across C4 layers, Sequence flows, ER schemas, and Statecharts) in **`< 35 ms` at 60/120fps**, support semantic zoom, animate structural *Before → After* diffs, and **never scramble existing node positions** on incremental edits.
 
 ### Why Pure Mermaid.js (`mermaid` npm package in WebView) Fails Requirement #2
 - **DOM/SVG Reflow Cost:** Mermaid.js builds large SVG trees with `<foreignObject>` HTML labels and queries synchronous browser text layout (`getBoundingClientRect`), taking `300–1,500+ ms` per render on medium-to-large graphs and spiking WebView CPU/memory.

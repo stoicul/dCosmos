@@ -188,7 +188,7 @@ export const AddProjectModal: React.FC = () => {
                     onClick={() =>
                       void browseFor(
                         openPath,
-                        "Select an existing project or docs repository for dCosmos",
+                        "Select an existing project or docs repository for sCosmos",
                         (picked) => setOpenPath(picked)
                       )
                     }
@@ -245,8 +245,8 @@ export const AddProjectModal: React.FC = () => {
                       void browseFor(
                         parentDir,
                         template === "init-existing"
-                          ? "Select existing repository to initialize with dCosmos docs"
-                          : "Select parent folder for the new dCosmos project",
+                          ? "Select existing repository to initialize with sCosmos docs"
+                          : "Select parent folder for the new sCosmos project",
                         (picked) => setParentDir(picked)
                       )
                     }
@@ -328,7 +328,7 @@ export const AddProjectModal: React.FC = () => {
               <div className="field-group">
                 <label>Add Workspace Scan Folder</label>
                 <p className="muted-sm" style={{ margin: 0 }}>
-                  dCosmos automatically discovers every Git repo, Astro site, and <code>docs/</code>{" "}
+                  sCosmos automatically discovers every Git repo, Astro site, and <code>docs/</code>{" "}
                   project directly inside these folders.
                 </p>
                 <div className="input-with-btn">

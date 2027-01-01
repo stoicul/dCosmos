@@ -81,7 +81,7 @@ export const ProjectsSidebar: React.FC = () => {
       undefined,
       activeGroup
         ? `Add project folder to "${activeGroup.name}"`
-        : "Open a project or docs repository in dCosmos"
+        : "Open a project or docs repository in sCosmos"
     );
     if (picked) {
       await addExistingProject(picked);
@@ -487,7 +487,7 @@ export const ProjectsSidebar: React.FC = () => {
                           setOpenMenuPath(null);
                         }}
                       >
-                        Remove from dCosmos (keep files)
+                        Remove from sCosmos (keep files)
                       </button>
                     )}
                   </div>

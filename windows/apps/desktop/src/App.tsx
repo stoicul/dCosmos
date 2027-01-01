@@ -401,7 +401,7 @@ export const App: React.FC = () => {
       />
 
       <header className="topbar">
-        <div className="brand-group" title="Documentation Cosmos">
+        <div className="brand-group" title="Systems Cosmos">
           <BrandLogo size={26} withCard />
           <button
             className="icon-btn"
@@ -445,7 +445,7 @@ export const App: React.FC = () => {
             <button
               className="update-pill available"
               onClick={() => void installAvailableUpdate()}
-              title={`Click to auto-update to dCosmos v${updateStatus.release.version} and restart\n${updateStatus.release.releaseNotes || ""}`}
+              title={`Click to auto-update to sCosmos v${updateStatus.release.version} and restart\n${updateStatus.release.releaseNotes || ""}`}
             >
               <ArrowDownCircle size={13} />
               <span>Update v{updateStatus.release.version}</span>
@@ -454,7 +454,7 @@ export const App: React.FC = () => {
           {updateStatus.state === "downloading" && (
             <div
               className="update-pill busy"
-              title={`Downloading dCosmos v${updateStatus.release.version}...`}
+              title={`Downloading sCosmos v${updateStatus.release.version}...`}
             >
               <RefreshCw size={12} className="spin" />
               <span>Updating v{updateStatus.release.version}...</span>
@@ -463,7 +463,7 @@ export const App: React.FC = () => {
           {updateStatus.state === "installing" && (
             <div
               className="update-pill installing"
-              title={`Restarting into dCosmos v${updateStatus.release.version}...`}
+              title={`Restarting into sCosmos v${updateStatus.release.version}...`}
             >
               <RefreshCw size={12} className="spin" />
               <span>Restarting v{updateStatus.release.version}...</span>
@@ -691,7 +691,7 @@ export const App: React.FC = () => {
           ) : (
             <div className="welcome-empty">
               <BrandLogo size={54} withCard />
-              <h2>Open or Create a dCosmos Project</h2>
+              <h2>Open or Create an sCosmos Project</h2>
               <p className="muted-sm">
                 Track live code &amp; agent changes visually, detect doc drift, and keep Markdown or
                 Astro Starlight diagrams synchronized.
@@ -824,7 +824,7 @@ export const App: React.FC = () => {
             type="button"
             className="toast-banner toast-action-update"
             onClick={() => void installAvailableUpdate()}
-            title="Click to download, install, and restart dCosmos"
+            title="Click to download, install, and restart sCosmos"
           >
             <ArrowDownCircle size={14} />
             <span>{toast}</span>

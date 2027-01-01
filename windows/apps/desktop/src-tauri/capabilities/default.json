@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimal capability scope for the dCosmos main desktop window",
+  "description": "Minimal capability scope for the sCosmos main desktop window",
   "windows": ["main"],
   "permissions": [
     "core:default",

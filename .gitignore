@@ -6,7 +6,7 @@ macos/.build/
 macos/*.app
 macos/*.dmg
 
-# Local dCosmos caches & runtime state
+# Local sCosmos caches & runtime state
 .dcosmos/cache/
 .git/dcosmos/
 

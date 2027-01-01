@@ -456,9 +456,11 @@ public enum DocsEngine {
         let hookURL = hooksDir.appendingPathComponent(hookName)
         let script = """
         #!/bin/sh
-        # dCosmos automated architecture & docs check
+        # sCosmos automated architecture & docs check
         if command -v dcosmos-cli >/dev/null 2>&1; then
           dcosmos-cli check --ci
+        elif [ -x "/Applications/sCosmos.app/Contents/MacOS/dCosmos" ]; then
+          /Applications/sCosmos.app/Contents/MacOS/dCosmos --check --ci
         elif [ -x "/Applications/dCosmos.app/Contents/MacOS/dCosmos" ]; then
           /Applications/dCosmos.app/Contents/MacOS/dCosmos --check --ci
         fi
@@ -473,7 +475,7 @@ public enum DocsEngine {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let target = dir.appendingPathComponent("dcosmos-docs.yml")
         let yml = """
-        name: dCosmos Architecture & Docs Sync
+        name: sCosmos Architecture & Docs Sync
 
         on:
           pull_request:
@@ -495,7 +497,7 @@ public enum DocsEngine {
                 with:
                   fetch-depth: 0
 
-              - name: Verify dCosmos CLI
+              - name: Verify sCosmos CLI
                 id: cli
                 run: |
                   if command -v dcosmos-cli >/dev/null 2>&1; then
@@ -555,7 +557,7 @@ public enum DocsEngine {
                     git config user.name "github-actions[bot]"
                     git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
                     git add -A
-                    git commit -m "chore(docs): auto-sync dCosmos managed diagrams"
+                    git commit -m "chore(docs): auto-sync sCosmos managed diagrams"
                     git push
                   fi
         """

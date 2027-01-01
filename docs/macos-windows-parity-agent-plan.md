@@ -1,4 +1,4 @@
-# dCosmos — macOS 1:1 Windows Parity Audit & Multi-Agent Implementation Plan
+# sCosmos — macOS 1:1 Windows Parity Audit & Multi-Agent Implementation Plan
 
 **Document:** `docs/macos-windows-parity-agent-plan.md`  
 **Status:** Ready for Multi-Agent Implementation  
@@ -8,7 +8,7 @@
 
 ## 1. Executive Summary & Architectural Guardrails
 
-The Windows edition (`windows/`) is the reference implementation of dCosmos. A line-by-line audit across `windows/apps/desktop/src/` + `windows/crates/` and `macos/Sources/` identified **78 concrete gaps** spanning broken runtime behaviors, missing subsystems (Request Journey Studio, Documentation Map, Tech Glossary), degraded 2D/3D canvas graphics, incomplete modal workflows, and static analysis / Mermaid / Git / AI CLI discrepancies.
+The Windows edition (`windows/`) is the reference implementation of sCosmos. A line-by-line audit across `windows/apps/desktop/src/` + `windows/crates/` and `macos/Sources/` identified **78 concrete gaps** spanning broken runtime behaviors, missing subsystems (Request Journey Studio, Documentation Map, Tech Glossary), degraded 2D/3D canvas graphics, incomplete modal workflows, and static analysis / Mermaid / Git / AI CLI discrepancies.
 
 ### Mandatory Guardrails for All Agents (`AGENTS.md`)
 1. **Strict Architecture Isolation:**
@@ -243,7 +243,7 @@ Add the shared fields required across tracks before fanning out:
 **Owned Files:**
 - `macos/Sources/dCosmosCore/Engine/JourneyEngine.swift` *(new — ports `journeyBuilder.ts` + `journeyEngine.ts`)*
 - `macos/Sources/dCosmos/Views/JourneyStudioView.swift` *(new — ports `DetachedJourneyApp.tsx` + inline `SystemJourneyDockView`)*
-- `macos/Sources/dCosmos/App/dCosmosApp.swift` (`WindowGroup("dCosmos Journey Studio", for: DetachedJourneyPayload.self)`)
+- `macos/Sources/dCosmos/App/dCosmosApp.swift` (`WindowGroup("sCosmos Journey Studio", for: DetachedJourneyPayload.self)`)
 
 **Tasks:**
 1. **Stateful Multi-Layer Journey Engine (`JourneyEngine.swift`):**
@@ -308,7 +308,7 @@ Add the shared fields required across tracks before fanning out:
 2. **Interactive Changes Radar Popover (`ObservatoryView.swift`):**
    - Render clickable agent pills with pulsing indicator dot, distinct `.mcp` vs `.worktree` styling, no dangling `" · "` when `declaredIntent` is empty, and a `.popover` listing `agent.dirtyFiles` with color-coded `M` vs `??` tags + `Folder` button.
 3. **Projects Sidebar 1:1 Parity (`ProjectsSidebarView.swift`):**
-   - Add contextual empty states (`Pick Existing` / `Add Folder`), gate active highlight on `store.workspaceSurface == .project`, highlight active subproject rows, show `sub.relPath` + `{N} sub` pill + inline `"Open as '<ws.name>' Workspace"` footer button, display gold `{N} active` agent badge, add visible `...` menu button on each row, add spinning disabled state on Rescan, add dynamic group tooltips, add `"+ New workspace with '<ws.name>'"` seeded workspace flow, filter `activeGroup` out of Move/Add submenu, and use non-destructive `"Remove from '<group>'"` (`store.removeProjectFromWorkspace`) when inside a workspace group vs `"Remove from dCosmos"` in All Projects.
+   - Add contextual empty states (`Pick Existing` / `Add Folder`), gate active highlight on `store.workspaceSurface == .project`, highlight active subproject rows, show `sub.relPath` + `{N} sub` pill + inline `"Open as '<ws.name>' Workspace"` footer button, display gold `{N} active` agent badge, add visible `...` menu button on each row, add spinning disabled state on Rescan, add dynamic group tooltips, add `"+ New workspace with '<ws.name>'"` seeded workspace flow, filter `activeGroup` out of Move/Add submenu, and use non-destructive `"Remove from '<group>'"` (`store.removeProjectFromWorkspace`) when inside a workspace group vs `"Remove from sCosmos"` in All Projects.
 4. **Settings, Add Project, Command Palette, Doctor, CI & Debug Console (`ModalsAndPopouts.swift`):**
    - **`SettingsView` Tab 1**: Add `"Also make sidebar, tab bar & top toolbar translucent"` toggle (`translucentChrome`), `"Show educational tech badges & tooltips"` toggle (`showTechBadges`), widen Surface Opacity slider to `20%–100%` (auto-adjusting from `100%` to `84%` when enabling backdrop/translucent chrome), show `AmbientEffect.description`, and auto-apply `0.6` intensity when enabling Snowfall.
    - **`SettingsView` Tab 2**: Expose full per-project overrides (Color Theme grid, Accent Swatch row, Opacity slider `20%–100%`, Ambient Mode & Intensity), `★ (Custom)` markers in project picker, live resolved preview banner, and prune empty `ProjectAppearanceOverride` entries so `Project Themes (N)` count is exact.

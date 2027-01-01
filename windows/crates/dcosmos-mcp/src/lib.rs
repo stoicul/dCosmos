@@ -56,7 +56,7 @@ pub fn handle_mcp_request(repo_root: &Path, raw_json: &str) -> Option<String> {
                 },
                 {
                     "name": "report_agent_focus",
-                    "description": "Broadcasts active coding agent focus so the dCosmos canvas highlights touched subsystems live.",
+                    "description": "Broadcasts active coding agent focus so the sCosmos canvas highlights touched subsystems live.",
                     "inputSchema": {
                         "type": "object",
                         "required": ["agentName", "taskSummary", "targetPaths"],

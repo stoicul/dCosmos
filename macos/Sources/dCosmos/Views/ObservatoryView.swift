@@ -132,7 +132,7 @@ struct ObservatoryView: View {
         HStack(spacing: 10) {
             HStack(spacing: 8) {
                 BrandLogoView(size: 26)
-                    .help("Documentation Cosmos")
+                    .help("Systems Cosmos")
 
                 Button(action: { store.goBack() }) {
                     Image(systemName: "arrow.left")
@@ -833,7 +833,7 @@ struct ObservatoryView: View {
     private func welcomeEmptyState(theme: CosmosTheme) -> some View {
         VStack(spacing: 14) {
             BrandLogoView(size: 54)
-            Text("Open or Create a dCosmos Project")
+            Text("Open or Create an sCosmos Project")
                 .font(.title3.bold())
                 .foregroundColor(Color(hex: theme.textPrimaryHex))
             Text("Track live code & agent changes visually, detect doc drift, and keep Markdown or Astro Starlight diagrams synchronized.")
@@ -1035,6 +1035,24 @@ struct ObservatoryView: View {
     }
 }
 
+/// The `s` of the brand mark, the same stroked curve as BrandLogo.tsx.
+private struct BrandGlyphShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
+        }
+        var path = Path()
+        path.move(to: pt(0.574, 0.436))
+        path.addCurve(to: pt(0.500, 0.390), control1: pt(0.562, 0.404), control2: pt(0.534, 0.390))
+        path.addCurve(to: pt(0.426, 0.444), control1: pt(0.456, 0.390), control2: pt(0.426, 0.412))
+        path.addCurve(to: pt(0.500, 0.500), control1: pt(0.426, 0.480), control2: pt(0.462, 0.491))
+        path.addCurve(to: pt(0.574, 0.556), control1: pt(0.538, 0.509), control2: pt(0.574, 0.520))
+        path.addCurve(to: pt(0.500, 0.610), control1: pt(0.574, 0.588), control2: pt(0.544, 0.610))
+        path.addCurve(to: pt(0.426, 0.564), control1: pt(0.466, 0.610), control2: pt(0.438, 0.596))
+        return path
+    }
+}
+
 struct BrandLogoView: View {
     let size: CGFloat
     var withCard: Bool = true
@@ -1096,10 +1114,13 @@ struct BrandLogoView: View {
                 )
                 .frame(width: size * (withCard ? 0.45 : 0.54), height: size * (withCard ? 0.45 : 0.54))
 
-            Text("d")
-                .font(.system(size: size * (withCard ? 0.35 : 0.42), weight: .heavy))
-                .foregroundColor(Color(hex: "#F0F9FF"))
-                .offset(y: -size * 0.01)
+            BrandGlyphShape()
+                .stroke(
+                    Color(hex: "#F0F9FF"),
+                    style: StrokeStyle(lineWidth: size * 0.062, lineCap: .round, lineJoin: .round)
+                )
+                .frame(width: size, height: size)
+                .scaleEffect(withCard ? 1.0 : 1.2)
         }
         .frame(width: size, height: size)
     }
@@ -1132,7 +1153,7 @@ private struct UpdateBadgePill: View {
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color(hex: "#F59E0B").opacity(0.55), lineWidth: 1))
             }
             .buttonStyle(.plain)
-            .help("Click to auto-update to dCosmos v\(release.version) and restart")
+            .help("Click to auto-update to sCosmos v\(release.version) and restart")
 
         case .downloading(let release, let progress):
             let pct = progress.map { Int(($0 * 100).rounded()) }
@@ -1159,7 +1180,7 @@ private struct UpdateBadgePill: View {
                 }
             )
             .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color(hex: accentHex).opacity(0.55), lineWidth: 1))
-            .help("Downloading dCosmos v\(release.version)...")
+            .help("Downloading sCosmos v\(release.version)...")
 
         case .installing(let release):
             HStack(spacing: 5) {

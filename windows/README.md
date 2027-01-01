@@ -1,4 +1,4 @@
-# dCosmos — Windows Edition
+# sCosmos — Windows Edition
 
 Native Windows Systems Architecture & Living Documentation Observatory built with **Tauri 2 (WebView2)**, **React 18 + TypeScript + Zustand**, a **HiDPI 2D Blueprint Canvas** (zero `mermaid.js` browser bloat), and a modular pure-Rust workspace (`crates/*`).
 

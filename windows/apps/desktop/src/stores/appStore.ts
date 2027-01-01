@@ -285,7 +285,7 @@ export function resolveDocsRepoConfig(
     };
   }
 
-  // 3. Global default (defaults to dCosmos App Storage)
+  // 3. Global default (defaults to sCosmos App Storage)
   const mode: DocsStorageMode = settings.docsStorageMode ?? "dcosmos";
   if (mode === "dcosmos") {
     const key = activeRepo ? normalizePathKey(activeRepo) : "global";
@@ -684,7 +684,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       } else {
         set({ updateStatus: { state: "upToDate", checkedAt: Date.now() } });
         if (manual) {
-          get().showToast(`dCosmos is up to date (v${get().appVersion})`);
+          get().showToast(`sCosmos is up to date (v${get().appVersion})`);
         }
       }
     } catch (err) {
@@ -913,7 +913,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const nextHidden = dedupePaths(get().settings.hiddenRepos ?? [], repoPath, 200);
     await get().updateSettings({ recentRepos: nextRecent, hiddenRepos: nextHidden });
     const name = repoPath.split(/[\\/]/).filter(Boolean).pop() || repoPath;
-    get().showToast(`Removed ${name} from dCosmos (files untouched)`);
+    get().showToast(`Removed ${name} from sCosmos (files untouched)`);
   },
 
   restoreHiddenProjects: async () => {

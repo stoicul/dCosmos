@@ -92,16 +92,22 @@ func renderIcon(size: Int, outputURL: URL) {
         ctx.setLineWidth(max(1.6, s * 0.046))
         ctx.strokeEllipse(in: coreRect)
 
-        // 4. Bold white 'd' glyph centered inside the planet core (#F0F9FF)
-        let fontSize = s * 0.35
-        let font = NSFont.systemFont(ofSize: fontSize, weight: .heavy)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor(srgbRed: 0.941, green: 0.976, blue: 1.0, alpha: 1.0),
-        ]
-        let str = NSAttributedString(string: "d", attributes: attrs)
-        let textSize = str.size()
-        str.draw(at: NSPoint(x: center.x - textSize.width / 2, y: center.y - textSize.height / 2 + s * 0.005))
+        // 4. 's' glyph, the same stroked curve as BrandLogo.tsx (#F0F9FF), flipped to CoreGraphics Y-up
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * s, y: y * s) }
+        let glyph = CGMutablePath()
+        glyph.move(to: pt(0.574, 0.564))
+        glyph.addCurve(to: pt(0.500, 0.610), control1: pt(0.562, 0.596), control2: pt(0.534, 0.610))
+        glyph.addCurve(to: pt(0.426, 0.556), control1: pt(0.456, 0.610), control2: pt(0.426, 0.588))
+        glyph.addCurve(to: pt(0.500, 0.500), control1: pt(0.426, 0.520), control2: pt(0.462, 0.509))
+        glyph.addCurve(to: pt(0.574, 0.444), control1: pt(0.538, 0.491), control2: pt(0.574, 0.480))
+        glyph.addCurve(to: pt(0.500, 0.390), control1: pt(0.574, 0.412), control2: pt(0.544, 0.390))
+        glyph.addCurve(to: pt(0.426, 0.436), control1: pt(0.466, 0.390), control2: pt(0.438, 0.404))
+        ctx.addPath(glyph)
+        ctx.setStrokeColor(NSColor(srgbRed: 0.941, green: 0.976, blue: 1.0, alpha: 1.0).cgColor)
+        ctx.setLineWidth(s * 0.062)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.strokePath()
 
         // 5. Glowing orbital satellite dots + outer halos (Gold upper-right, Sky Blue upper-left)
         let goldSat = CGPoint(x: s * 0.80, y: s * 0.71)

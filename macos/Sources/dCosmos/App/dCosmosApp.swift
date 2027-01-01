@@ -23,7 +23,7 @@ struct dCosmosApp: App {
             let scan = PolyglotExtractor.scanWorkspaceIncremental(at: repoURL)
             let docs = DocsEngine.scanDocs(at: repoURL, facts: scan.facts)
             let branch = GitWorktreeReader.currentBranch(at: repoURL) ?? "detached"
-            print("dCosmos probe: repo=\(repoURL.path) branch=\(branch) files=\(scan.facts.count) docs=\(docs.count) cacheHits=\(scan.cacheHits)")
+            print("sCosmos probe: repo=\(repoURL.path) branch=\(branch) files=\(scan.facts.count) docs=\(docs.count) cacheHits=\(scan.cacheHits)")
             exit(0)
         }
         if args.contains("--doctor") || args.contains("--check") || args.contains("check") {
@@ -33,7 +33,7 @@ struct dCosmosApp: App {
             let violations = DocsEngine.evaluateRules(graph: &graph, rules: rules)
             let docs = DocsEngine.scanDocs(at: repoURL, facts: scan.facts)
             let report = DocsEngine.buildDoctorReport(repoURL: repoURL, scan: scan, docs: docs, ruleViolations: violations)
-            print("dCosmos macOS Check: health=\(report.healthScore)% nodes=\(graph.nodes.count) docs=\(docs.count) drifted=\(report.driftedBlocks) brokenRefs=\(report.brokenRefCount) ruleViolations=\(violations)")
+            print("sCosmos macOS Check: health=\(report.healthScore)% nodes=\(graph.nodes.count) docs=\(docs.count) drifted=\(report.driftedBlocks) brokenRefs=\(report.brokenRefCount) ruleViolations=\(violations)")
             let failOnDrift = args.contains("--ci")
             exit((violations > 0 || (failOnDrift && report.driftedBlocks > 0)) ? 1 : 0)
         }
@@ -47,13 +47,13 @@ struct dCosmosApp: App {
                     updated += DocsEngine.applyDocSync(at: repoURL, docRelPath: d.relPath, facts: scan.facts)
                 }
                 let report = SystemDigestAndNotes.syncImpactedArtifacts(projectPaths: [repoURL.path], archRepoURL: repoURL)
-                print("dCosmos macOS Sync (write): updatedBlocks=\(updated) digest=\(report.digestPath ?? "none")")
+                print("sCosmos macOS Sync (write): updatedBlocks=\(updated) digest=\(report.digestPath ?? "none")")
             } else {
                 var pending = 0
                 for d in docs where d.managedBlockCount > 0 {
                     pending += DocsEngine.previewDocSync(at: repoURL, docRelPath: d.relPath, facts: scan.facts).filter { $0.changed }.count
                 }
-                print("dCosmos macOS Sync (dry-run): pendingBlocks=\(pending) (pass --write to apply)")
+                print("sCosmos macOS Sync (dry-run): pendingBlocks=\(pending) (pass --write to apply)")
             }
             exit(0)
         }
@@ -86,7 +86,7 @@ struct dCosmosApp: App {
             case "svg":
                 print(MermaidCodec.renderSVG(graph: graph, darkMode: !args.contains("--light")))
             case "markdown":
-                var md = "### dCosmos Architecture Diff (`\(baseRef)`)\n\n"
+                var md = "### sCosmos Architecture Diff (`\(baseRef)`)\n\n"
                 md += "- **Added:** \(diff.addedNodeIds.count)\n"
                 md += "- **Modified:** \(diff.modifiedNodeIds.count)\n"
                 md += "- **Removed:** \(diff.removedNodes.count)\n"
@@ -98,13 +98,13 @@ struct dCosmosApp: App {
                 }
                 print(md)
             default:
-                print("dCosmos Diff (\(baseRef)): +\(diff.addedNodeIds.count) added, ~\(diff.modifiedNodeIds.count) modified, -\(diff.removedNodes.count) removed")
+                print("sCosmos Diff (\(baseRef)): +\(diff.addedNodeIds.count) added, ~\(diff.modifiedNodeIds.count) modified, -\(diff.removedNodes.count) removed")
             }
             exit(0)
         }
         if args.contains("--digest") || args.contains("digest") {
             let report = SystemDigestAndNotes.syncImpactedArtifacts(projectPaths: [repoURL.path], archRepoURL: repoURL)
-            print("dCosmos Digest: \(report.digestPath ?? "none") — \(report.message)")
+            print("sCosmos Digest: \(report.digestPath ?? "none") — \(report.message)")
             exit(0)
         }
         if args.contains("--export") || args.contains("export") {
@@ -143,7 +143,7 @@ struct dCosmosApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("dCosmos") {
+        WindowGroup("sCosmos") {
             ObservatoryView()
                 .environmentObject(store)
                 .frame(minWidth: 980, minHeight: 640)
@@ -189,7 +189,7 @@ struct dCosmosApp: App {
             }
         }
 
-        WindowGroup("dCosmos Canvas", for: DetachedCanvasPayload.self) { $payload in
+        WindowGroup("sCosmos Canvas", for: DetachedCanvasPayload.self) { $payload in
             if let payload {
                 DetachedCanvasWindowView(payload: payload)
                     .environmentObject(store)
@@ -198,7 +198,7 @@ struct dCosmosApp: App {
             }
         }
 
-        WindowGroup("dCosmos System View", for: DetachedSystemPayload.self) { $payload in
+        WindowGroup("sCosmos System View", for: DetachedSystemPayload.self) { $payload in
             if let payload {
                 DetachedSystemWindowView(payload: payload)
                     .environmentObject(store)
@@ -207,7 +207,7 @@ struct dCosmosApp: App {
             }
         }
 
-        WindowGroup("dCosmos Doc Reader", for: DetachedDocPayload.self) { $payload in
+        WindowGroup("sCosmos Doc Reader", for: DetachedDocPayload.self) { $payload in
             if let payload {
                 DetachedDocWindowView(payload: payload)
                     .environmentObject(store)
@@ -216,7 +216,7 @@ struct dCosmosApp: App {
             }
         }
 
-        WindowGroup("dCosmos Journey Studio", for: DetachedJourneyPayload.self) { $payload in
+        WindowGroup("sCosmos Journey Studio", for: DetachedJourneyPayload.self) { $payload in
             if let payload {
                 JourneyStudioView(payload: payload)
                     .environmentObject(store)
@@ -225,8 +225,8 @@ struct dCosmosApp: App {
             }
         }
 
-        MenuBarExtra("dCosmos", systemImage: "point.3.connected.trianglepath.dotted") {
-            Text("dCosmos Observatory")
+        MenuBarExtra("sCosmos", systemImage: "point.3.connected.trianglepath.dotted") {
+            Text("sCosmos Observatory")
                 .font(.headline)
             Text("Active Agents: \(store.agents.count)")
             Text("Docs Indexed: \(store.docs.count)")

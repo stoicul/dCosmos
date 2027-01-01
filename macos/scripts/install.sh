@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 sh ./scripts/build_app.sh
-rm -rf /Applications/dCosmos.app
-cp -R dCosmos.app /Applications/dCosmos.app
-echo "Installed /Applications/dCosmos.app"
+# dCosmos.app is the name before the rebrand to sCosmos.
+rm -rf /Applications/dCosmos.app /Applications/sCosmos.app
+cp -R sCosmos.app /Applications/sCosmos.app
+echo "Installed /Applications/sCosmos.app"

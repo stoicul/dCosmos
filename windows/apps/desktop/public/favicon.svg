@@ -13,7 +13,7 @@
     <ellipse cx="50" cy="50" rx="38" ry="12.5" stroke="#38BDF8" stroke-opacity="0.92" stroke-width="3.8" />
   </g>
   <circle cx="50" cy="50" r="22.5" fill="url(#dcosmos-core)" stroke="#818CF8" stroke-width="4.6" />
-  <text x="50" y="61" text-anchor="middle" fill="#F0F9FF" font-size="35" font-weight="800" font-family="Inter, Segoe UI, system-ui, sans-serif">d</text>
+  <path d="M57.4 43.6C56.2 40.4 53.4 39 50 39C45.6 39 42.6 41.2 42.6 44.4C42.6 48 46.2 49.1 50 50C53.8 50.9 57.4 52 57.4 55.6C57.4 58.8 54.4 61 50 61C46.6 61 43.8 59.6 42.6 56.4" stroke="#F0F9FF" stroke-width="6.2" stroke-linecap="round" stroke-linejoin="round" />
   <circle cx="80" cy="29" r="4.4" fill="#FACC15" fill-opacity="0.28" />
   <circle cx="80" cy="29" r="2.5" fill="#FACC15" />
   <circle cx="20" cy="29" r="4.0" fill="#38BDF8" fill-opacity="0.28" />

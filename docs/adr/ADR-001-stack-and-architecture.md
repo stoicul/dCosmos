@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (Cosmos Suite Independent Dual-Native Architecture — Zero FFI Coupling)
 - **Date:** 2026-12-25
-- **Related Plan:** [dCosmos Product & Architecture Plan](../dcosmos-product-and-architecture-plan.md) · [Agent Implementation Plan](../agent-implementation-plan.md)
+- **Related Plan:** [sCosmos Product & Architecture Plan](../dcosmos-product-and-architecture-plan.md) · [Agent Implementation Plan](../agent-implementation-plan.md)
 - **Context:** Examining the actual shipped implementations of `LocalCosmos`, `tCosmos`, and `gCosmos` reveals a deliberate architectural pattern that makes the Cosmos Suite uniquely fast, reliable, and agent-friendly:
   - **`macos/`** is always a **100% pure, standalone Swift 5.9+ / SwiftUI / AppKit package (`Package.swift`, `macOS 13+`) with ZERO external SPM dependencies and ZERO Rust/UniFFI static-library cross-compilation**. It splits cleanly into `<App>Core` (`Engine/`, `Models/`, `Theme/`) and `<App>` (`App/`, `Components/`, `Store/`, `Views/`), plus native shell build scripts (`scripts/build_app.sh`, `generate_icon.swift`, `install.sh`) and CLI diagnostic flags.
   - **`windows/`** is always a **100% self-contained Tauri 2 (WebView2) + React 18 + TypeScript + Zustand + modular Rust Cargo workspace (`windows/Cargo.toml`: `crates/*` + `apps/desktop/src-tauri`)**, paired with a standalone Rust probe/CLI crate (`dcosmos-cli` / `dcosmos-probe`).

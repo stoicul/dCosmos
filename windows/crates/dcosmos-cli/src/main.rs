@@ -101,7 +101,7 @@ fn main() -> ExitCode {
             let broken: usize = docs.iter().map(|d| d.broken_refs.len()).sum();
             let rules = load_rules_file(&repo);
             let violations = evaluate_rules(&mut graph, &rules);
-            println!("dCosmos Probe Report");
+            println!("sCosmos Probe Report");
             println!("  Repo:           {}", repo.display());
             println!("  Docs Framework: {:?}", fw);
             println!("  Files Indexed:  {} (hits: {}, misses: {})", scan.facts.len(), scan.cache_hits, scan.cache_misses);
@@ -161,7 +161,7 @@ fn main() -> ExitCode {
                 "mermaid" => println!("{}", emit_mermaid(&graph, "pr-diff")),
                 "svg" => println!("{}", render_svg(&graph, true)),
                 _ => {
-                    println!("### dCosmos Architecture Diff (`{base}` → working tree)");
+                    println!("### sCosmos Architecture Diff (`{base}` → working tree)");
                     println!(
                         "- **Added nodes:** {} · **Modified nodes:** {} · **Removed nodes:** {}",
                         diff.added_node_ids.len(),

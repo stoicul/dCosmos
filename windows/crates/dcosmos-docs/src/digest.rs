@@ -27,7 +27,7 @@ pub fn render_system_digest(
         }
     }
     out.push_str("---\n\n");
-    out.push_str("# dCosmos System Digest\n\n");
+    out.push_str("# sCosmos System Digest\n\n");
     out.push_str("> Read this file or call `dcosmos-mcp` `query_system_context` / `search_system` before scanning raw source directories.\n\n");
 
     // 1. Zones & Services Table

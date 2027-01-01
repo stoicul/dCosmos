@@ -63,7 +63,7 @@ public struct CosmosTheme: Identifiable, Equatable {
     public static let presets: [CosmosTheme] = [
         CosmosTheme(
             id: "dcosmos-observatory",
-            label: "dCosmos Observatory",
+            label: "sCosmos Observatory",
             group: "Cosmos",
             bgHex: "#090D16",
             panelHex: "#101625",

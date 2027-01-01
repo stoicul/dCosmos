@@ -1,4 +1,4 @@
-# dCosmos — Journey Navigation v2: End-to-End UX, UI & Cross-Layer Execution Plan
+# sCosmos — Journey Navigation v2: End-to-End UX, UI & Cross-Layer Execution Plan
 
 **Document:** `docs/journey-navigation-v2-agent-plan.md`  
 **Status:** Ready for Multi-Agent Implementation  
@@ -87,7 +87,7 @@ Replace the cramped `From: <select>` dropdown with a clean **Journey Launcher** 
 
 ### Pillar 3 — Dedicated Journey Window (`open_journey_window`) + Viewport Safe-Area Layout
 Give Request Journeys room to breathe with **one reusable engine (`journeyEngine.ts`)** powering both:
-- **Dedicated Journey Studio Window (`open_journey_window` — recommended primary experience):** Mirrors dCosmos's existing detached window pattern (`open_system_window`, `open_doc_window`, `open_canvas_window`) with a spacious **3-pane + bottom rail** layout and zero overlap:
+- **Dedicated Journey Studio Window (`open_journey_window` — recommended primary experience):** Mirrors sCosmos's existing detached window pattern (`open_system_window`, `open_doc_window`, `open_canvas_window`) with a spacious **3-pane + bottom rail** layout and zero overlap:
   - *Left:* Searchable Route / Scenario Launcher (`HTTP`, `Email`, `Queue`, `Cron`, `IPC`, plus saved `.dcosmos/journeys/*.md`).
   - *Center:* Dedicated Journey flow canvas with auto-framing, directional signal highlighting, and hover ghost branch previews.
   - *Right:* Structured Hop Narration Card, execution zone pill, `TechBadge` explanations, `file:line` peek, numbered Fork Choices (`[1]–[9]`), and optional Sample Inputs.

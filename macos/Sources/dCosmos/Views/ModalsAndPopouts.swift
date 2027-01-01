@@ -252,7 +252,7 @@ struct SettingsView: View {
 
         VStack(spacing: 0) {
             HStack {
-                Label("dCosmos Settings — Themes, Modes & Workspace", systemImage: "gearshape.fill")
+                Label("sCosmos Settings — Themes, Modes & Workspace", systemImage: "gearshape.fill")
                     .font(.headline)
                 Spacer()
                 Button("Done") { store.settingsOpen = false }
@@ -445,7 +445,7 @@ struct SettingsView: View {
             GroupBox("Software Updates") {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("dCosmos v\(UpdateService.currentVersion)")
+                        Text("sCosmos v\(UpdateService.currentVersion)")
                             .font(.caption.bold())
                         Text(updateStatusSummary)
                             .font(.caption2)
@@ -727,13 +727,13 @@ struct SettingsView: View {
                         get: { storage.mode },
                         set: { val in store.setDocsStorageConfig(mode: val) }
                     )) {
-                        Text("dCosmos Storage (Default)").tag(DocsStorageMode.dcosmos)
+                        Text("sCosmos Storage (Default)").tag(DocsStorageMode.dcosmos)
                         Text("Inside Existing Repo").tag(DocsStorageMode.existingRepo)
                         Text("Separate Dedicated Docs Repo").tag(DocsStorageMode.separateRepo)
                     }
 
                     if storage.mode == .dcosmos {
-                        Text("Generated architecture maps, system digests, notes, and saved journeys are stored inside dCosmos's own app storage so your project repositories stay clean.")
+                        Text("Generated architecture maps, system digests, notes, and saved journeys are stored inside sCosmos's own app storage so your project repositories stay clean.")
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     } else if storage.mode == .existingRepo {
@@ -899,7 +899,7 @@ struct SettingsView: View {
                         get: { store.settings.autoUpdateArchitecture },
                         set: { val in store.updateSettings { $0.autoUpdateArchitecture = val } }
                     ))
-                    Text("dCosmos compares each project's origin branch with the commit saved in docs/architecture.md, while it is open and when it starts. When this is off, the top bar shows a button for new pushes and you start the update yourself. The AI reads your projects but cannot change them.")
+                    Text("sCosmos compares each project's origin branch with the commit saved in docs/architecture.md, while it is open and when it starts. When this is off, the top bar shows a button for new pushes and you start the update yourself. The AI reads your projects but cannot change them.")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -950,7 +950,7 @@ struct SettingsView: View {
                                     }
                                 )) {
                                     Text("Inherit Default").tag("inherit")
-                                    Text("dCosmos Storage").tag("dcosmos")
+                                    Text("sCosmos Storage").tag("dcosmos")
                                     Text("Inside Repo").tag("existingRepo")
                                     Text("Separate Folder").tag("separateRepo")
                                 }
@@ -1059,7 +1059,7 @@ struct AddProjectView: View {
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Add or Create dCosmos Project")
+                Text("Add or Create sCosmos Project")
                     .font(.headline)
                 Spacer()
                 Button("Close") { store.addProjectOpen = false }

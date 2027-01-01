@@ -442,7 +442,7 @@ final class ObservatoryStore: ObservableObject {
             } else {
                 updateStatus = .upToDate(checkedAt: Date())
                 if manual {
-                    showToast("dCosmos is up to date (v\(UpdateService.currentVersion))")
+                    showToast("sCosmos is up to date (v\(UpdateService.currentVersion))")
                 }
             }
         } catch {
@@ -1212,7 +1212,7 @@ final class ObservatoryStore: ObservableObject {
             s.recentRepos.removeAll { normalizeProjectPathKey($0) == key }
             s.hiddenRepos = dedupePaths([repoPath] + s.hiddenRepos, max: 200)
         }
-        showToast("Removed from dCosmos (files untouched)")
+        showToast("Removed from sCosmos (files untouched)")
     }
 
     func restoreHiddenProjects() {
@@ -1265,7 +1265,7 @@ final class ObservatoryStore: ObservableObject {
         docs_roots = ["docs", "src/content/docs", "README.md", "ARCHITECTURE.md"]
         """
         let rulesToml = """
-        # dCosmos architecture boundary rules
+        # sCosmos architecture boundary rules
         [[rules]]
         id = "no-ui-to-db"
         description = "UI containers should not query datastore tables directly"
@@ -1282,7 +1282,7 @@ final class ObservatoryStore: ObservableObject {
         let readmeContent = """
         # \(projectLabel)
 
-        Managed with dCosmos live architecture blueprints.
+        Managed with sCosmos live architecture blueprints.
         """
         try writeIfAbsent(target.appendingPathComponent("README.md"), readmeContent)
 
@@ -1290,7 +1290,7 @@ final class ObservatoryStore: ObservableObject {
         # ADR-001: Architecture Overview
 
         - Status: Accepted
-        - Context: Initialized with dCosmos.
+        - Context: Initialized with sCosmos.
         - Decision: Keep architecture diagrams live and anchored in Markdown via `%% @dcosmos-sync`.
         """
         try writeIfAbsent(target.appendingPathComponent("docs/adr/ADR-001-architecture.md"), adrContent)
@@ -1301,7 +1301,7 @@ final class ObservatoryStore: ObservableObject {
             let archMdx = """
             ---
             title: System Architecture
-            description: Live architecture blueprint synced by dCosmos.
+            description: Live architecture blueprint synced by sCosmos.
             ---
 
             ```mermaid
@@ -1313,7 +1313,7 @@ final class ObservatoryStore: ObservableObject {
             let indexMdx = """
             ---
             title: \(projectLabel)
-            description: Architecture documentation powered by Astro Starlight & dCosmos.
+            description: Architecture documentation powered by Astro Starlight & sCosmos.
             ---
 
             Welcome to the **\(projectLabel)** documentation site.

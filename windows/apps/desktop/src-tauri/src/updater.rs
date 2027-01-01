@@ -179,7 +179,7 @@ pub fn pick_windows_asset(assets: &[GitHubReleaseAsset]) -> Option<&GitHubReleas
     // 1. Exact desktop executable (direct binary swap)
     if let Some(desktop_exe) = candidates.iter().copied().find(|a| {
         let lower = a.name.to_lowercase();
-        lower == "dcosmos-desktop.exe" || lower == "dcosmos.exe"
+        matches!(lower.as_str(), "dcosmos-desktop.exe" | "dcosmos.exe" | "scosmos.exe")
     }) {
         return Some(desktop_exe);
     }
@@ -188,7 +188,7 @@ pub fn pick_windows_asset(assets: &[GitHubReleaseAsset]) -> Option<&GitHubReleas
     if let Some(win_zip) = candidates.iter().copied().find(|a| {
         let lower = a.name.to_lowercase();
         lower.ends_with(".zip")
-            && (lower.contains("windows") || lower.contains("x64") || lower.contains("dcosmos"))
+            && (lower.contains("windows") || lower.contains("x64") || lower.contains("cosmos"))
             && !lower.contains("macos")
             && !lower.contains("darwin")
     }) {
@@ -309,7 +309,7 @@ pub async fn updater_install_and_restart(
             UpdateProgressEvent {
                 stage: "installing".to_string(),
                 version: rel_clone.version.clone(),
-                message: Some("Applying update and restarting dCosmos...".to_string()),
+                message: Some("Applying update and restarting sCosmos...".to_string()),
             },
         );
         spawn_replace_and_relaunch(&prepared, &exe_clone, &install_dir_clone)
@@ -498,7 +498,7 @@ fn download_and_prepare(release: &AvailableRelease) -> Result<PreparedUpdate, St
 
         let Some(new_exe) = find_windows_exe(&extract_dir) else {
             return Err(format!(
-                "No dCosmos executable found inside {}.",
+                "No sCosmos executable found inside {}.",
                 release.asset_name
             ));
         };
@@ -534,7 +534,7 @@ fn find_windows_exe(dir: &Path) -> Option<PathBuf> {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_lowercase();
-        if name == "dcosmos-desktop.exe" || name == "dcosmos.exe" {
+        if matches!(name.as_str(), "dcosmos-desktop.exe" | "dcosmos.exe" | "scosmos.exe") {
             return Some(path);
         }
         if name.ends_with(".exe") && !name.contains("probe") && fallback.is_none() {
@@ -693,5 +693,20 @@ mod tests {
             .expect("should select v0.4.0");
         assert_eq!(chosen.version, "0.4.0");
         assert_eq!(chosen.asset_name, "dcosmos-desktop.exe");
+    }
+
+    #[test]
+    fn finds_the_installer_after_the_rebrand() {
+        let asset = |name: &str| GitHubReleaseAsset {
+            name: name.to_string(),
+            browser_download_url: format!("https://example.com/{name}"),
+            size: 1,
+        };
+        let assets = [
+            asset("sCosmos-v0.8.0-macos.zip"),
+            asset("sCosmos_0.8.0_x64-setup.exe"),
+        ];
+        let picked = pick_windows_asset(&assets).expect("installer");
+        assert_eq!(picked.name, "sCosmos_0.8.0_x64-setup.exe");
     }
 }

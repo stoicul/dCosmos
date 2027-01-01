@@ -243,7 +243,7 @@ function makeMockPayload(repoPath: string, lens: DiagramLens): OpenWorkspacePayl
       {
         relPath: "docs/dcosmos-product-and-architecture-plan.md",
         framework: "markdown",
-        title: "dCosmos Product & Architecture Plan",
+        title: "sCosmos Product & Architecture Plan",
         managedBlockCount: 1,
         driftedBlockCount: 0,
         managedBlocks: [

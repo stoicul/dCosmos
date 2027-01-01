@@ -354,7 +354,7 @@ pub fn install_git_hook(repo_root: &Path, mode: &str) -> Result<PathBuf, String>
     fs::create_dir_all(&hooks_dir).map_err(|e| format!("failed to create hooks dir: {e}"))?;
     let hook_path = hooks_dir.join(mode);
     let script = format!(
-        "#!/bin/sh\n# dCosmos managed hook ({mode})\nif command -v dcosmos-cli >/dev/null 2>&1; then\n  dcosmos-cli check --repo . || exit 1\nfi\n"
+        "#!/bin/sh\n# sCosmos managed hook ({mode})\nif command -v dcosmos-cli >/dev/null 2>&1; then\n  dcosmos-cli check --repo . || exit 1\nfi\n"
     );
     fs::write(&hook_path, script).map_err(|e| format!("failed to write hook: {e}"))?;
     Ok(hook_path)
@@ -577,7 +577,7 @@ index 1111111..2222222 100644
         fs::create_dir_all(&dir).unwrap();
         run_git(&dir, &["init"]).unwrap();
         run_git(&dir, &["config", "user.email", "test@dcosmos.dev"]).unwrap();
-        run_git(&dir, &["config", "user.name", "dCosmos Test"]).unwrap();
+        run_git(&dir, &["config", "user.name", "sCosmos Test"]).unwrap();
         fs::write(dir.join("a.rs"), "pub fn init() {}\n").unwrap();
         run_git(&dir, &["add", "a.rs"]).unwrap();
         run_git(&dir, &["commit", "-m", "initial"]).unwrap();

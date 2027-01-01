@@ -1,6 +1,6 @@
 //! Keeps `docs/architecture.md` in step with what was pushed.
 //!
-//! The AI only reads. It returns the document, and dCosmos checks it before writing that one file.
+//! The AI only reads. It returns the document, and sCosmos checks it before writing that one file.
 
 use crate::{
     append_cli_model_arg, describe_inventory, emit_debug_log, locate_cli_executable,

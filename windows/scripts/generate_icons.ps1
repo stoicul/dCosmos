@@ -84,14 +84,19 @@ function Render-DCosmosIcon {
     $corePen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 129, 140, 248), [Math]::Max(2.0, (& $d 4.6)))
     $g.DrawEllipse($corePen, $coreX, $coreY, $coreD, $coreD)
 
-    # 4. Crisp 'd' glyph
-    $font = New-Object System.Drawing.Font("Segoe UI", [Math]::Max(10.0, (& $d 38.0)), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-    $sf = New-Object System.Drawing.StringFormat
-    $sf.Alignment = [System.Drawing.StringAlignment]::Center
-    $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
-    $glyphBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 240, 249, 255))
-    $rect = New-Object System.Drawing.RectangleF(0, (-$s * 0.02), $s, $s)
-    $g.DrawString("d", $font, $glyphBrush, $rect, $sf)
+    # 4. 's' glyph, the same stroked curve as BrandLogo.tsx
+    $glyphPath = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $glyphPath.AddBezier((& $p 57.4), (& $p 43.6), (& $p 56.2), (& $p 40.4), (& $p 53.4), (& $p 39.0), (& $p 50.0), (& $p 39.0))
+    $glyphPath.AddBezier((& $p 50.0), (& $p 39.0), (& $p 45.6), (& $p 39.0), (& $p 42.6), (& $p 41.2), (& $p 42.6), (& $p 44.4))
+    $glyphPath.AddBezier((& $p 42.6), (& $p 44.4), (& $p 42.6), (& $p 48.0), (& $p 46.2), (& $p 49.1), (& $p 50.0), (& $p 50.0))
+    $glyphPath.AddBezier((& $p 50.0), (& $p 50.0), (& $p 53.8), (& $p 50.9), (& $p 57.4), (& $p 52.0), (& $p 57.4), (& $p 55.6))
+    $glyphPath.AddBezier((& $p 57.4), (& $p 55.6), (& $p 57.4), (& $p 58.8), (& $p 54.4), (& $p 61.0), (& $p 50.0), (& $p 61.0))
+    $glyphPath.AddBezier((& $p 50.0), (& $p 61.0), (& $p 46.6), (& $p 61.0), (& $p 43.8), (& $p 59.6), (& $p 42.6), (& $p 56.4))
+    $glyphPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 240, 249, 255), (& $d 6.2))
+    $glyphPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+    $glyphPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+    $glyphPen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
+    $g.DrawPath($glyphPen, $glyphPath)
 
     # 5. Orbital nodes on both diagonal rings
     $nodeCx = & $p 80.0
@@ -112,7 +117,7 @@ function Render-DCosmosIcon {
 
     $node2Brush.Dispose(); $halo2Brush.Dispose()
     $nodeBrush.Dispose(); $haloBrush.Dispose()
-    $glyphBrush.Dispose(); $sf.Dispose(); $font.Dispose()
+    $glyphPen.Dispose(); $glyphPath.Dispose()
     $corePen.Dispose(); $pgb.Dispose(); $corePath.Dispose()
     $ringPen2.Dispose(); $ringPen.Dispose(); $borderPen.Dispose(); $bgBrush.Dispose(); $cardPath.Dispose()
     $g.Dispose()
@@ -163,4 +168,4 @@ foreach ($sz in @(32, 128, 256)) {
     $bmp.Dispose()
 }
 Write-Ico -Path (Join-Path $OutDir "icon.ico") -Sizes @(16, 32, 48, 64, 128, 256)
-Write-Host "Generated dCosmos icons in $OutDir"
+Write-Host "Generated sCosmos icons in $OutDir"

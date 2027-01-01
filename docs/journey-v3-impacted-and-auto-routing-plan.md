@@ -1,4 +1,4 @@
-# dCosmos — Journey v3: Modification-Driven ("Impacted") Journeys & Zero-Pause Auto-Routing Plan
+# sCosmos — Journey v3: Modification-Driven ("Impacted") Journeys & Zero-Pause Auto-Routing Plan
 
 **Document:** `docs/journey-v3-impacted-and-auto-routing-plan.md`  
 **Status:** Ready for Multi-Agent Implementation  

@@ -1,4 +1,4 @@
-# dCosmos Workspace Rules
+# sCosmos Workspace Rules
 
 ## Architecture Isolation
 - **`windows/`** is a self-contained Tauri 2 (WebView2) + React 18 + TypeScript + Zustand + modular Rust workspace (`windows/Cargo.toml`).

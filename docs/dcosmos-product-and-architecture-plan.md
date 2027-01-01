@@ -1,4 +1,4 @@
-# dCosmos — Product Vision, Visual System Design & Technical Architecture Plan
+# sCosmos — Product Vision, Visual System Design & Technical Architecture Plan
 
 **Document:** `docs/dcosmos-product-and-architecture-plan.md`  
 **Status:** Baseline Architecture & Product Plan · Independent Dual-Native Editions · December 2026  
@@ -9,7 +9,7 @@
 
 ## 1. Vision & Cosmos Suite Principles
 
-**dCosmos** is a fast, local-first, near-zero-overhead desktop **Systems Architecture & Living Documentation Observatory** engineered so developers can **watch their system design evolve visually in real time as humans and AI coding agents modify code**—while keeping Git-committed documentation (`docs/`, Astro Starlight, MDX, VitePress, Docusaurus, ADRs) continuously accurate locally and in CI/CD.
+**sCosmos** is a fast, local-first, near-zero-overhead desktop **Systems Architecture & Living Documentation Observatory** engineered so developers can **watch their system design evolve visually in real time as humans and AI coding agents modify code**—while keeping Git-committed documentation (`docs/`, Astro Starlight, MDX, VitePress, Docusaurus, ADRs) continuously accurate locally and in CI/CD.
 
 > **Core Promise:** *Watch what every agent and branch is changing across your system architecture in real time—rendered at 60/120fps with zero CPU stress, stored as 100% standard Git- & Astro-native Markdown/Mermaid, and synchronized from local keystrokes to CI deploy.*
 
@@ -19,8 +19,8 @@
 2. **Two-Speed Hybrid Sync (Instant Deterministic Live + Event-Driven Semantic CI):**
    - **Real-Time Local Tier (`< 50 ms`, Zero-LLM, `0%` Idle CPU):** Incremental Rust Tree-sitter AST + schema/route extraction updates the live visual architecture canvas as files save or agents edit worktrees—burning zero API tokens and near-zero CPU.
    - **Semantic Narrative Tier (On-Demand, Git Hook, or GitHub Action on Push/Deploy):** Optional LLM/agent synthesis updates prose descriptions, sequence explanations, and Astro/MDX pages on commit, PR push, or deploy.
-3. **Surgical Human-Safe Edits:** Humans own narrative prose; dCosmos updates bounded **Managed Blueprint Blocks** (`%% @dcosmos-sync` / `<!-- dcosmos:block -->`) via exact byte-range splicing or stages reviewable **Doc Drift Diffs**—never reformatting or clobbering handcrafted paragraphs.
-4. **Spatial Stability (Zero Layout Thrashing):** Unlike raw Mermaid.js (which violently reshuffles the entire graph when one edge changes), dCosmos uses **Incremental Anchored Layout** in Rust so existing architecture nodes stay where your brain remembers them while new agent edits pulse smoothly into place.
+3. **Surgical Human-Safe Edits:** Humans own narrative prose; sCosmos updates bounded **Managed Blueprint Blocks** (`%% @dcosmos-sync` / `<!-- dcosmos:block -->`) via exact byte-range splicing or stages reviewable **Doc Drift Diffs**—never reformatting or clobbering handcrafted paragraphs.
+4. **Spatial Stability (Zero Layout Thrashing):** Unlike raw Mermaid.js (which violently reshuffles the entire graph when one edge changes), sCosmos uses **Incremental Anchored Layout** in Rust so existing architecture nodes stay where your brain remembers them while new agent edits pulse smoothly into place.
 5. **Strict Resource Discipline:** `0.0%` CPU when idle, Below-Normal worker thread priority during builds, memory-mapped `blake3` symbol cache on disk, `< 95 MB` RAM on macOS native, and `< 150 MB` RAM on Windows Tauri WebView2.
 6. **Local-First Privacy:** 100% of structural diagramming, agent tracking, drift detection, and canvas rendering works completely offline with zero cloud accounts or telemetry.
 
@@ -28,10 +28,10 @@
 
 | App | Domain | Brand Mark & Accent | Companion Ecosystem Synergy |
 | :--- | :--- | :--- | :--- |
-| **LocalCosmos (`lCosmos`)** | Ports, Sockets & Processes | Observatory `l` — Dark Navy (`#121726`) + **Emerald-Teal (`#34D399` / `#0D9488`)** | dCosmos overlays live running ports, PIDs, and CPU/RAM health onto service nodes in Runtime Topology diagrams |
-| **tCosmos** | Native Terminal Manager | Observatory `t` — Dark Navy (`#121726`) + **Sky-Cyan (`#38BDF8` / `#2563EB`)** | 1-click *"Jump to Agent Terminal in tCosmos"* from any pulsing subsystem node on the dCosmos canvas |
+| **LocalCosmos (`lCosmos`)** | Ports, Sockets & Processes | Observatory `l` — Dark Navy (`#121726`) + **Emerald-Teal (`#34D399` / `#0D9488`)** | sCosmos overlays live running ports, PIDs, and CPU/RAM health onto service nodes in Runtime Topology diagrams |
+| **tCosmos** | Native Terminal Manager | Observatory `t` — Dark Navy (`#121726`) + **Sky-Cyan (`#38BDF8` / `#2563EB`)** | 1-click *"Jump to Agent Terminal in tCosmos"* from any pulsing subsystem node on the sCosmos canvas |
 | **gCosmos** | Visual Git Workbench | Observatory `g` — Dark Navy (`#121726`) + **Solar Coral-Amber (`#FB923C`)** + **Cosmic Violet (`#A855F7`)** | Shared `gix` worktree/branch discovery + 1-click *"Inspect Architectural Diff for Commit / Branch / Worktree"* |
-| **dCosmos** | Living Systems Architecture & Docs | Observatory `d` — Dark Navy (`#121726`) + **Blueprint Indigo (`#6366F1` / `#818CF8`)** + **Starlight Gold (`#FACC15` / `#EAB308`)** | Turns live code, agent worktrees, and Git history into living system blueprints and synchronized repo docs |
+| **sCosmos** | Living Systems Architecture & Docs | Observatory `s` — Dark Navy (`#121726`) + **Blueprint Indigo (`#6366F1` / `#818CF8`)** + **Starlight Gold (`#FACC15` / `#EAB308`)** | Turns live code, agent worktrees, and Git history into living system blueprints and synchronized repo docs |
 
 ---
 
@@ -64,9 +64,9 @@
 
 ### Capability 3: The "Cosmos Blueprint IR" — 100% Mermaid on Disk, 120fps Rust Canvas Live
 - **Problem Solved:** Mermaid is the undisputed standard in Git repos and Astro sites, but Mermaid.js browser SVG layout is sluggish (`300–1500 ms`), drops frames on large graphs, and scrambles node positions on every edit.
-- **How dCosmos Solves Both ([ADR-002](adr/ADR-002-diagram-engine-and-cosmos-blueprint-ir.md)):**
+- **How sCosmos Solves Both ([ADR-002](adr/ADR-002-diagram-engine-and-cosmos-blueprint-ir.md)):**
   - **Bidirectional Mermaid Codec in Rust:** Reads and writes clean, idiomatic, human-readable ` ```mermaid ` blocks (`flowchart`, `sequenceDiagram`, `erDiagram`, `stateDiagram-v2`, `classDiagram`, `C4*`), plus one-way/two-way adapters for **D2** and **OpenAPI / SQL**.
-  - **Invisible Code-Binding Directives:** Uses 100% valid Mermaid comments (`%% @dcosmos node:auth_api symbol:crates/auth/src/lib.rs#AuthService anchor:240,180`)—or an optional `.dcosmos/layout.json` map—so GitHub and Astro render clean diagrams while dCosmos knows the exact source-code binding and pinned coordinates of every node.
+  - **Invisible Code-Binding Directives:** Uses 100% valid Mermaid comments (`%% @dcosmos node:auth_api symbol:crates/auth/src/lib.rs#AuthService anchor:240,180`)—or an optional `.dcosmos/layout.json` map—so GitHub and Astro render clean diagrams while sCosmos knows the exact source-code binding and pinned coordinates of every node.
   - **Incremental Anchored Rust Layout + Hardware Canvas:** Incremental Sugiyama layered layout + orthogonal edge routing runs in Rust worker threads in `< 5–15 ms` and renders via virtualized 2D Canvas/WebGL (Windows) or CoreGraphics/Metal (macOS) at locked `60/120fps`.
 
 ### Capability 4: Visual Architecture Diff & Time-Slider (`HEAD` vs. Working Tree / PR / Any Commit)
@@ -83,7 +83,7 @@
 - **Framework-Aware Adapters (`dcosmos-docs`):**
   - Auto-detects `astro.config.mjs` (Starlight), `vitepress`, `docusaurus.config.ts`, `mkdocs.yml`, or standard `docs/` + `README.md` workspaces on repo open.
   - **Live Dual-Pane Doc Studio:** View your rendered Astro/MDX page structure (frontmatter, `<CardGrid>`, `<Steps>`, `<Tabs>`, callout asides, prose, and interactive Blueprint diagrams) side-by-side with the live system architecture.
-  - **Code-Symbol Reference Links & Staleness Radar:** Tracks file paths, CLI flags, config keys, endpoints, and Mermaid nodes mentioned inside `.md`/`.mdx` files. When an agent renames `AuthSession` → `TokenGrant` or changes port `4321` → `4400`, dCosmos flags the exact stale paragraph in `src/content/docs/guides/auth.mdx:L48` with a 1-click **Sync Reference** action!
+  - **Code-Symbol Reference Links & Staleness Radar:** Tracks file paths, CLI flags, config keys, endpoints, and Mermaid nodes mentioned inside `.md`/`.mdx` files. When an agent renames `AuthSession` → `TokenGrant` or changes port `4321` → `4400`, sCosmos flags the exact stale paragraph in `src/content/docs/guides/auth.mdx:L48` with a 1-click **Sync Reference** action!
 
 ### Capability 6: Event-Driven Sync Pipeline — Local Watch, Git Hooks & GitHub Actions (`dcosmos-cli`)
 - **Problem Solved:** Continuous doc synchronization must adapt to team workflows: instant visual awareness locally, deterministic drift checks on PRs, and automated doc updates on push/deploy.
@@ -104,10 +104,10 @@
 ### Capability 8: Built-In Local MCP Server (`dcosmos-mcp`) — Bi-Directional Agent Acceleration
 - **Problem Solved:** Coding agents waste huge context windows and latency running dozens of `grep`/`find` commands just to understand project architecture—and still miss high-level invariants.
 - **How It Works:**
-  - dCosmos exposes an optional, zero-config **local stdio/HTTP MCP endpoint** (`dcosmos-mcp`) to Claude Code, Cursor, Antigravity, Windsurf, and Codex:
+  - sCosmos exposes an optional, zero-config **local stdio/HTTP MCP endpoint** (`dcosmos-mcp`) to Claude Code, Cursor, Antigravity, Windsurf, and Codex:
     - `get_system_blueprint(scope, lens)` → Returns a compact, token-efficient Mermaid/JSON architecture slice + architectural rules in `< 10 ms`.
     - `get_blast_radius(paths[])` → Tells the agent every downstream module, schema, and Astro doc page affected by its planned change.
-    - `report_agent_focus(task, target_modules[])` → Lights up the dCosmos desktop canvas immediately so the user sees what the agent is doing and why.
+    - `report_agent_focus(task, target_modules[])` → Lights up the sCosmos desktop canvas immediately so the user sees what the agent is doing and why.
 
 ---
 
@@ -188,8 +188,8 @@ flowchart TD
 
     subgraph MacEdition["macOS Edition (macos/ — Pure Zero-Dep Swift 5.9+)"]
         M_CORE["dCosmosCore (FSEvents + GitProcessRunner + Swift Extractor + Layout + Mermaid/MDX Splicer)"]
-        M_UI["dCosmos App (SwiftUI + AppKit Vibrancy + CoreGraphics Canvas + MenuBarExtra)"]
-        M_CLI["dCosmos CLI Flags (--check / --sync / --doctor)"]
+        M_UI["sCosmos App (SwiftUI + AppKit Vibrancy + CoreGraphics Canvas + MenuBarExtra)"]
+        M_CLI["sCosmos CLI Flags (--check / --sync / --doctor)"]
         M_CORE --> M_UI
         M_CORE --> M_CLI
     end
@@ -307,10 +307,10 @@ dCosmos/
 ## 8. Existing Git Documentation & CI/CD Workflows in Detail
 
 ### 8.1 Supporting Astro Starlight & MDX Natively
-When dCosmos opens a repo containing an Astro docs site (e.g., `apps/docs/astro.config.mjs` or `src/content/docs/`):
+When sCosmos opens a repo containing an Astro docs site (e.g., `apps/docs/astro.config.mjs` or `src/content/docs/`):
 1. **Frontmatter & Sidebar Integrity:** Preserves YAML frontmatter (`title`, `description`, `sidebar.order`) and MDX imports (`import { Steps, Aside, Tabs } from '@astrojs/starlight/components'`).
 2. **Surgical Block Sync:** Uses `markdown-rs` / `mdast` byte-offset parsing to locate fenced ` ```mermaid ` blocks carrying `%% @dcosmos-sync lens=c4 scope=crates/auth` (or `<Blueprint />` MDX wrappers) and updates **only** the diagram inner lines—leaving surrounding JSX components and prose 100% untouched byte-for-byte.
-3. **Zero Custom Runtime Required in Production:** Because updated blocks emit standard Mermaid, the user's deployed Astro site builds statically with standard `rehype-mermaid` / Starlight plugins with zero runtime dependency on dCosmos!
+3. **Zero Custom Runtime Required in Production:** Because updated blocks emit standard Mermaid, the user's deployed Astro site builds statically with standard `rehype-mermaid` / Starlight plugins with zero runtime dependency on sCosmos!
 
 ### 8.2 GitHub Actions / Git Push & Deploy Integration
 `dcosmos` generates a drop-in `.github/workflows/dcosmos-docs.yml` using the single ~12 MB static `dcosmos-cli` binary:
@@ -322,7 +322,7 @@ When dCosmos opens a repo containing an Astro docs site (e.g., `apps/docs/astro.
 ## 9. Security, Privacy & Safety Model
 
 1. **Offline-First & Zero Source Exfiltration:** Structural extraction, C4/ER/Sequence diagramming, agent tracking, layout, and Astro/Markdown splicing execute **100% locally in native Rust**. Source code never leaves the machine unless the user explicitly configures an API key for optional Tier-2 AI prose generation.
-2. **Non-Destructive File Writes:** dCosmos never overwrites uncommitted prose silently. Managed blocks are byte-range verified via `blake3` checksums before writing, and unmanaged doc files require explicit user approval in the **Drift Inbox**.
+2. **Non-Destructive File Writes:** sCosmos never overwrites uncommitted prose silently. Managed blocks are byte-range verified via `blake3` checksums before writing, and unmanaged doc files require explicit user approval in the **Drift Inbox**.
 3. **Safe Read-Only Git & Parser Sandboxing:** Uses in-process `gix` read-only inspection and memory-safe Rust/Tree-sitter parsers (no `eval`, no executing project build scripts or untrusted repo hooks to extract architecture).
 4. **Local-Only MCP Binding:** `dcosmos-mcp` binds strictly to stdio or `127.0.0.1` with a per-workspace ephemeral session token.
 
@@ -338,13 +338,13 @@ When dCosmos opens a repo containing an Astro docs site (e.g., `apps/docs/astro.
 | **Phase 3** | **Multi-Scenario Lenses (Sequence, Schema ER, State, Blast Radius)** | SQL / Prisma / Drizzle live `erDiagram` extractor, HTTP / Tauri IPC / RPC `sequenceDiagram` flow tracer, state-machine extractor, Blast-Radius & circular-dependency rule engine (`.dcosmos/rules.toml`). |
 | **Phase 4** | **Astro Starlight, MDX & Markdown Surgical Studio + Docs Doctor** | Astro Starlight (`.md`/`.mdx`), VitePress, Docusaurus, and `docs/adr/` adapters; surgical managed-block splicer; dead symbol/file reference scanner; Doc-Drift Review Inbox; Docs Doctor health dashboard. |
 | **Phase 5** | **`dcosmos-mcp` Agent Server, Git Hooks & GitHub Actions CI** | Built-in local MCP server (`get_system_blueprint`, `get_blast_radius`, `report_agent_focus`), 1-click Git Hook installer, `dcosmos-cli` GitHub Actions PR architecture-diff commenter & push/deploy doc auto-sync, optional BYOK/Ollama narrative summarizer. |
-| **Phase 6** | **Live Runtime Topology (`LocalCosmos` Bridge) & macOS Native Edition** | Live active-port/PID health overlay on runtime diagrams, multi-repo microservice constellation map, system tray / menu bar radar companion, and standalone `macos/` pure Swift 5.9+ (`dCosmosCore` + `dCosmos` SwiftUI/AppKit, zero external SPM deps) built in parallel or sequentially to full parity. |
+| **Phase 6** | **Live Runtime Topology (`LocalCosmos` Bridge) & macOS Native Edition** | Live active-port/PID health overlay on runtime diagrams, multi-repo microservice constellation map, system tray / menu bar radar companion, and standalone `macos/` pure Swift 5.9+ (`dCosmosCore` + `sCosmos` SwiftUI/AppKit, zero external SPM deps) built in parallel or sequentially to full parity. |
 
 ---
 
 ## 11. Confirmed Architectural Baseline (Ready for Agent Execution)
 
-1. **Desktop Stack ([ADR-001](adr/ADR-001-stack-and-architecture.md)):** **Cosmos Suite Independent Dual-Native Editions (Zero UniFFI/FFI Coupling)** — `windows/` self-contained Tauri 2 + React 18 + TypeScript + Zustand + modular Rust `crates/` (including cross-platform `dcosmos-cli` for CI), and `macos/` standalone pure Swift 5.9+ / SwiftUI / AppKit (`dCosmosCore` + `dCosmos`, zero external SPM dependencies)—united by 100% identical on-disk Blueprint/Mermaid/Astro contracts.
+1. **Desktop Stack ([ADR-001](adr/ADR-001-stack-and-architecture.md)):** **Cosmos Suite Independent Dual-Native Editions (Zero UniFFI/FFI Coupling)** — `windows/` self-contained Tauri 2 + React 18 + TypeScript + Zustand + modular Rust `crates/` (including cross-platform `dcosmos-cli` for CI), and `macos/` standalone pure Swift 5.9+ / SwiftUI / AppKit (`dCosmosCore` + `sCosmos`, zero external SPM dependencies)—united by 100% identical on-disk Blueprint/Mermaid/Astro contracts.
 2. **Diagramming Strategy ([ADR-002](adr/ADR-002-diagram-engine-and-cosmos-blueprint-ir.md)):** **100% Standard Mermaid on Disk + Native Incremental Anchored Layout & 60/120fps Hardware Canvas Live** (full GitHub & Astro Starlight compatibility with zero Mermaid.js DOM lag or layout jumping).
 3. **Sync & Efficiency Architecture ([ADR-003](adr/ADR-003-realtime-agent-tracking-ci-sync-and-resource-efficiency.md)):** **Two-Tier Sync** (instant zero-LLM incremental code extraction locally at `0.0%` idle CPU + event-driven Git Hooks / GitHub Actions / MCP for push & deploy documentation updates).
 4. **Multi-Agent Execution Playbook:** See **[agent-implementation-plan.md](agent-implementation-plan.md)** for workstream assignments, exact crate/module boundaries, JSON/on-disk schemas, and verification gates.

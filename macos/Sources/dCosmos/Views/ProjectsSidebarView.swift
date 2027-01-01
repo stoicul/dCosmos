@@ -460,7 +460,7 @@ struct ProjectsSidebarView: View {
                 store.removeProjectFromWorkspace(workspaceId: group.id, repoPath: ws.path)
             }
         } else {
-            Button("Remove from dCosmos", role: .destructive) {
+            Button("Remove from sCosmos", role: .destructive) {
                 store.removePinnedProject(ws.path)
             }
         }

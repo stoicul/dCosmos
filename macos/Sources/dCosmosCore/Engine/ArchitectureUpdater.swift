@@ -43,7 +43,7 @@ enum ArchitectureReply: Equatable {
 
 /// Keeps `docs/architecture.md` in step with what was pushed.
 ///
-/// The AI only reads. It returns the document, and dCosmos checks it before writing that one file.
+/// The AI only reads. It returns the document, and sCosmos checks it before writing that one file.
 public enum ArchitectureUpdater {
     static let docPath = "docs/architecture.md"
     static let noChange = "NO_ARCHITECTURE_CHANGE"

@@ -1,6 +1,8 @@
-# dCosmos
+# sCosmos
 
-**dCosmos** is a fast, local-first, near-zero-overhead desktop **Systems Architecture & Living Documentation Observatory** built so you can watch how humans and AI coding agents reshape your system design in real time — while keeping Git-committed documentation (`docs/`, Astro Starlight `.mdx`, VitePress, Docusaurus, ADRs) continuously accurate locally and in CI/CD.
+**sCosmos** is a fast, local-first, near-zero-overhead desktop **Systems Architecture & Living Documentation Observatory** built so you can watch how humans and AI coding agents reshape your system design in real time — while keeping Git-committed documentation (`docs/`, Astro Starlight `.mdx`, VitePress, Docusaurus, ADRs) continuously accurate locally and in CI/CD.
+
+sCosmos stands for **Systems Cosmos**. It was called dCosmos up to 0.7.0, and the repository, the `dcosmos-cli` command, `.dcosmos/` folders and `@dcosmos` directives keep that name.
 
 Part of the **Cosmos Suite** alongside [`LocalCosmos`](../LocalCosmos) (ports & processes), [`tCosmos`](../tCosmos) (native terminal manager), and [`gCosmos`](../gCosmos) (visual Git workbench).
 

@@ -1,6 +1,6 @@
-# Drop-in GitHub Actions workflow for dCosmos living systems documentation.
+# Drop-in GitHub Actions workflow for sCosmos living systems documentation.
 # Copy to `.github/workflows/dcosmos-docs.yml` in your repository.
-name: dCosmos Architecture & Docs Sync
+name: sCosmos Architecture & Docs Sync
 
 on:
   pull_request:

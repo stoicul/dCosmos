@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **dCosmos** will be documented in this file.
+All notable changes to **sCosmos** (called dCosmos up to 0.7.0) will be documented in this file.
 
 ## [Unreleased]
 
@@ -12,6 +12,10 @@ All notable changes to **dCosmos** will be documented in this file.
   - Documents run no code. Scripts and styles in them are left out, and pictures on the web are not loaded.
 
 ### Changed
+- **dCosmos is now sCosmos, short for Systems Cosmos (Windows and macOS):**
+  - New name and `s` logo in the app, the app icon, the tray or menu bar, window titles and the installer.
+  - The Windows installer upgrades an existing dCosmos in place and replaces its shortcuts and its entry in Installed apps. Settings, projects and generated docs stay where they are.
+  - `dcosmos-cli`, `dcosmos-mcp`, `.dcosmos/` folders, `@dcosmos` directives, Git hooks and CI workflows keep their names, so existing repositories work unchanged.
 - Documents opened from the Docs Map, the System view and their own window use the same reader.
 
 ## [0.7.0] - 2026-12-30

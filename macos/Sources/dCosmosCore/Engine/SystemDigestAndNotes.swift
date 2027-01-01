@@ -29,7 +29,7 @@ public enum SystemDigestAndNotes {
         }
         lines.append("---")
         lines.append("")
-        lines.append("# dCosmos System Digest")
+        lines.append("# sCosmos System Digest")
         lines.append("")
         lines.append("> Read this file or call `dcosmos-mcp` `query_system_context` / `search_system` before scanning raw source directories.")
         lines.append("")
@@ -338,7 +338,7 @@ public enum SystemDigestAndNotes {
             """
         }
         let prompt = """
-        You are documenting '\(elementName)' in dCosmos (mode: \(mode.rawValue)).
+        You are documenting '\(elementName)' in sCosmos (mode: \(mode.rawValue)).
         Return only clean Markdown (no preamble or conversational filler).
         \(modeInstructions)
         Context:
@@ -369,7 +369,7 @@ public enum SystemDigestAndNotes {
         let logicSummary = report.logicDeltas.prefix(24).map { "- \($0.elementName) · \($0.label): \($0.detail)" }.joined(separator: "\n")
         let filesSummary = report.dirtyFiles.prefix(40).joined(separator: "\n")
         let prompt = """
-        You are summarizing uncommitted working-tree changes in dCosmos.
+        You are summarizing uncommitted working-tree changes in sCosmos.
         Return only clean Markdown (no preamble or conversational filler) covering:
         1. High-level summary of what changed
         2. Impacted services, contracts & logic shifts
@@ -725,7 +725,7 @@ public enum SystemDigestAndNotes {
         let beforeContent = try? String(contentsOf: target, encoding: .utf8)
 
         let prompt = """
-        You are a principal cloud & systems architect producing a detailed, publication-grade system architecture diagram for dCosmos.
+        You are a principal cloud & systems architect producing a detailed, publication-grade system architecture diagram for sCosmos.
 
         IMPORTANT: First inspect the actual infrastructure and config files across the workspace repositories listed below (for example: `serverless*.yml`, `Pulumi*.yaml`, `infra/src/*`, `ecs-*.json`, `docker-compose*.yml`, `Dockerfile`, `wrangler.*`, `host.json`, `*.tf`, `package.json`, `pyproject.toml`, `README.md`). Use ONLY technologies, queues, databases, caches, buckets, cloud providers, and integrations confirmed by the workspace files — do NOT invent services.
 
@@ -746,7 +746,7 @@ public enum SystemDigestAndNotes {
            - IaC, CI/CD pipelines & external SaaS integrations (use rectangle `["Name<br/>Actual Tech"]`)
         3. Node labels MUST be two lines separated by `<br/>` ONLY: `"Clear System Name<br/>Actual Tech Stack"`. Do NOT use `<small>`, `<b>`, `<i>`, emoji, or other HTML tags inside node labels.
         4. Group nodes into clean architectural `subgraph` blocks (for example: Clients & Edge, Compute & APIs, Messaging & Queues, Data & Analytics, External SaaS, IaC & CI/CD). Do NOT use `classDef`, `class`, or `style` statements inside the Mermaid block.
-        5. Add dCosmos metadata directives inside the Mermaid block:
+        5. Add sCosmos metadata directives inside the Mermaid block:
            - `%% @dcosmos-zone id="<subgraphId>" kind="local|edge|cloud|ci|external" label="<Clean Zone Label>"`
            - `%% @dcosmos-icon id="<nodeId>" icon="web|api|worker|queue|database|kv|storage|cloud|auth|mail|cron|ai|billing|docs|git|cli|desktop|mobile|service"`
            - `%% @dcosmos-bind <nodeId> path="<repoFolderName>"` for compute/portal nodes backed by a workspace repo so drill-down stays linked.
@@ -1293,7 +1293,7 @@ public enum SystemDigestAndNotes {
                     .joined(separator: "\n")
                 if let existing = try? String(contentsOf: archURL, encoding: .utf8), !deltaSummary.isEmpty {
                     let prompt = """
-                    Perform an incremental delta update on this dCosmos `docs/architecture.md` based only on the committed changes below.
+                    Perform an incremental delta update on this sCosmos `docs/architecture.md` based only on the committed changes below.
                     Preserve existing zones, node IDs, and formatting. Return only the updated Markdown.
 
                     Committed changes:

@@ -17,7 +17,7 @@ struct PushedChanges: Equatable {
     /// The commit the document describes.
     var base = ""
     var commits = 0
-    /// Changed files, without the document itself and dCosmos metadata.
+    /// Changed files, without the document itself and sCosmos metadata.
     var files: [String] = []
     /// Commits on `origin` that still have to be pulled.
     var notPulled = 0

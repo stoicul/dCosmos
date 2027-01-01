@@ -842,7 +842,7 @@ async fn pick_folder_dialog(
             use std::os::windows::process::CommandExt;
             let init = initial_path.unwrap_or_default().replace('\'', "''");
             let desc = description
-                .unwrap_or_else(|| "Select Project or Workspace Folder for dCosmos".to_string())
+                .unwrap_or_else(|| "Select Project or Workspace Folder for sCosmos".to_string())
                 .replace('\'', "''");
             let script = format!(
                 r#"Add-Type -AssemblyName System.Windows.Forms
@@ -952,7 +952,7 @@ git_hook = "none"
         let markdown_arch = format!(
             r#"# {project_title} — System Architecture
 
-This document is tracked by **dCosmos**. Managed Mermaid blocks carry `%% @dcosmos-sync` directives and stay compatible with GitHub, GitLab, and Markdown previewers.
+This document is tracked by **sCosmos**. Managed Mermaid blocks carry `%% @dcosmos-sync` directives and stay compatible with GitHub, GitLab, and Markdown previewers.
 
 ## Container Overview
 
@@ -965,7 +965,7 @@ flowchart LR
 
 ## Notes
 
-Write human architectural context here — dCosmos splices only inside managed Mermaid blocks.
+Write human architectural context here — sCosmos splices only inside managed Mermaid blocks.
 "#
         );
 
@@ -1009,7 +1009,7 @@ export default defineConfig({{
                 let index_mdx = format!(
                     r#"---
 title: {project_title}
-description: Living documentation powered by Astro Starlight and dCosmos.
+description: Living documentation powered by Astro Starlight and sCosmos.
 ---
 
 Welcome to **{project_title}** documentation. Explore the [System Architecture](/architecture/) blueprint.
@@ -1018,14 +1018,14 @@ Welcome to **{project_title}** documentation. Explore the [System Architecture](
                 let arch_mdx = format!(
                     r#"---
 title: System Architecture
-description: Live architecture blueprint synced by dCosmos.
+description: Live architecture blueprint synced by sCosmos.
 sidebar:
   order: 2
 ---
 import {{ Aside, Steps }} from '@astrojs/starlight/components';
 
 <Aside type="tip">
-  This diagram is managed by **dCosmos**. Surrounding MDX prose and components are never overwritten.
+  This diagram is managed by **sCosmos**. Surrounding MDX prose and components are never overwritten.
 </Aside>
 
 ```mermaid
@@ -1037,7 +1037,7 @@ flowchart LR
 
 <Steps>
 1. Edit your source code or run coding agents in parallel worktrees.
-2. Review structural diffs and pending Mermaid patches in **dCosmos Docs Studio**.
+2. Review structural diffs and pending Mermaid patches in **sCosmos Docs Studio**.
 3. Commit or push to sync deployed Astro Starlight docs automatically.
 </Steps>
 "#
@@ -1056,7 +1056,7 @@ flowchart LR
             }
             _ => {
                 let readme = format!(
-                    "# {project_title}\n\nLiving systems documentation workspace managed with **dCosmos**.\n\n- [System Architecture](docs/architecture.md)\n- [ADR-001: Initial Architecture](docs/adr/ADR-001-architecture.md)\n"
+                    "# {project_title}\n\nLiving systems documentation workspace managed with **sCosmos**.\n\n- [System Architecture](docs/architecture.md)\n- [ADR-001: Initial Architecture](docs/adr/ADR-001-architecture.md)\n"
                 );
                 let adr = format!(
                     "# ADR-001: Initial Architecture for {project_title}\n\n- **Status:** Proposed\n- **Date:** {}\n\n## Context\n\nDescribe the initial system goals, constraints, and key trade-offs.\n\n## Decision\n\nDocument the chosen components and boundaries.\n",
@@ -2044,7 +2044,7 @@ async fn generate_system_map_with_cli(
             )
         );
         let prompt = format!(
-            "You are a principal cloud & systems architect producing a detailed, publication-grade system architecture diagram for dCosmos.\n\n\
+            "You are a principal cloud & systems architect producing a detailed, publication-grade system architecture diagram for sCosmos.\n\n\
             IMPORTANT: First inspect the actual infrastructure and config files across the workspace repositories listed below (e.g. `serverless*.yml`, `Pulumi*.yaml`, `infra/src/*`, `ecs-*.json`, `docker-compose*.yml`, `Dockerfile`, `wrangler.*`, `host.json`, `*.tf`, `package.json`, `pyproject.toml`, `README.md`). Use ONLY technologies, queues, databases, caches, buckets, cloud providers, and integrations confirmed by the workspace files — do NOT invent services.\n\n\
             Show the **ACTUAL TECHNOLOGY & CLOUD ARCHITECTURE** and how everything fits together — NOT code flow, NOT function names, NOT a flat list of repository folder names, and NOT env-var dumps.\n\n\
             Target file: {repo_path}/docs/architecture.md (also return the clean Markdown starting with YAML frontmatter `---`).\n\n\
@@ -2059,7 +2059,7 @@ async fn generate_system_map_with_cli(
                - IaC, CI/CD & external SaaS: rectangle `[\"Name<br/>Actual Tech\"]`\n\
             3. Node labels MUST be two lines separated by `<br/>` ONLY: `\"Clear System Name<br/>Actual Tech Stack\"`. No `<small>`, `<b>`, `<i>`, emoji, or other HTML tags.\n\
             4. Group nodes into clean architectural `subgraph` blocks (Clients & Edge, Compute & APIs, Messaging & Queues, Data & Analytics, External SaaS, IaC & CI/CD). No `classDef`, `class`, or `style` statements.\n\
-            5. Include dCosmos metadata directives inside the Mermaid block:\n\
+            5. Include sCosmos metadata directives inside the Mermaid block:\n\
                - `%% @dcosmos-zone id=\"<subgraphId>\" kind=\"local|edge|cloud|ci|external\" label=\"<Clean Zone Label>\"`\n\
                - `%% @dcosmos-icon id=\"<nodeId>\" icon=\"web|api|worker|queue|database|kv|storage|cloud|auth|mail|cron|ai|billing|docs|git|cli|desktop|mobile|service\"`\n\
                - `%% @dcosmos-bind <nodeId> path=\"<repoFolderName>\"` for compute/portal nodes backed by a workspace repo. When several nodes live in the same repo, give each one its own folder: `path=\"<repoFolderName>/<folder>\"`.\n\
@@ -3583,7 +3583,7 @@ async fn explain_screen_with_cli(
         };
 
         let prompt = format!(
-            "Analyze '{element_name}' (context: '{screen_key}') in this repository ({repo_path}){scope_hint}. Write clean Markdown to {write_dest} (no YAML frontmatter needed; dCosmos will stamp frontmatter). {mode_instruction}"
+            "Analyze '{element_name}' (context: '{screen_key}') in this repository ({repo_path}){scope_hint}. Write clean Markdown to {write_dest} (no YAML frontmatter needed; sCosmos will stamp frontmatter). {mode_instruction}"
         );
         let agy_prompt = format!(
             "{prompt} Use file read/list/write tools directly rather than shell commands so headless mode can complete without permission prompts."
@@ -3825,7 +3825,7 @@ async fn open_journey_window(
     let init_script = format!("window.__DCOSMOS_DETACHED_JOURNEY__ = {init_payload};");
 
     let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
-        .title("Documentation Cosmos — Request Journey Studio")
+        .title("Systems Cosmos — Request Journey Studio")
         .inner_size(1280.0, 820.0)
         .min_inner_size(760.0, 520.0)
         .resizable(true)
@@ -3853,7 +3853,7 @@ async fn open_system_window(
     let init_script = format!("window.__DCOSMOS_DETACHED_SYSTEM__ = {init_payload};");
 
     let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
-        .title("Documentation Cosmos — System Architecture")
+        .title("Systems Cosmos — System Architecture")
         .inner_size(1160.0, 780.0)
         .min_inner_size(560.0, 400.0)
         .resizable(true)
@@ -3879,7 +3879,7 @@ async fn open_doc_window(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("Document");
-    let window_title = format!("Documentation Cosmos — {doc_name}");
+    let window_title = format!("Systems Cosmos — {doc_name}");
 
     let init_payload = serde_json::json!({
         "detachedDoc": true,
@@ -3921,7 +3921,7 @@ async fn open_canvas_window(
         .and_then(|n| n.to_str())
         .unwrap_or("Project");
     let window_title =
-        title.unwrap_or_else(|| format!("Documentation Cosmos — {repo_name} ({use_lens})"));
+        title.unwrap_or_else(|| format!("Systems Cosmos — {repo_name} ({use_lens})"));
 
     let init_payload = serde_json::json!({
         "detached": true,
@@ -3988,12 +3988,12 @@ pub fn run() {
         .manage(ObservatoryState::default())
         .manage(updater::UpdaterState::default())
         .setup(|app| {
-            let show_i = MenuItem::with_id(app, "show", "Open dCosmos", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Quit dCosmos", true, None::<&str>)?;
+            let show_i = MenuItem::with_id(app, "show", "Open sCosmos", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Quit sCosmos", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("dCosmos — Living Systems Docs");
+                .tooltip("sCosmos — Living Systems Docs");
             if let Some(icon) = app.default_window_icon().cloned() {
                 tray_builder = tray_builder.icon(icon);
             }
@@ -4084,5 +4084,5 @@ pub fn run() {
             updater::updater_install_and_restart,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running dCosmos");
+        .expect("error while running sCosmos");
 }

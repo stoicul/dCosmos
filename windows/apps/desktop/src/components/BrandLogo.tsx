@@ -6,7 +6,11 @@ interface BrandLogoProps {
   className?: string;
 }
 
-/** Observatory `d` mark: two crossed diagonal orbital discs (-35° Gold & +35° Sky) around Indigo core. */
+/** Drawn as strokes so the letter looks the same on every platform and font. */
+const S_GLYPH =
+  "M57.4 43.6C56.2 40.4 53.4 39 50 39C45.6 39 42.6 41.2 42.6 44.4C42.6 48 46.2 49.1 50 50C53.8 50.9 57.4 52 57.4 55.6C57.4 58.8 54.4 61 50 61C46.6 61 43.8 59.6 42.6 56.4";
+
+/** Observatory `s` mark: two crossed diagonal orbital discs (-35° Gold & +35° Sky) around Indigo core. */
 export const BrandLogo: React.FC<BrandLogoProps> = ({
   size = 28,
   withCard = false,
@@ -23,7 +27,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className={className}
-      aria-label="dCosmos"
+      aria-label="sCosmos"
       style={{ flexShrink: 0, display: "block" }}
     >
       <defs>
@@ -79,17 +83,14 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
         strokeWidth={withCard ? 4.6 : 5.6}
       />
 
-      <text
-        x={50}
-        y={61}
-        textAnchor="middle"
-        fill="#F0F9FF"
-        fontSize={withCard ? 35 : 42}
-        fontWeight={800}
-        fontFamily="Inter, Segoe UI, system-ui, sans-serif"
-      >
-        d
-      </text>
+      <path
+        d={S_GLYPH}
+        transform={withCard ? undefined : "translate(50 50) scale(1.2) translate(-50 -50)"}
+        stroke="#F0F9FF"
+        strokeWidth={6.2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
 
       <circle cx={withCard ? 80 : 84} cy={withCard ? 29 : 25} r={4.4} fill="#FACC15" fillOpacity={0.28} />
       <circle cx={withCard ? 80 : 84} cy={withCard ? 29 : 25} r={2.5} fill="#FACC15" />

@@ -1,11 +1,11 @@
 ---
-title: dCosmos System Architecture
+title: sCosmos System Architecture
 type: system-map
 ---
 
-# dCosmos System Architecture
+# sCosmos System Architecture
 
-dCosmos analyzes local Git worktrees. Its Windows and macOS editions run independently and interoperate through on-disk repository contracts.
+sCosmos analyzes local Git worktrees. Its Windows and macOS editions run independently and interoperate through on-disk repository contracts.
 
 ```mermaid
 flowchart LR
@@ -20,7 +20,7 @@ flowchart LR
     mac_ui -->|In-process calls| mac_core["Swift dCosmosCore (scan, watch, docs, layout)"]
 
     agents["Coding agents"] -->|MCP over stdio| rust_cli["dcosmos-cli (check, diff, sync, MCP)"]
-    agents -->|MCP over stdio| swift_cli["macOS dCosmos executable (check, sync, MCP)"]
+    agents -->|MCP over stdio| swift_cli["macOS sCosmos executable (check, sync, MCP)"]
     rust_cli --> win_core
     swift_cli --> mac_core
 
@@ -42,6 +42,6 @@ flowchart LR
     ci -.->|Post architecture diff to PR| github_api["External API (GitHub REST issue comments)"]
 ```
 
-Dashed arrows show optional integrations. LocalCosmos is the suite's ports and processes inspector. dCosmos collects Windows port data locally through `netstat`. Release builds also run in GitHub Actions.
+Dashed arrows show optional integrations. LocalCosmos is the suite's ports and processes inspector. sCosmos collects Windows port data locally through `netstat`. Release builds also run in GitHub Actions.
 
 The repository configures no hosted application backend, database, or message broker. This hand-maintained map stays outside automatic Mermaid regeneration.

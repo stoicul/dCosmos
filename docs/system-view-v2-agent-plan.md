@@ -1,4 +1,4 @@
-# dCosmos — System View v2, Dual-Audience AI Digest, Omni-Search & Commit-Anchored Sync Plan
+# sCosmos — System View v2, Dual-Audience AI Digest, Omni-Search & Commit-Anchored Sync Plan
 
 **Document:** `docs/system-view-v2-agent-plan.md`  
 **Status:** Ready for Multi-Agent Implementation  
@@ -19,14 +19,14 @@
    - As a result, a **Cloudflare Email Worker** (Edge), a **hosted Postgres/D1 DB** (Cloud), a **Tauri/Wrangler dev process** (`localhost:8787`, Local), **GitHub Actions** (CI), and **Resend/Stripe** (External SaaS) sit on flat role bands without showing *where* code executes or *which edges cross network/trust boundaries*.
 2. **Hard to Isolate & Understand a Specific Portion ("System Slice"):**
    - `focusNodeId` at `L0` only filters immediate 1-hop neighbors. You cannot select a portion of the system (e.g., *"Inbound Email Ingestion"* across Edge Worker → Queue → Backend → DB) and view its end-to-end multi-hop slice + boundary crossings + aggregated summary in isolation.
-3. **AI Agents Still Re-Scan Raw Source Code Instead of Reading dCosmos Knowledge:**
+3. **AI Agents Still Re-Scan Raw Source Code Instead of Reading sCosmos Knowledge:**
    - `dcosmos-mcp` currently exposes 6 structural/sync tools (`get_system_blueprint`, `get_blast_radius`, `report_agent_focus`, `sync_managed_docs`, `get_system_map`, `upsert_system_map`), none of which expose `ElementInternals`, `LogicFlowGraph`, runtime bindings, or `.dcosmos/notes/*.md` screen memories.
    - Coding agents waste 50k–200k tokens per session grepping source files instead of consuming a pre-digested, commit-verified system capsule in `<1,500` tokens.
 4. **Blind Exploration (No System / Logic / Binding Search):**
    - `CommandPalette.tsx` (`Ctrl+K`) currently filters 18 static UI command strings. Users cannot search for `"ALLOWLIST_KV"`, `"email"`, `"webhook"`, `"d1"`, or `"reject"` to jump directly to the owning service, handler, logic step, or memory note.
 5. **No Commit-Anchored Incremental Re-Analysis Across Projects:**
    - `.dcosmos/notes/*.md` hashes individual files via `blake3`, but `docs/architecture.md` and workspace projects do not record **per-project Git `HEAD` commit IDs**.
-   - Without commit anchors, dCosmos cannot tell you *"backend moved 4 commits ahead (`a1b2c3d..9f8e7d6`); 2 files changed; 1 architecture edge and 2 logic memories are impacted"* or trigger a surgical delta-only update.
+   - Without commit anchors, sCosmos cannot tell you *"backend moved 4 commits ahead (`a1b2c3d..9f8e7d6`); 2 files changed; 1 architecture edge and 2 logic memories are impacted"* or trigger a surgical delta-only update.
 
 ---
 
@@ -66,7 +66,7 @@ flowchart LR
     end
 
     subgraph zone_local ["Local Machine"]
-        desktop["dCosmos Desktop (Tauri)"]
+        desktop["sCosmos Desktop (Tauri)"]
     end
 
     email_worker -->|HTTPS Webhook| api
@@ -98,7 +98,7 @@ When no `subgraph` or `%% @dcosmos-zone` is present, infer `ExecutionZone` (`"ed
 ## 4. Pillar 2 — Dual-Audience AI Digest (MCP + Files Instead of Scanning Raw Code)
 
 ### 4.1 `.dcosmos/system-digest.md` (Deterministic AI Entry File)
-Whenever a workspace or project is indexed or synced, dCosmos writes/updates a compact, deterministic file at `.dcosmos/system-digest.md` (target size: **2–6 KB**, `<1,500 tokens`).
+Whenever a workspace or project is indexed or synced, sCosmos writes/updates a compact, deterministic file at `.dcosmos/system-digest.md` (target size: **2–6 KB**, `<1,500 tokens`).
 
 **Structure of `.dcosmos/system-digest.md`:**
 1. **YAML Frontmatter:** `generatedAt`, `projectCommits` map, `schemaVersion: 1`.
@@ -218,11 +218,11 @@ flowchart LR
 - **Commit Status Pill in `SystemArchitectureView.tsx` Top Strip:**
   - Shows `Commit a1b2c3d · Up to date` (green) or `4 commits ahead · 2 docs impacted` (amber) with a 1-click **"Sync Impacted (2)"** button.
 - **Targeted AI Delta Prompt (90–98% Token Reduction):**
-  - Instead of asking the AI CLI to re-read the entire repository, dCosmos passes:
+  - Instead of asking the AI CLI to re-read the entire repository, sCosmos passes:
     1. The existing note / `docs/architecture.md` content,
     2. The compact structural diff from `dcosmos_core::compute_blueprint_diff`, and
     3. `git diff <anchoredCommit>..HEAD -- <impacted_files>` (capped to relevant hunks).
-  - The AI updates **only** the affected paragraphs/nodes in seconds, and dCosmos stamps the new `anchoredCommit` + `blake3` `sourceHash`.
+  - The AI updates **only** the affected paragraphs/nodes in seconds, and sCosmos stamps the new `anchoredCommit` + `blake3` `sourceHash`.
 
 ---
 

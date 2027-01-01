@@ -2,7 +2,7 @@
 
 **Document:** `docs/competitive-landscape-and-ux-research.md`  
 **Status:** Baseline Research · December 2026  
-**Purpose:** Synthesize how existing architecture diagramming engines, code-coupled documentation platforms, static doc frameworks, and codebase visualizers work—and define what **dCosmos** adopts, reinvents, or rejects.
+**Purpose:** Synthesize how existing architecture diagramming engines, code-coupled documentation platforms, static doc frameworks, and codebase visualizers work—and define what **sCosmos** adopts, reinvents, or rejects.
 
 ---
 
@@ -47,12 +47,12 @@ We evaluated **12 leading tools across 4 categories** along ten engineering dime
 
 ## 3. Deep Technical Diagnosis: Should We Use Mermaid or Invent Something?
 
-This is the central architectural question for **dCosmos**. Examining Mermaid carefully reveals a critical split between **Mermaid-the-File-Format** and **Mermaid.js-the-Browser-Renderer**:
+This is the central architectural question for **sCosmos**. Examining Mermaid carefully reveals a critical split between **Mermaid-the-File-Format** and **Mermaid.js-the-Browser-Renderer**:
 
 ### 3.1 Why Mermaid-the-Format Wins on Disk
 - **Universal Ecosystem Portability:** GitHub, GitLab, Astro Starlight (`rehype-mermaid` / `astro-mermaid`), Docusaurus, VitePress, MkDocs Material, Obsidian, Notion, and IDE Markdown previews all render ` ```mermaid ` blocks out of the box.
-- **Zero Lock-In:** If a team adopts dCosmos and commits changes to `docs/architecture.mdx`, teammates without dCosmos still see crisp diagrams in PRs and on their deployed Astro site.
-- **Hidden Extensibility:** Mermaid supports `%%` comment directives (`%% @dcosmos ...`) that standard Mermaid renderers completely ignore—allowing dCosmos to attach code-symbol bindings, C4 hierarchy links, and pinned coordinates invisibly inside 100% valid Mermaid syntax!
+- **Zero Lock-In:** If a team adopts sCosmos and commits changes to `docs/architecture.mdx`, teammates without sCosmos still see crisp diagrams in PRs and on their deployed Astro site.
+- **Hidden Extensibility:** Mermaid supports `%%` comment directives (`%% @dcosmos ...`) that standard Mermaid renderers completely ignore—allowing sCosmos to attach code-symbol bindings, C4 hierarchy links, and pinned coordinates invisibly inside 100% valid Mermaid syntax!
 
 ### 3.2 Why Mermaid.js-the-Renderer Fails for a Real-Time Desktop Observatory
 1. **Main-Thread DOM Reflow Bottleneck:** Mermaid.js constructs offscreen `<svg>` + `<foreignObject>` nodes and measures text via browser layout reflows (`getBBox()`). Re-rendering a 120-node architecture diagram on every file save takes `300–1,500 ms` and spikes WebView CPU/memory.
@@ -60,13 +60,13 @@ This is the central architectural question for **dCosmos**. Examining Mermaid ca
 3. **No Semantic Zoom or Multi-Orbit Drilldown:** Mermaid flattens everything into one static 2D plane. You cannot pinch-zoom from a 6-node **System Context** diagram smoothly into a 40-node **Module Component** view and down into an **IPC Sequence / Schema** view.
 4. **No Structural Visual Diffing:** Mermaid has no native concept of animating *Before (`HEAD`) → Live (`Working Tree / Agent Worktree`)* with ghost deleted edges, pulsing modified services, and live agent badges.
 
-### 3.3 The dCosmos Synthesis: **Cosmos Blueprint IR** (Standard Mermaid on Disk, Native Rust + GPU Canvas Live)
+### 3.3 The sCosmos Synthesis: **Cosmos Blueprint IR** (Standard Mermaid on Disk, Native Rust + GPU Canvas Live)
 - **On Disk (Git & Astro Native):** Store diagrams as **100% standard Mermaid** (`flowchart`, `sequenceDiagram`, `stateDiagram-v2`, `erDiagram`, `classDiagram`, `C4Context/Container/Component`) inside existing `.md`, `.mdx`, and Astro Starlight files—augmented only by optional, invisible `%% @dcosmos` anchor comments (or a clean `.dcosmos/anchors.json` sidecar when zero-comment diffs are preferred). Also support importing **D2**, **OpenAPI**, **Protobuf**, **GraphQL**, and **SQL/Prisma**.
 - **In Memory & On Screen (Invented Engine):** Parse Mermaid & live Tree-sitter AST graphs in **native Rust (`< 2 ms`)** into the **Cosmos Blueprint IR**—a multi-layer semantic architecture graph laid out incrementally in Rust (`< 10 ms`) with **spatial anchor pinning** (zero layout jumping!) and rendered on a **60/120fps GPU/2D Virtualized Canvas** with semantic zoom orbits and live agent activity overlays.
 
 ---
 
-## 4. Six Cross-Cutting Pain Points dCosmos Solves Together
+## 4. Six Cross-Cutting Pain Points sCosmos Solves Together
 
 1. **"Blind Agent Syndrome":** Four terminal panes in `tCosmos` or background agents are editing 40 files across worktrees. Developers have no live "Mission Control Map" showing *which subsystems each agent is touching right now* and whether an agent accidentally introduced a forbidden cross-layer dependency.
 2. **Hairball Auto-Diagrams:** Naive code-to-diagram tools dump 800 files onto one canvas, creating unreadable spaghetti. System design requires **hierarchical C4 abstraction** (System → Subsystem/Crate → Module/Service → Symbol/Schema) and **scenario-specific views** (Topology vs. Sequence vs. State vs. Data ER).
@@ -77,9 +77,9 @@ This is the central architectural question for **dCosmos**. Examining Mermaid ca
 
 ---
 
-## 5. UX Synthesis Matrix: What dCosmos Steals, Reinvents & Rejects
+## 5. UX Synthesis Matrix: What sCosmos Steals, Reinvents & Rejects
 
-| Capability Area | Best-in-Class Inspiration | How dCosmos Reinvents It | Explicitly Rejected |
+| Capability Area | Best-in-Class Inspiration | How sCosmos Reinvents It | Explicitly Rejected |
 | :--- | :--- | :--- | :--- |
 | **Diagram Persistence** | Mermaid in GitHub / Astro Starlight | **100% Valid Mermaid in `.md`/`.mdx`** with invisible `%% @dcosmos` symbol bindings + round-trip AST surgical splicing | Proprietary binary diagram files that cannot render in GitHub PRs or Astro |
 | **Live Rendering & Layout** | Excalidraw smoothness + Structurizr C4 | **Cosmos Blueprint IR** in Rust + **Incremental Anchored Layout** (`< 10 ms`, zero node jumping) + 60/120fps Canvas | Browser Mermaid.js SVG DOM reflows (`> 500 ms`) & chaotic node reshuffling |

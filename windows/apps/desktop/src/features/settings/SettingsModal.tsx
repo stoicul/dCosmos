@@ -99,12 +99,12 @@ export const SettingsModal: React.FC = () => {
         className="modal-card modal-xl"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
-        aria-label="dCosmos Settings"
+        aria-label="sCosmos Settings"
       >
         <div className="modal-head">
           <h3 style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Settings size={15} color="var(--accent)" />
-            <span>dCosmos Settings — Themes, Transparency &amp; Modes</span>
+            <span>sCosmos Settings — Themes, Transparency &amp; Modes</span>
           </h3>
           <button className="icon-btn" onClick={() => setOpen(false)} aria-label="Close settings">
             <X size={16} />
@@ -347,7 +347,7 @@ export const SettingsModal: React.FC = () => {
                 <div className="update-settings-row">
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-                      dCosmos v{appVersion}
+                      sCosmos v{appVersion}
                     </div>
                     <div className="muted-sm">
                       {updateStatus.state === "idle" && "Checks GitHub Releases automatically for new builds."}
@@ -611,9 +611,9 @@ export const SettingsModal: React.FC = () => {
                     : " (Global Default)"}
                 </span>
                 <div className="muted-sm">
-                  By default dCosmos stores generated architecture maps,{" "}
+                  By default sCosmos stores generated architecture maps,{" "}
                   <code>.dcosmos/system-digest.md</code>, <code>.dcosmos/notes/</code>, and saved
-                  journeys inside dCosmos&apos;s own app storage so your project repositories stay
+                  journeys inside sCosmos&apos;s own app storage so your project repositories stay
                   clean. You can change this globally, per workspace, or per repository below.
                 </div>
 
@@ -622,7 +622,7 @@ export const SettingsModal: React.FC = () => {
                     className={`seg-btn ${currentMode === "dcosmos" ? "active" : ""}`}
                     onClick={() => void setDocsStorageConfig({ docsStorageMode: "dcosmos" })}
                   >
-                    <BookOpen size={12} /> dCosmos Storage (Default)
+                    <BookOpen size={12} /> sCosmos Storage (Default)
                   </button>
                   <button
                     className={`seg-btn ${currentMode === "existingRepo" ? "active" : ""}`}
@@ -640,7 +640,7 @@ export const SettingsModal: React.FC = () => {
 
                 {currentMode === "dcosmos" ? (
                   <div className="muted-sm">
-                    Stored inside dCosmos app data so your code repositories are not modified.
+                    Stored inside sCosmos app data so your code repositories are not modified.
                   </div>
                 ) : currentMode === "existingRepo" ? (
                   <div className="field-group">
@@ -793,7 +793,7 @@ export const SettingsModal: React.FC = () => {
                       {resolvedDocs.docsRepoPath ?? "None selected"}
                     </strong>{" "}
                     {resolvedDocs.mode === "dcosmos"
-                      ? "(dCosmos app storage)"
+                      ? "(sCosmos app storage)"
                       : resolvedDocs.isPinned
                         ? currentMode === "separateRepo"
                           ? "(dedicated separate docs project)"
@@ -861,7 +861,7 @@ export const SettingsModal: React.FC = () => {
                   Update the system architecture with AI after a push
                 </label>
                 <div className="muted-sm">
-                  dCosmos compares each project&apos;s <code>origin</code> branch with the commit saved in{" "}
+                  sCosmos compares each project&apos;s <code>origin</code> branch with the commit saved in{" "}
                   <code>docs/architecture.md</code>, while it is open and when it starts. When this is off,
                   the top bar shows a button for new pushes and you start the update yourself. The AI
                   reads your projects but cannot change them.
@@ -924,7 +924,7 @@ export const SettingsModal: React.FC = () => {
                             }}
                           >
                             <option value="inherit">Inherit Default</option>
-                            <option value="dcosmos">dCosmos Storage</option>
+                            <option value="dcosmos">sCosmos Storage</option>
                             <option value="existingRepo">Inside Repo</option>
                             <option value="separateRepo">Separate Folder</option>
                           </select>

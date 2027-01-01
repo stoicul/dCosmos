@@ -23,7 +23,7 @@ pub struct PushedChanges {
     /// The commit the document describes.
     pub base: String,
     pub commits: u32,
-    /// Changed files, without the document itself and dCosmos metadata.
+    /// Changed files, without the document itself and sCosmos metadata.
     pub files: Vec<String>,
     /// Commits on `origin` that still have to be pulled.
     pub not_pulled: u32,

@@ -184,7 +184,7 @@ public enum UpdateError: LocalizedError, Sendable {
         case .invalidArchive(let reason):
             return "Downloaded update package is invalid: \(reason)"
         case .permissionDenied(let path):
-            return "Cannot write to \(path) to replace dCosmos.app."
+            return "Cannot write to \(path) to replace sCosmos.app."
         case .processFailed(let msg):
             return msg
         }
@@ -337,12 +337,12 @@ public actor UpdateService {
         )
 
         guard let newAppURL = findAppBundle(in: extractDir) else {
-            throw UpdateError.invalidArchive("Could not find dCosmos.app inside \(release.assetName).")
+            throw UpdateError.invalidArchive("Could not find sCosmos.app inside \(release.assetName).")
         }
 
         let executableURL = newAppURL.appendingPathComponent("Contents/MacOS/dCosmos")
         guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
-            throw UpdateError.invalidArchive("Missing executable inside updated dCosmos.app.")
+            throw UpdateError.invalidArchive("Missing executable inside updated sCosmos.app.")
         }
 
         _ = try? runCheckedProcess(executable: "/usr/bin/xattr", arguments: ["-cr", newAppURL.path])
@@ -356,7 +356,7 @@ public actor UpdateService {
         if current.pathExtension.lowercased() == "app" {
             return current
         }
-        return URL(fileURLWithPath: "/Applications/dCosmos.app")
+        return URL(fileURLWithPath: "/Applications/sCosmos.app")
     }
 
     public nonisolated func launchInstallerAndExit(
@@ -445,9 +445,13 @@ public actor UpdateService {
     }
 
     private func findAppBundle(in directory: URL) -> URL? {
-        let direct = directory.appendingPathComponent("dCosmos.app", isDirectory: true)
-        if FileManager.default.fileExists(atPath: direct.path) {
-            return direct
+        // Releases before the rebrand contain dCosmos.app.
+        let bundleNames = ["sCosmos.app", "dCosmos.app"]
+        for name in bundleNames {
+            let direct = directory.appendingPathComponent(name, isDirectory: true)
+            if FileManager.default.fileExists(atPath: direct.path) {
+                return direct
+            }
         }
         guard let children = try? FileManager.default.contentsOfDirectory(
             at: directory,
@@ -460,9 +464,11 @@ public actor UpdateService {
             return topApp
         }
         for child in children {
-            let nested = child.appendingPathComponent("dCosmos.app", isDirectory: true)
-            if FileManager.default.fileExists(atPath: nested.path) {
-                return nested
+            for name in bundleNames {
+                let nested = child.appendingPathComponent(name, isDirectory: true)
+                if FileManager.default.fileExists(atPath: nested.path) {
+                    return nested
+                }
             }
         }
         return nil

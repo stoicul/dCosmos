@@ -1,7 +1,7 @@
-# dCosmos — Autonomous Multi-Agent Implementation Plan
+# sCosmos — Autonomous Multi-Agent Implementation Plan
 
 **Document:** `docs/agent-implementation-plan.md`  
-**Purpose:** Execution-ready engineering specification for coding agents building **dCosmos** from scratch to v1.0 parity across **Windows (`windows/`)**, **macOS (`macos/`)**, and **Headless CI (`dcosmos-cli`)**.  
+**Purpose:** Execution-ready engineering specification for coding agents building **sCosmos** from scratch to v1.0 parity across **Windows (`windows/`)**, **macOS (`macos/`)**, and **Headless CI (`dcosmos-cli`)**.  
 **Reference Sibling Projects:** Inspect local sibling directories `../gCosmos`, `../tCosmos`, and `../LocalCosmos` whenever replicating Cosmos Suite brand marks (`+32°` orbital ring), 15 theme presets, settings modals, window backdrops, or build scripts.
 
 ---
@@ -36,7 +36,7 @@ Both `windows/` (Rust/TS) and `macos/` (Swift) MUST implement these exact schema
 
 ### 2.1 Mermaid `%% @dcosmos` Directive Grammar (Inside `.md`, `.mdx`, `.mmd`)
 
-All managed diagrams are **100% valid standard Mermaid**. dCosmos metadata lives exclusively inside `%%` Mermaid comment lines:
+All managed diagrams are **100% valid standard Mermaid**. sCosmos metadata lives exclusively inside `%%` Mermaid comment lines:
 
 ```mermaid
 flowchart LR
@@ -52,13 +52,13 @@ flowchart LR
 ```
 
 **Parser Rules for Agents:**
-1. `%% @dcosmos-sync key="value" ...` marks a fenced ` ```mermaid ` block as **Managed** by dCosmos:
+1. `%% @dcosmos-sync key="value" ...` marks a fenced ` ```mermaid ` block as **Managed** by sCosmos:
    - `id`: Stable block identifier within the doc file.
    - `lens`: `"c4-context" | "c4-container" | "c4-component" | "sequence" | "er" | "state" | "dataflow" | "blast-radius" | "runtime"`.
    - `scope`: Optional repo-relative glob or folder prefix (e.g., `"crates/auth"`, `"src/api"`).
    - `mode`: `"auto"` (sync all discovered nodes in scope) or `"curated"` (update statuses/edges only for explicitly listed nodes).
 2. `%% @dcosmos-bind <nodeId> path="..." symbol="..." kind="..." anchor="x,y" pinned="true|false"` binds a Mermaid node ID to repo code paths/symbols and records its last stable `(x, y)` layout anchor.
-3. Any fenced ` ```mermaid ` block **without** `%% @dcosmos-sync` is **Unmanaged (Read-Only Visualization)**: dCosmos renders it at 60/120fps and checks its referenced paths for drift, **never** rewriting it unless the user clicks *"Convert to Managed Block"*.
+3. Any fenced ` ```mermaid ` block **without** `%% @dcosmos-sync` is **Unmanaged (Read-Only Visualization)**: sCosmos renders it at 60/120fps and checks its referenced paths for drift, **never** rewriting it unless the user clicks *"Convert to Managed Block"*.
 
 ### 2.2 Workspace Configuration (`.dcosmos/config.toml` & `.dcosmos/rules.toml`)
 
@@ -193,7 +193,7 @@ export interface DocTargetSummary {
 Exposes JSON-RPC 2.0 over `--mcp-stdio` (and optional `127.0.0.1:<port>` SSE/HTTP) with 4 fast deterministic tools:
 1. `get_system_blueprint({ lens?, scope?, maxNodes? })` → Returns clean Mermaid + compact node-to-path table (`< 15 ms`).
 2. `get_blast_radius({ paths: string[] })` → Returns upstream callers, downstream dependents, affected Astro/Markdown doc files, and any `.dcosmos/rules.toml` constraints.
-3. `report_agent_focus({ agentName, taskSummary, targetPaths: string[] })` → Broadcasts live intent to the open dCosmos desktop UI immediately via `.git/dcosmos/agent-intents.jsonl` (watched by both Windows and macOS apps with zero IPC socket fragility!).
+3. `report_agent_focus({ agentName, taskSummary, targetPaths: string[] })` → Broadcasts live intent to the open sCosmos desktop UI immediately via `.git/dcosmos/agent-intents.jsonl` (watched by both Windows and macOS apps with zero IPC socket fragility!).
 4. `sync_managed_docs({ dryRun: boolean, paths?: string[] })` → Runs surgical Mermaid block updates and returns unified diffs or updated file counts.
 
 ---

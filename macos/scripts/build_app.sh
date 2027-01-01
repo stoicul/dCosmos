@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 swift build -c release
 
-APP_DIR="dCosmos.app"
+APP_DIR="sCosmos.app"
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
@@ -27,8 +27,8 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleName</key><string>dCosmos</string>
-  <key>CFBundleDisplayName</key><string>dCosmos</string>
+  <key>CFBundleName</key><string>sCosmos</string>
+  <key>CFBundleDisplayName</key><string>sCosmos</string>
   <key>CFBundleExecutable</key><string>dCosmos</string>
   <key>CFBundleIdentifier</key><string>dev.dcosmos.macos</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

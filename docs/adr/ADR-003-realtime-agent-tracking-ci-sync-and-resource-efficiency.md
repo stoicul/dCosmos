@@ -2,13 +2,13 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-25
-- **Related Plan:** [dCosmos Product & Architecture Plan](../dcosmos-product-and-architecture-plan.md)
+- **Related Plan:** [sCosmos Product & Architecture Plan](../dcosmos-product-and-architecture-plan.md)
 
 ---
 
 ## Context
 
-dCosmos watches active repositories—often while compilers (`cargo`, `tsc`, `vite`, `swift build`), test runners, and multiple AI coding agents hammer the filesystem simultaneously. If dCosmos runs naive file watchers, full-repo AST re-parses, or continuous background LLM calls on every keystroke:
+sCosmos watches active repositories—often while compilers (`cargo`, `tsc`, `vite`, `swift build`), test runners, and multiple AI coding agents hammer the filesystem simultaneously. If sCosmos runs naive file watchers, full-repo AST re-parses, or continuous background LLM calls on every keystroke:
 1. It will spike CPU and slow down the user's actual build/IDE.
 2. It will bloat RAM (`> 1 GB`) holding syntax trees in memory.
 3. It will churn files on disk mid-edit, causing race conditions with coding agents or IDE buffers.
@@ -25,7 +25,7 @@ We implement a **Two-Tier Sync Pipeline** paired with a **Zero-Polling Resource 
 - **`0.0%` Idle CPU (Event-Driven Only):** Uses native OS kernel watchers (`ReadDirectoryChangesW` on Windows, `FSEvents` on macOS) with zero background polling timers.
 - **Early Kernel-Boundary Path Filtering:** Drops high-churn build/dependency directories (`target/`, `node_modules/`, `.git/objects/`, `.astro/`, `.next/`, `dist/`, `build/`, `.turbo/`) immediately via pre-compiled `.gitignore` glob sets (`ignore` crate) before allocating tasks.
 - **200 ms Sliding Coalescer & Single-Flight Cancellation:** Rapid multi-file writes from an agent or `git checkout` coalesce into a single batch; if a newer write arrives mid-layout, in-flight stale layout jobs cancel cooperatively via atomic generation tokens.
-- **OS Thread Priority Yielding:** Worker threads run at `THREAD_PRIORITY_BELOW_NORMAL` (Windows) / `QOS_CLASS_UTILITY` (macOS) on at most `max(1, logical_cores / 4)` threads—guaranteeing compilers, games, and IDEs always preempt dCosmos instantaneously.
+- **OS Thread Priority Yielding:** Worker threads run at `THREAD_PRIORITY_BELOW_NORMAL` (Windows) / `QOS_CLASS_UTILITY` (macOS) on at most `max(1, logical_cores / 4)` threads—guaranteeing compilers, games, and IDEs always preempt sCosmos instantaneously.
 - **Disk-Backed `blake3` + SQLite WAL Symbol Cache (Low RAM):**
   - Files are hashed with SIMD `blake3`. Only files whose content hash changed are passed to incremental **Tree-sitter**.
   - Tree-sitter concrete syntax trees (`TSTree`) are **freed immediately** after extracting compact structural facts (`Module`, `Import`, `PublicSymbol`, `Route`, `IpcHandler`, `DbTable`) into a local SQLite WAL cache—keeping steady-state RAM under `< 95–150 MB` even on 50k–100k file monorepos.

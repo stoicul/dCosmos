@@ -1,4 +1,4 @@
-# dCosmos — macOS Native Edition
+# sCosmos — macOS Native Edition
 
 Standalone pure **Swift 5.9+ / SwiftUI / AppKit** Systems Architecture & Living Documentation Observatory (`macOS 13+`) with **zero external Swift Package Manager dependencies** and **zero Rust/UniFFI coupling**.
 

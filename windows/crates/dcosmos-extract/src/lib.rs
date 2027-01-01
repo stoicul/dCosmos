@@ -161,7 +161,7 @@ pub fn scan_workspace_incremental(repo_root: &Path, cache: &mut SymbolCache) -> 
     }
 }
 
-/// Projects extracted workspace facts into any of the dCosmos Scenario Lenses.
+/// Projects extracted workspace facts into any of the sCosmos Scenario Lenses.
 pub fn build_blueprint_graph(
     repo_root: &str,
     facts: &[ExtractedFileFacts],

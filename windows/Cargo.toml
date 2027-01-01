@@ -18,7 +18,7 @@ members = [
 version = "0.7.0"
 edition = "2021"
 license = "MIT"
-authors = ["dCosmos Contributors"]
+authors = ["sCosmos Contributors"]
 rust-version = "1.82"
 
 [workspace.dependencies]
