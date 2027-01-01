@@ -1,4 +1,5 @@
 mod arch_update;
+mod docs_library;
 mod updater;
 
 use dcosmos_cache::SymbolCache;
@@ -4046,6 +4047,12 @@ pub fn run() {
             apply_backdrop_effect,
             open_canvas_window,
             read_doc_file,
+            docs_library::list_documentation,
+            docs_library::read_documentation,
+            docs_library::read_documentation_image,
+            docs_library::search_documentation,
+            docs_library::open_documentation_file,
+            docs_library::open_documentation_link,
             open_doc_window,
             open_system_window,
             open_journey_window,

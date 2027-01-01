@@ -2,6 +2,7 @@ pub mod architecture;
 pub mod digest;
 pub mod drift;
 pub mod frameworks;
+pub mod library;
 pub mod splicer;
 
 pub use architecture::{read_architecture_reply, ArchitectureReply, NO_CHANGE};

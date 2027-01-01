@@ -649,3 +649,50 @@ export interface DataFlow {
   tableUses: Array<{ file: number; line: number; table: number; writes: boolean }>;
   truncated: boolean;
 }
+
+export type DocFormat =
+  | "markdown"
+  | "mdx"
+  | "astro"
+  | "html"
+  | "rst"
+  | "asciidoc"
+  | "org"
+  | "notebook"
+  | "apiSpec"
+  | "text"
+  | "pdf"
+  | "office";
+
+export interface LibraryEntry {
+  relPath: string;
+  title: string;
+  description: string | null;
+  format: DocFormat;
+  order: number | null;
+  sizeBytes: number;
+  modifiedMs: number;
+}
+
+export interface DocLibrary {
+  entries: LibraryEntry[];
+  /** The project has more documents than are listed. */
+  truncated: boolean;
+}
+
+export interface LibraryDoc {
+  relPath: string;
+  format: DocFormat;
+  content: string;
+  truncated: boolean;
+  sizeBytes: number;
+  modifiedMs: number;
+}
+
+export interface LibraryHit {
+  relPath: string;
+  title: string;
+  format: DocFormat;
+  matchCount: number;
+  snippets: string[];
+}

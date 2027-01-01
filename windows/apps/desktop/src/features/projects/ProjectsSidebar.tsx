@@ -297,7 +297,7 @@ export const ProjectsSidebar: React.FC = () => {
           </div>
         ) : (
           filtered.map((ws) => {
-            const active = workspaceSurface === "project" && activeRepo === ws.path;
+            const active = workspaceSurface !== "system" && activeRepo === ws.path;
             const inGroup = activeGroup ? memberSet.has(normPath(ws.path)) : false;
             const menuOpen = openMenuPath === ws.path;
             const subprojects = ws.subprojects ?? [];
@@ -384,7 +384,7 @@ export const ProjectsSidebar: React.FC = () => {
                   <div className="subproject-list">
                     {subprojects.map((sub) => {
                       const subActive =
-                        workspaceSurface === "project" &&
+                        workspaceSurface !== "system" &&
                         activeRepo !== null &&
                         normPath(activeRepo) === normPath(sub.path);
                       return (

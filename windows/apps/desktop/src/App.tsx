@@ -35,6 +35,7 @@ import { DocsDoctorModal } from "./features/diagnostics/DocsDoctorModal";
 import { DetachedSystemApp, SystemArchitectureView } from "./features/system/SystemArchitectureView";
 import { DetachedJourneyApp } from "./features/system/DetachedJourneyApp";
 import { DocsInspectorPane } from "./features/docs-studio/DocsInspectorPane";
+import { DocumentationView } from "./features/documentation/DocumentationView";
 import { LensRail } from "./features/lenses/LensRail";
 import { CommandPalette } from "./features/palette/CommandPalette";
 import { AddProjectModal } from "./features/projects/AddProjectModal";
@@ -508,6 +509,7 @@ export const App: React.FC = () => {
             className={`icon-btn ${inspectorOpen ? "active" : ""}`}
             title={inspectorOpen ? "Hide Docs Inspector" : "Show Docs Inspector"}
             onClick={toggleInspector}
+            disabled={workspaceSurface === "docs"}
           >
             <PanelRight size={14} />
           </button>
@@ -542,6 +544,8 @@ export const App: React.FC = () => {
         <section className="canvas-section">
           {workspaceSurface === "system" ? (
             <SystemArchitectureView />
+          ) : workspaceSurface === "docs" && activeRepo ? (
+            <DocumentationView key={activeRepo} repoPath={activeRepo} />
           ) : activeRepo ? (
             <div className="canvas-stack">
               <div className="view-mode-bar">
@@ -706,7 +710,7 @@ export const App: React.FC = () => {
             </div>
           )}
         </section>
-        {!zenZoom && inspectorOpen && <DocsInspectorPane />}
+        {!zenZoom && inspectorOpen && workspaceSurface !== "docs" && <DocsInspectorPane />}
       </main>
 
       <DebugConsoleDrawer />

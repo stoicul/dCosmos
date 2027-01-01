@@ -8,6 +8,7 @@ export const CommandPalette: React.FC = () => {
   const open = useAppStore((s) => s.commandPaletteOpen);
   const setOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const setLens = useAppStore((s) => s.setLens);
+  const openDocumentation = useAppStore((s) => s.openDocumentation);
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const toggleZenZoom = useAppStore((s) => s.toggleZenZoom);
   const setDoctorOpen = useAppStore((s) => s.setDoctorOpen);
@@ -79,6 +80,7 @@ export const CommandPalette: React.FC = () => {
     });
     return [
       { id: "sys-top", label: "System Architecture Overview (L0)", run: () => resetSystemToTop() },
+      { id: "documentation", label: "Documentation", run: () => void openDocumentation() },
       lensAction("c4Context", "C4 System Context"),
       lensAction("c4Container", "C4 Containers"),
       lensAction("c4Component", "C4 Components"),
@@ -114,6 +116,7 @@ export const CommandPalette: React.FC = () => {
   }, [
     resetSystemToTop,
     setLens,
+    openDocumentation,
     toggleZenZoom,
     toggleSidebar,
     setDoctorOpen,

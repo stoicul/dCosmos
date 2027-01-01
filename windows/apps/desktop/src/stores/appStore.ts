@@ -26,7 +26,7 @@ export type AddProjectTab = "open" | "create" | "workspace";
 export type ProjectTemplate = "markdown-docs" | "astro-starlight" | "init-existing";
 export type SettingsTab = "appearance" | "projects" | "docs";
 export type WorkspaceViewMode = "code" | "split" | "docs";
-export type WorkspaceSurface = "project" | "system";
+export type WorkspaceSurface = "project" | "system" | "docs";
 
 export type SystemDrillCrumb =
   | { kind: "system"; label: string }
@@ -49,6 +49,8 @@ export interface NavHistoryEntry {
   workspaceSurface: WorkspaceSurface;
   repoPath: string | null;
   lens: DiagramLens;
+  /** The open document, in the Documentation view. */
+  docPath?: string | null;
 }
 
 export interface CanvasPane {
@@ -70,7 +72,7 @@ export function orbitLensForZoom(zoom: number): DiagramLens {
   return "c4Code";
 }
 
-function normalizePathKey(p: string): string {
+export function normalizePathKey(p: string): string {
   return p.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
 }
 
@@ -356,6 +358,8 @@ interface AppState {
   followLiveChanges: boolean;
   previewMode: "live-diff" | "head";
   navHistory: NavHistoryEntry[];
+  /** The document last read in each project, by normalized project path. */
+  documentationPaths: Record<string, string>;
   commandPaletteOpen: boolean;
   settingsOpen: boolean;
   settingsInitialTab: SettingsTab;
@@ -419,6 +423,8 @@ interface AppState {
   ) => Promise<string | null>;
   closeTab: (repoPath: string) => void;
   setLens: (lens: DiagramLens) => Promise<void>;
+  /** Shows the documentation of the open project, or of the first project when none is open. */
+  openDocumentation: (docPath?: string) => Promise<void>;
   setBaseRef: (baseRef: string) => Promise<void>;
   selectNode: (nodeId: string | null) => void;
   selectDoc: (relPath: string | null) => Promise<void>;
@@ -504,6 +510,18 @@ function architectureScope(s: AppState): { paths: string[]; docsRepo: string | n
   };
 }
 
+function historyEntry(s: AppState): NavHistoryEntry {
+  return {
+    workspaceSurface: s.workspaceSurface,
+    repoPath: s.activeRepo,
+    lens: s.lens,
+    docPath:
+      s.workspaceSurface === "docs" && s.activeRepo
+        ? s.documentationPaths[normalizePathKey(s.activeRepo)] ?? null
+        : null,
+  };
+}
+
 /** "api, web and 2 more" */
 export function pushedProjectNames(status: ArchitecturePushStatus | null): string {
   const names = (status?.projects ?? []).filter((p) => p.newCommits > 0).map((p) => p.name);
@@ -544,6 +562,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   followLiveChanges: false,
   previewMode: "live-diff",
   navHistory: [],
+  documentationPaths: {},
   commandPaletteOpen: false,
   settingsOpen: false,
   settingsInitialTab: "appearance",
@@ -750,7 +769,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     const useBase = baseRef ?? get().baseRef;
     const nextSurface: WorkspaceSurface = options?.preserveSurface
       ? get().workspaceSurface
-      : "project";
+      : get().workspaceSurface === "docs" && !lens
+        ? "docs" // Choosing another project while reading shows its documentation.
+        : "project";
     set({ loading: true, error: null });
     try {
       const payload = await dcosmosBridge.openWorkspace(
@@ -812,11 +833,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         prevChanged && (prevState.activeRepo || prevState.workspaceSurface === "system")
           ? [
               ...prevState.navHistory.slice(-24),
-              {
-                workspaceSurface: prevState.workspaceSurface,
-                repoPath: prevState.activeRepo,
-                lens: prevState.lens,
-              },
+              historyEntry(prevState),
             ]
           : prevState.navHistory;
 
@@ -1106,11 +1123,43 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setLens: async (lens) => {
-    set({ lens, workspaceSurface: "project" });
+    // Recorded here, because `openRepo` only sees the view after the change.
+    set((s) => ({
+      lens,
+      workspaceSurface: "project",
+      navHistory:
+        s.workspaceSurface === "docs" ? [...s.navHistory.slice(-24), historyEntry(s)] : s.navHistory,
+    }));
     const repo = get().activeRepo;
     if (repo) {
       await get().openRepo(repo, lens);
     }
+  },
+
+  openDocumentation: async (docPath) => {
+    if (!get().activeRepo) {
+      const { workspaces, settings } = get();
+      const first = getActiveWorkspaceProjects(workspaces, settings)[0] ?? workspaces[0];
+      if (!first) {
+        get().showToast("Open a project to read its documentation");
+        return;
+      }
+      await get().openRepo(first.path, undefined, undefined, { preserveSurface: true });
+    }
+    const repo = get().activeRepo;
+    if (!repo) return;
+    const key = normalizePathKey(repo);
+    set((s) => {
+      const current = s.documentationPaths[key];
+      const next = docPath ?? current;
+      const moved = s.workspaceSurface !== "docs" || (next !== current && current !== undefined);
+      return {
+        workspaceSurface: "docs",
+        fullscreenPaneId: null,
+        documentationPaths: next ? { ...s.documentationPaths, [key]: next } : s.documentationPaths,
+        navHistory: moved ? [...s.navHistory.slice(-24), historyEntry(s)] : s.navHistory,
+      };
+    });
   },
 
   setBaseRef: async (baseRef) => {
@@ -1290,11 +1339,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         fullscreenPaneId: null,
         navHistory: [
           ...s.navHistory.slice(-24),
-          {
-            workspaceSurface: s.workspaceSurface,
-            repoPath: s.activeRepo,
-            lens: s.lens,
-          },
+          historyEntry(s),
         ],
       };
     }),
@@ -1309,11 +1354,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         s.workspaceSurface !== "system" || s.systemDrillStack.length > 1
           ? [
               ...s.navHistory.slice(-24),
-              {
-                workspaceSurface: s.workspaceSurface,
-                repoPath: s.activeRepo,
-                lens: s.lens,
-              },
+              historyEntry(s),
             ]
           : s.navHistory,
     })),
@@ -1328,7 +1369,20 @@ export const useAppStore = create<AppState>((set, get) => ({
       zenZoom: false,
       fullscreenPaneId: null,
     });
-    if (prev.workspaceSurface === "project" && prev.repoPath) {
+    if (prev.workspaceSurface === "docs" && prev.repoPath) {
+      if (prev.docPath) {
+        set((s) => ({
+          documentationPaths: {
+            ...s.documentationPaths,
+            [normalizePathKey(prev.repoPath!)]: prev.docPath!,
+          },
+        }));
+      }
+      if (prev.repoPath !== get().activeRepo) {
+        await get().openRepo(prev.repoPath, undefined, undefined, { preserveSurface: true });
+        set({ navHistory: remaining });
+      }
+    } else if (prev.workspaceSurface === "project" && prev.repoPath) {
       await get().openRepo(prev.repoPath, prev.lens);
       // openRepo pushed a history entry; restore exact popped stack
       set({ navHistory: remaining });

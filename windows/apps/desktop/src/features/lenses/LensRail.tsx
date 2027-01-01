@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  BookOpen,
   Boxes,
   Database,
   GitCommitHorizontal,
@@ -23,6 +24,7 @@ export const LensRail: React.FC = () => {
   const setLens = useAppStore((s) => s.setLens);
   const workspaceSurface = useAppStore((s) => s.workspaceSurface);
   const setWorkspaceSurface = useAppStore((s) => s.setWorkspaceSurface);
+  const openDocumentation = useAppStore((s) => s.openDocumentation);
   const activeRepo = useAppStore((s) => s.activeRepo);
   const openRepo = useAppStore((s) => s.openRepo);
   const workspaces = useAppStore((s) => s.workspaces);
@@ -67,6 +69,15 @@ export const LensRail: React.FC = () => {
           </button>
         );
       })}
+      <button
+        className={`lens-btn ${workspaceSurface === "docs" ? "active" : ""}`}
+        onClick={() => void openDocumentation()}
+        title="Documentation"
+        aria-label="Documentation"
+      >
+        <BookOpen size={16} />
+        <span>Docs</span>
+      </button>
     </nav>
   );
 };

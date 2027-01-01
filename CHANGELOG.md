@@ -2,6 +2,18 @@
 
 All notable changes to **dCosmos** will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Documentation (Windows):**
+  - **Docs**, next to C4 and the other views, shows all documentation of the opened project: a tree of folders, full-text search (`/`), the document, and its contents. Links between documents, `Alt+Left`, and previous / next work as on a website.
+  - Markdown, MDX, Astro, reStructuredText, AsciiDoc, Org, notebooks, HTML, OpenAPI files and plain text are shown as pages. PDF and Office files are listed and open in their own app.
+  - Notes, tabs, cards and steps of Starlight, Docusaurus, VitePress and MkDocs are drawn, and so are Mermaid flowcharts, sequences, states and relations. Other diagrams show their source.
+  - Documents run no code. Scripts and styles in them are left out, and pictures on the web are not loaded.
+
+### Changed
+- Documents opened from the Docs Map, the System view and their own window use the same reader.
+
 ## [0.7.0] - 2026-12-30
 
 ### Added

@@ -17,6 +17,9 @@ import type {
   LogicFlowGraph,
   ManagedBlockPatch,
   OpenWorkspacePayload,
+  DocLibrary,
+  LibraryDoc,
+  LibraryHit,
   SavedJourneyDoc,
   ScreenMemoryNote,
   SystemSearchHit,
@@ -1013,6 +1016,54 @@ export const dcosmosBridge = {
       return `# ${docRelPath}\n\nPreview content for **${docRelPath}** in \`${repoPath}\`.\n\n- Supports headings, lists, **bold**, *italic*, \`inline code\`, and fenced blocks.\n\n\`\`\`mermaid\nflowchart LR\n    ui["Desktop UI"] --> core["dcosmos-core"]\n\`\`\`\n`;
     }
     return invoke<string>("read_doc_file", { repoPath, docRelPath });
+  },
+
+  async listDocumentation(repoPath: string): Promise<DocLibrary> {
+    if (!isTauriRuntime()) {
+      const entry = (relPath: string, title: string) => ({
+        relPath,
+        title,
+        description: null,
+        format: "markdown" as const,
+        order: null,
+        sizeBytes: 400,
+        modifiedMs: 0,
+      });
+      return {
+        entries: [entry("README.md", "Sample project"), entry("docs/architecture.md", "Architecture")],
+        truncated: false,
+      };
+    }
+    return invoke<DocLibrary>("list_documentation", { repoPath });
+  },
+
+  async readDocumentation(repoPath: string, docRelPath: string): Promise<LibraryDoc> {
+    if (!isTauriRuntime()) {
+      const content = await dcosmosBridge.readDocFile(repoPath, docRelPath);
+      return { relPath: docRelPath, format: "markdown", content, truncated: false, sizeBytes: content.length, modifiedMs: 0 };
+    }
+    return invoke<LibraryDoc>("read_documentation", { repoPath, docRelPath });
+  },
+
+  /** A `data:` URL of the first candidate that is an image in the project. */
+  async readDocumentationImage(repoPath: string, candidates: string[]): Promise<string> {
+    if (!isTauriRuntime()) throw new Error("Image not found");
+    return invoke<string>("read_documentation_image", { repoPath, candidates });
+  },
+
+  async searchDocumentation(repoPath: string, query: string): Promise<LibraryHit[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<LibraryHit[]>("search_documentation", { repoPath, query });
+  },
+
+  async openDocumentationFile(repoPath: string, docRelPath: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke("open_documentation_file", { repoPath, docRelPath });
+  },
+
+  async openDocumentationLink(url: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke("open_documentation_link", { url });
   },
 
   async openSystemWindow(repoPath?: string | null): Promise<string> {
