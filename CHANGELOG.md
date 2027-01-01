@@ -2,7 +2,7 @@
 
 All notable changes to **sCosmos** (called dCosmos up to 0.7.0) will be documented in this file.
 
-## [Unreleased]
+## [0.8.0] - 2027-01-01
 
 ### Added
 - **Cloud & deployment (Windows):**
