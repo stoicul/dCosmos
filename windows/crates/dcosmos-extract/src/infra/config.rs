@@ -71,7 +71,7 @@ fn split_image(image: &str) -> (String, Option<String>) {
     (name.split('@').next().unwrap_or(name).to_ascii_lowercase(), tag)
 }
 
-fn image_tech(image: &str) -> Option<&'static str> {
+pub(super) fn image_tech(image: &str) -> Option<&'static str> {
     let (name, _) = split_image(image);
     tech::IMAGES.iter().find(|(k, _)| name.contains(k)).map(|(_, t)| *t)
 }

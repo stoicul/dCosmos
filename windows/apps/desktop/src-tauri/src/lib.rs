@@ -1243,6 +1243,14 @@ async fn scan_system_inventory(repo_paths: Vec<String>) -> Result<dcosmos_core::
     .map_err(|e| e.to_string())
 }
 
+/// Cloud services, pipelines and deployment targets of one project, read from its files.
+#[tauri::command]
+async fn scan_project_cloud(repo_path: String) -> Result<dcosmos_core::ProjectCloud, String> {
+    tauri::async_runtime::spawn_blocking(move || dcosmos_extract::scan_project_cloud(Path::new(&repo_path)))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn scan_data_flow(repo_paths: Vec<String>) -> Result<dcosmos_core::DataFlow, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -4064,6 +4072,7 @@ pub fn run() {
             list_workspace_endpoints,
             scan_data_flow,
             scan_system_inventory,
+            scan_project_cloud,
             list_repo_changes,
             list_impacted_journeys,
             list_saved_journeys,

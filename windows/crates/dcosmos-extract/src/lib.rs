@@ -7,6 +7,7 @@ pub mod search;
 pub mod ts_js_lang;
 
 pub use infra::flow::scan_data_flow;
+pub use infra::deploy::scan_project_cloud;
 pub use infra::scan_system_inventory;
 pub use logic_flow::{
     extract_element_internals, extract_handler_logic_flow, infer_execution_zone,

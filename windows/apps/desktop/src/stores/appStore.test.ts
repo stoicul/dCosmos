@@ -242,6 +242,20 @@ describe("dCosmos appStore & semantic zoom", () => {
     expect([st().workspaceSurface, st().activeRepo]).toEqual(["docs", "D:\\development\\dCosmos"]);
   });
 
+  it("keeps the Cloud page when another project is chosen, and returns to it", async () => {
+    const st = useAppStore.getState;
+    await st().openRepo("D:\\development\\dCosmos", "c4Container");
+    await st().openCloud();
+    await st().openRepo("D:\\development\\other");
+    expect([st().workspaceSurface, st().activeRepo]).toEqual(["cloud", "D:\\development\\other"]);
+    await st().setLens("c4Container");
+    expect(st().workspaceSurface).toBe("project");
+    await st().goBack();
+    expect([st().workspaceSurface, st().activeRepo]).toEqual(["cloud", "D:\\development\\other"]);
+    await st().goBack();
+    expect([st().workspaceSurface, st().activeRepo]).toEqual(["cloud", "D:\\development\\dCosmos"]);
+  });
+
   it("tracks software update check and available release state", async () => {
     await useAppStore.getState().checkForUpdates(true);
     expect(useAppStore.getState().updateStatus.state).toBe("upToDate");

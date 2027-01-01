@@ -614,6 +614,70 @@ export interface SystemInventory {
   truncated: boolean;
 }
 
+export interface DeployItem {
+  name: string;
+  evidence: InfraEvidence;
+}
+
+export interface DeployRoute {
+  kind: "pipeline" | "command";
+  pipeline: string | null;
+  job: string | null;
+  label: string;
+  /** Empty for a command, and for a pipeline whose start is not known. */
+  triggers: string[];
+  environment: string | null;
+  evidence: InfraEvidence;
+}
+
+export interface DeployTarget {
+  id: string;
+  name: string;
+  kind: "hosting" | "containers" | "server" | "iac" | "registry" | "release" | "store";
+  provider: string;
+  items: DeployItem[];
+  environments: string[];
+  facts: string[];
+  /** Empty when nothing in the repository deploys to it. */
+  routes: DeployRoute[];
+  evidence: InfraEvidence[];
+}
+
+export type StepKind = "check" | "test" | "build" | "migrate" | "deploy";
+
+export interface PipelineJob {
+  id: string;
+  name: string;
+  needs: string[];
+  only: string | null;
+  environment: string | null;
+  line: number;
+  steps: Array<{ kinds: StepKind[]; label: string; line: number; targets: string[] }>;
+}
+
+export interface Pipeline {
+  id: string;
+  name: string;
+  system: string;
+  triggers: string[];
+  jobs: PipelineJob[];
+  /** Names only. */
+  secrets: string[];
+  evidence: InfraEvidence;
+  /** False when it belongs to other projects of the same repository. */
+  related: boolean;
+}
+
+/** The cloud services of one project and how it is deployed, as read from its files. */
+export interface ProjectCloud {
+  targets: DeployTarget[];
+  pipelines: Pipeline[];
+  images: DeployItem[];
+  environments: string[];
+  inventory: SystemInventory;
+  truncated: boolean;
+}
+
 export interface RepoChangeSummary {
   repoPath: string;
   files: ChangedFileStat[];

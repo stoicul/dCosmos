@@ -26,7 +26,10 @@ export type AddProjectTab = "open" | "create" | "workspace";
 export type ProjectTemplate = "markdown-docs" | "astro-starlight" | "init-existing";
 export type SettingsTab = "appearance" | "projects" | "docs";
 export type WorkspaceViewMode = "code" | "split" | "docs";
-export type WorkspaceSurface = "project" | "system" | "docs";
+export type WorkspaceSurface = "project" | "system" | "docs" | "cloud";
+
+/** Views that show one project in their own way, in place of the diagram canvas. */
+export const isProjectPage = (s: WorkspaceSurface) => s === "docs" || s === "cloud";
 
 export type SystemDrillCrumb =
   | { kind: "system"; label: string }
@@ -425,6 +428,8 @@ interface AppState {
   setLens: (lens: DiagramLens) => Promise<void>;
   /** Shows the documentation of the open project, or of the first project when none is open. */
   openDocumentation: (docPath?: string) => Promise<void>;
+  /** Shows the cloud services and deployments of the open project, or of the first project when none is open. */
+  openCloud: () => Promise<void>;
   setBaseRef: (baseRef: string) => Promise<void>;
   selectNode: (nodeId: string | null) => void;
   selectDoc: (relPath: string | null) => Promise<void>;
@@ -520,6 +525,20 @@ function historyEntry(s: AppState): NavHistoryEntry {
         ? s.documentationPaths[normalizePathKey(s.activeRepo)] ?? null
         : null,
   };
+}
+
+/** The open project. Opens the first one when there is none. */
+async function ensureProject(get: () => AppState, hint: string): Promise<string | null> {
+  if (!get().activeRepo) {
+    const { workspaces, settings } = get();
+    const first = getActiveWorkspaceProjects(workspaces, settings)[0] ?? workspaces[0];
+    if (!first) {
+      get().showToast(hint);
+      return null;
+    }
+    await get().openRepo(first.path, undefined, undefined, { preserveSurface: true });
+  }
+  return get().activeRepo;
 }
 
 /** "api, web and 2 more" */
@@ -769,8 +788,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     const useBase = baseRef ?? get().baseRef;
     const nextSurface: WorkspaceSurface = options?.preserveSurface
       ? get().workspaceSurface
-      : get().workspaceSurface === "docs" && !lens
-        ? "docs" // Choosing another project while reading shows its documentation.
+      : isProjectPage(get().workspaceSurface) && !lens
+        ? get().workspaceSurface // Choosing another project shows the same page of that project.
         : "project";
     set({ loading: true, error: null });
     try {
@@ -1128,7 +1147,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       lens,
       workspaceSurface: "project",
       navHistory:
-        s.workspaceSurface === "docs" ? [...s.navHistory.slice(-24), historyEntry(s)] : s.navHistory,
+        isProjectPage(s.workspaceSurface) ? [...s.navHistory.slice(-24), historyEntry(s)] : s.navHistory,
     }));
     const repo = get().activeRepo;
     if (repo) {
@@ -1137,16 +1156,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openDocumentation: async (docPath) => {
-    if (!get().activeRepo) {
-      const { workspaces, settings } = get();
-      const first = getActiveWorkspaceProjects(workspaces, settings)[0] ?? workspaces[0];
-      if (!first) {
-        get().showToast("Open a project to read its documentation");
-        return;
-      }
-      await get().openRepo(first.path, undefined, undefined, { preserveSurface: true });
-    }
-    const repo = get().activeRepo;
+    const repo = await ensureProject(get, "Open a project to read its documentation");
     if (!repo) return;
     const key = normalizePathKey(repo);
     set((s) => {
@@ -1160,6 +1170,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         navHistory: moved ? [...s.navHistory.slice(-24), historyEntry(s)] : s.navHistory,
       };
     });
+  },
+
+  openCloud: async () => {
+    if (await ensureProject(get, "Open a project to see its cloud and deployments")) {
+      get().setWorkspaceSurface("cloud");
+    }
   },
 
   setBaseRef: async (baseRef) => {
@@ -1369,7 +1385,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       zenZoom: false,
       fullscreenPaneId: null,
     });
-    if (prev.workspaceSurface === "docs" && prev.repoPath) {
+    if (isProjectPage(prev.workspaceSurface) && prev.repoPath) {
       if (prev.docPath) {
         set((s) => ({
           documentationPaths: {

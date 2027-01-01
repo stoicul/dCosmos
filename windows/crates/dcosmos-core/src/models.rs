@@ -1208,3 +1208,95 @@ pub struct DataFlow {
     pub table_uses: Vec<FlowTableUse>,
     pub truncated: bool,
 }
+
+/// Something a deployment platform runs or a pipeline publishes, such as one Worker or one Kubernetes workload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeployItem {
+    pub name: String,
+    pub evidence: InfraEvidence,
+}
+
+/// One way in which a project reaches a target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeployRoute {
+    pub kind: String, // "pipeline" | "command"
+    /// `Pipeline::id` and `PipelineJob::id`, for a pipeline.
+    pub pipeline: Option<String>,
+    pub job: Option<String>,
+    /// What does it, such as `wrangler deploy` or `npm run deploy`. Never carries arguments.
+    pub label: String,
+    /// When it happens, such as `push to main`. Empty for a command that someone runs.
+    pub triggers: Vec<String>,
+    pub environment: Option<String>,
+    pub evidence: InfraEvidence,
+}
+
+/// A place a project is deployed or published to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeployTarget {
+    pub id: String,
+    pub name: String,
+    pub kind: String, // "hosting" | "containers" | "server" | "iac" | "registry" | "release" | "store"
+    pub provider: String,
+    pub items: Vec<DeployItem>,
+    pub environments: Vec<String>,
+    pub facts: Vec<String>,
+    /// Empty when a config file names the target but nothing in the repository deploys to it.
+    pub routes: Vec<DeployRoute>,
+    pub evidence: Vec<InfraEvidence>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineStep {
+    /// "check" | "test" | "build" | "migrate" | "deploy", empty for setup.
+    pub kinds: Vec<String>,
+    pub label: String,
+    pub line: u32,
+    /// Ids of the targets this step deploys to.
+    pub targets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineJob {
+    pub id: String,
+    pub name: String,
+    pub needs: Vec<String>,
+    /// Restriction on top of the pipeline's triggers, such as `push to main`.
+    pub only: Option<String>,
+    pub environment: Option<String>,
+    pub line: u32,
+    pub steps: Vec<PipelineStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pipeline {
+    pub id: String,
+    pub name: String,
+    pub system: String,
+    pub triggers: Vec<String>,
+    pub jobs: Vec<PipelineJob>,
+    /// Names of the secrets it reads, never their values.
+    pub secrets: Vec<String>,
+    pub evidence: InfraEvidence,
+    /// False when it belongs to other projects of the same repository.
+    pub related: bool,
+}
+
+/// The cloud services of one project and how it is deployed, as read from its files.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCloud {
+    pub targets: Vec<DeployTarget>,
+    pub pipelines: Vec<Pipeline>,
+    /// Dockerfiles, by the folder they build.
+    pub images: Vec<DeployItem>,
+    pub environments: Vec<String>,
+    pub inventory: SystemInventory,
+    pub truncated: bool,
+}

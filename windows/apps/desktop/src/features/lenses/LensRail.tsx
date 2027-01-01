@@ -2,6 +2,7 @@ import React from "react";
 import {
   BookOpen,
   Boxes,
+  Cloud,
   Database,
   GitCommitHorizontal,
   Network,
@@ -25,6 +26,7 @@ export const LensRail: React.FC = () => {
   const workspaceSurface = useAppStore((s) => s.workspaceSurface);
   const setWorkspaceSurface = useAppStore((s) => s.setWorkspaceSurface);
   const openDocumentation = useAppStore((s) => s.openDocumentation);
+  const openCloud = useAppStore((s) => s.openCloud);
   const activeRepo = useAppStore((s) => s.activeRepo);
   const openRepo = useAppStore((s) => s.openRepo);
   const workspaces = useAppStore((s) => s.workspaces);
@@ -77,6 +79,15 @@ export const LensRail: React.FC = () => {
       >
         <BookOpen size={16} />
         <span>Docs</span>
+      </button>
+      <button
+        className={`lens-btn ${workspaceSurface === "cloud" ? "active" : ""}`}
+        onClick={() => void openCloud()}
+        title="Cloud & deployment"
+        aria-label="Cloud and deployment"
+      >
+        <Cloud size={16} />
+        <span>Cloud</span>
       </button>
     </nav>
   );

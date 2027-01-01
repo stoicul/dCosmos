@@ -5,6 +5,12 @@ All notable changes to **sCosmos** (called dCosmos up to 0.7.0) will be document
 ## [Unreleased]
 
 ### Added
+- **Cloud & deployment (Windows):**
+  - **Cloud**, next to Docs, shows how the opened project is deployed and where it runs. It is read from the files of the project, without AI and without signing in to a cloud account.
+  - **How it is deployed** draws each pipeline from what starts it, through its jobs, to the platforms it deploys to. GitHub Actions and GitLab CI are read job by job; Azure Pipelines, Bitbucket, CircleCI, Jenkins, Travis, Buildkite, Cloud Build and CodeBuild line by line. Package scripts, Makefiles and shell scripts are followed, so `npm run deploy` shows as the platform it reaches. Commands that deploy from someone's computer are listed too.
+  - **Where it runs** groups hosting, databases, queues, storage and other services by provider, such as AWS or Cloudflare, with external services and local containers apart.
+  - Environments such as staging and production can be viewed alone. Selecting a job, platform or service shows its steps, connections and the files and lines where it was found. Secrets are listed by name, never by value.
+  - Notes point out a platform that nothing deploys to, a deployment that runs no tests first, and commands that reach production past the pipeline.
 - **Documentation (Windows):**
   - **Docs**, next to C4 and the other views, shows all documentation of the opened project: a tree of folders, full-text search (`/`), the document, and its contents. Links between documents, `Alt+Left`, and previous / next work as on a website.
   - Markdown, MDX, Astro, reStructuredText, AsciiDoc, Org, notebooks, HTML, OpenAPI files and plain text are shown as pages. PDF and Office files are listed and open in their own app.

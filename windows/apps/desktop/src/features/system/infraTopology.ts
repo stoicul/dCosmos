@@ -19,7 +19,7 @@ const kind = (role: SysRole, icon: ServiceIconKind, tag: string, group: string):
 });
 
 /** How each kind of infrastructure is drawn: stores are cylinders, messaging is a hexagon. */
-const COMPONENT_KINDS: Record<string, KindStyle> = {
+export const COMPONENT_KINDS: Record<string, KindStyle> = {
   database: kind("database", "database", "DATABASE", "Data"),
   cache: kind("database", "kv", "CACHE", "Data"),
   storage: kind("database", "storage", "STORAGE", "Data"),

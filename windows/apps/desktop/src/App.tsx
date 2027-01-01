@@ -34,6 +34,7 @@ import { DebugConsoleDrawer } from "./features/diagnostics/DebugConsoleDrawer";
 import { DocsDoctorModal } from "./features/diagnostics/DocsDoctorModal";
 import { DetachedSystemApp, SystemArchitectureView } from "./features/system/SystemArchitectureView";
 import { DetachedJourneyApp } from "./features/system/DetachedJourneyApp";
+import { CloudView } from "./features/cloud/CloudView";
 import { DocsInspectorPane } from "./features/docs-studio/DocsInspectorPane";
 import { DocumentationView } from "./features/documentation/DocumentationView";
 import { LensRail } from "./features/lenses/LensRail";
@@ -44,7 +45,7 @@ import { ArchitecturePushPill } from "./features/system/ArchitecturePushPill";
 import { AgentRadarBar } from "./features/radar/AgentRadarBar";
 import { SettingsModal } from "./features/settings/SettingsModal";
 import { buildThemeCssVars, resolveEffectiveAppearance } from "./features/settings/themes";
-import { useAppStore } from "./stores/appStore";
+import { isProjectPage, useAppStore } from "./stores/appStore";
 
 /** Only the main window watches for pushes, so one push starts one update. */
 function isDetachedWindow(): boolean {
@@ -509,7 +510,7 @@ export const App: React.FC = () => {
             className={`icon-btn ${inspectorOpen ? "active" : ""}`}
             title={inspectorOpen ? "Hide Docs Inspector" : "Show Docs Inspector"}
             onClick={toggleInspector}
-            disabled={workspaceSurface === "docs"}
+            disabled={isProjectPage(workspaceSurface)}
           >
             <PanelRight size={14} />
           </button>
@@ -546,6 +547,8 @@ export const App: React.FC = () => {
             <SystemArchitectureView />
           ) : workspaceSurface === "docs" && activeRepo ? (
             <DocumentationView key={activeRepo} repoPath={activeRepo} />
+          ) : workspaceSurface === "cloud" && activeRepo ? (
+            <CloudView key={activeRepo} repoPath={activeRepo} />
           ) : activeRepo ? (
             <div className="canvas-stack">
               <div className="view-mode-bar">
@@ -710,7 +713,7 @@ export const App: React.FC = () => {
             </div>
           )}
         </section>
-        {!zenZoom && inspectorOpen && workspaceSurface !== "docs" && <DocsInspectorPane />}
+        {!zenZoom && inspectorOpen && !isProjectPage(workspaceSurface) && <DocsInspectorPane />}
       </main>
 
       <DebugConsoleDrawer />

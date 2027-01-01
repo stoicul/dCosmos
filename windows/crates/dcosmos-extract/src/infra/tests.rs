@@ -1,10 +1,10 @@
 use super::text::*;
 use super::*;
 
-struct Repo(PathBuf);
+pub(super) struct Repo(pub PathBuf);
 
 impl Repo {
-    fn new(name: &str, files: &[(&str, &str)]) -> Self {
+    pub fn new(name: &str, files: &[(&str, &str)]) -> Self {
         let dir = std::env::temp_dir().join(format!("dcosmos_infra_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join(".git")).unwrap();

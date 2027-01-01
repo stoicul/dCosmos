@@ -7,6 +7,7 @@
 
 mod code;
 mod config;
+pub mod deploy;
 pub mod flow;
 mod tech;
 mod text;
