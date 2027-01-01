@@ -52,6 +52,8 @@ export interface FlowLayout {
   bounds: FlowBounds;
   /** Frame around the opened project, when the cards it is connected to are shown beside it. */
   frame?: FlowBounds & { label: string };
+  /** Frames of a layout that groups its cards. */
+  frames?: Array<FlowBounds & { label: string; color: string }>;
   /** Edges between the frame and those cards; they always run sideways. */
   sideEdges?: Set<string>;
 }
@@ -497,6 +499,88 @@ export function addOutside(
       minY: Math.min(outer.minY, box.minY),
       maxY: Math.max(outer.maxY, box.maxY),
     },
+  };
+}
+
+const CARD_LANE = 22; // Half of the space between two cards in a frame.
+
+/** Ways to draw an arrow between two cards: straight, or through the lanes between the cards. */
+function framedRoutes(a: FlowPoint, b: FlowPoint): Array<{ points: FlowPoint[]; direction: FlowDirection }> {
+  const [sx, sy] = [Math.sign(b.x - a.x) || 1, Math.sign(b.y - a.y) || 1];
+  const [halfW, halfH] = [FLOW_CARD_W / 2, FLOW_CARD_H / 2];
+  const sides = [{ x: a.x + sx * halfW, y: a.y }, { x: b.x - sx * halfW, y: b.y }];
+  const ends = [{ x: a.x, y: a.y + sy * halfH }, { x: b.x, y: b.y - sy * halfH }];
+  const across = (y: number) => ({
+    direction: "lr" as const,
+    points: [sides[0], { x: sides[0].x + sx * CARD_LANE, y }, { x: sides[1].x - sx * CARD_LANE, y }, sides[1]],
+  });
+  const along = (x: number) => ({
+    direction: "tb" as const,
+    points: [ends[0], { x, y: ends[0].y + sy * CARD_LANE }, { x, y: ends[1].y - sy * CARD_LANE }, ends[1]],
+  });
+  const lane = halfW + CARD_LANE;
+  const sideways = Math.abs(b.x - a.x) > FLOW_CARD_W;
+  const apart = Math.abs(b.y - a.y) > FLOW_CARD_H;
+  const straight = [{ direction: "lr" as const, points: sides }, { direction: "tb" as const, points: ends }];
+  return [
+    ...(sideways ? [straight[0]] : []),
+    ...(apart ? [straight[1]] : []),
+    ...(sideways ? [a.y + sy * (halfH + CARD_LANE), b.y - sy * (halfH + CARD_LANE), a.y - sy * (halfH + CARD_LANE), b.y + sy * (halfH + CARD_LANE)].map(across) : []),
+    ...(apart ? [b.x - sx * lane, a.x + sx * lane, a.x - sx * lane, b.x + sx * lane].map(along) : []),
+  ];
+}
+
+interface FramedCards {
+  pos: Map<string, FlowPoint>;
+  frames: Array<{ x: number; y: number; w: number; h: number; label: string; color: string }>;
+  w: number;
+  h: number;
+}
+
+/** Turns cards that are already placed in frames into a flow, with an arrow from border to border for every edge. */
+export function framedFlowLayout(map: FramedCards, edges: FlowEdgeInput[]): FlowLayout {
+  const routes: FlowLayout["routes"] = new Map();
+  const labels: FlowLayout["labels"] = new Map();
+  const sideEdges = new Set<string>();
+  for (const e of edges) {
+    const [a, b] = [map.pos.get(e.from), map.pos.get(e.to)];
+    if (!a || !b || e.from === e.to) continue;
+    const others = [...map.pos].filter(([id]) => id !== e.from && id !== e.to).map(([, p]) => p);
+    const covered = (p: FlowPoint, padX = 0, padY = 0) =>
+      others.some((c) => Math.abs(p.x - c.x) < FLOW_CARD_W / 2 + padX && Math.abs(p.y - c.y) < FLOW_CARD_H / 2 + padY);
+    // The first way that runs behind the fewest cards.
+    let best: { points: FlowPoint[]; direction: FlowDirection; samples: FlowPoint[]; hits: number } | null = null;
+    for (const way of framedRoutes(a, b)) {
+      const samples = way.points.slice(1).flatMap((to, i) => {
+        const steps = Math.max(8, Math.ceil(Math.hypot(to.x - way.points[i].x, to.y - way.points[i].y) / 20));
+        return Array.from({ length: steps }, (_, k) => pointOnSegment(way.points[i], to, k / steps, way.direction));
+      });
+      const hits = samples.filter((p) => covered(p)).length;
+      if (!best || hits < best.hits) best = { ...way, samples, hits };
+      if (!hits) break;
+    }
+    if (!best) continue;
+    routes.set(e.id, best.points);
+    if (best.direction === "lr") sideEdges.add(e.id);
+    if (e.label?.trim()) {
+      const text = truncateLabel(e.label.trim());
+      const { samples } = best;
+      const middle = (samples.length - 1) / 2;
+      const spots = samples.map((p, i) => ({ p, off: Math.abs(i - middle) })).sort((p, q) => p.off - q.off);
+      const at = (spots.find(({ p }) => !covered(p, flowLabelWidth(text) / 2, FLOW_LABEL_H / 2)) ?? spots[0]).p;
+      // The lines are close together, so a label shows when its card or line is chosen.
+      labels.set(e.id, { ...at, text, crowded: true });
+    }
+  }
+  return {
+    direction: "tb",
+    pos: new Map(map.pos),
+    routes,
+    labels,
+    backEdges: new Set(),
+    bounds: { minX: 0, minY: 0, maxX: map.w, maxY: map.h },
+    sideEdges,
+    frames: map.frames.map((f) => ({ minX: f.x, minY: f.y, maxX: f.x + f.w, maxY: f.y + f.h, label: f.label, color: f.color })),
   };
 }
 

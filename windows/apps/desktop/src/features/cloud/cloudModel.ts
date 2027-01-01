@@ -8,7 +8,7 @@ export interface CloudGroup {
   components: InfraComponent[];
 }
 
-const PROVIDERS: Record<string, string> = {
+export const PROVIDERS: Record<string, string> = {
   cloudflare: "Cloudflare",
   aws: "AWS",
   gcp: "Google Cloud",
@@ -28,7 +28,8 @@ const PROVIDERS: Record<string, string> = {
 /** Targets that run the project. The others store, publish or create something. */
 export const runsCode = (t: DeployTarget) => t.kind === "hosting" || t.kind === "containers" || t.kind === "server";
 
-function groupOf(c: InfraComponent, hasContainers: boolean): { id: string; label: string; hint?: string } {
+/** The company or place that runs a detected component. */
+export function groupOf(c: InfraComponent, hasContainers: boolean): { id: string; label: string; hint?: string } {
   const from = (part: string) => c.evidence.some((e) => e.file.toLowerCase().split("/").pop()!.includes(part));
   if (c.kind === "cron" && from("wrangler")) return { id: "cloudflare", label: PROVIDERS.cloudflare };
   if (PROVIDERS[c.provider]) return { id: c.provider, label: PROVIDERS[c.provider] };

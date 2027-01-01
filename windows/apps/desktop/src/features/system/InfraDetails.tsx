@@ -8,6 +8,8 @@ interface Props {
   edges: SysEdge[];
   onSelect: (id: string) => void;
   onCopy: (text: string) => void;
+  /** Opens the Cloud page of a project. */
+  onOpenCloud: (repoPath: string) => void;
 }
 
 const projectName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
@@ -34,7 +36,7 @@ const Facts: React.FC<{ infra: InfraComponent }> = ({ infra }) => (
 );
 
 /** What a system card is connected to, what it holds, and where it was found. */
-export const InfraDetails: React.FC<Props> = ({ node, nodes, edges, onSelect, onCopy }) => {
+export const InfraDetails: React.FC<Props> = ({ node, nodes, edges, onSelect, onCopy, onOpenCloud }) => {
   const labelOf = new Map(nodes.map((n) => [n.id, n.label]));
   const connections = edges
     .filter((e) => e.from === node.id || e.to === node.id)
@@ -45,6 +47,20 @@ export const InfraDetails: React.FC<Props> = ({ node, nodes, edges, onSelect, on
   return (
     <>
       {node.infra && <Facts infra={node.infra} />}
+      {node.repoPath && node.deployments && node.deployments.length > 0 && (
+        <details className="infra-section" open>
+          <summary>Deployed to</summary>
+          {node.deployments.map((t) => {
+            const how = [...new Set(t.routes.map((r) => (r.kind === "command" ? `by hand (${r.label})` : r.triggers.join(", ") || "pipeline")))];
+            return (
+              <button key={t.id} type="button" className="infra-row" title="Open the Cloud page of this project" onClick={() => onOpenCloud(node.repoPath!)}>
+                <strong>{t.name}</strong>
+                <small>{[t.environments.join(", "), how.slice(0, 2).join("; ") || "no pipeline found"].filter(Boolean).join(" · ")}</small>
+              </button>
+            );
+          })}
+        </details>
+      )}
       {connections.length > 0 && (
         <details className="infra-section" open>
           <summary>Connections ({connections.length})</summary>

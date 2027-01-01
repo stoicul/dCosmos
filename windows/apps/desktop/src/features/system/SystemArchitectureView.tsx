@@ -44,6 +44,7 @@ import type {
   RepoChangeSummary,
   RuntimeBinding,
   ScreenMemoryNote,
+  Deployment,
   SystemInventory,
   WorkingTreeImpactReport,
   WorkspaceEntry,
@@ -85,7 +86,8 @@ import {
   pickPrimaryHandler,
   type DeepJourneyRecord,
 } from "./journeyBuilder";
-import { addOutside, boundsOf, computeBestFlowLayout, fitCamera, FLOW_CARD_H, FLOW_CARD_W } from "./flowLayout";
+import { addOutside, boundsOf, computeBestFlowLayout, fitCamera, framedFlowLayout, FLOW_CARD_H, FLOW_CARD_W } from "./flowLayout";
+import { pathOfNode, placeNodes } from "./cloudPlaces";
 import { layoutSystemMap } from "./systemMap";
 import { createProjection, DEFAULT_ORBIT, drawSystemMap, MAX_PITCH, MIN_PITCH, type Orbit } from "./systemMapRenderer";
 import { frameNodes, systemAround, type GroupMode } from "./systemScene";
@@ -383,6 +385,7 @@ export const SystemArchitectureView: React.FC = () => {
   const activeRepo = useAppStore((s) => s.activeRepo);
   const docs = useAppStore((s) => s.docs);
   const openRepo = useAppStore((s) => s.openRepo);
+  const openCloud = useAppStore((s) => s.openCloud);
   const refreshActiveRepo = useAppStore((s) => s.refreshActiveRepo);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const showToast = useAppStore((s) => s.showToast);
@@ -618,6 +621,7 @@ export const SystemArchitectureView: React.FC = () => {
   );
 
   const currentCrumb = drillStack[drillStack.length - 1] ?? { kind: "system", label: "System" };
+  const useClouds = groupMode === "clouds" && currentCrumb.kind === "system";
   const useFlow = groupMode === "flow" || currentCrumb.kind !== "system";
 
   // Rehydrate internals/logic data if the component remounted after switching to C4/Sequence/etc.
@@ -1086,15 +1090,53 @@ export const SystemArchitectureView: React.FC = () => {
     [inventory, systemTopology]
   );
 
+  // Where the projects are deployed, read once the Clouds layout is open.
+  const [deployments, setDeployments] = useState<Deployment[] | null>(null);
+  const [deploymentsError, setDeploymentsError] = useState<string | null>(null);
+  const deployPathsKey = useMemo(
+    () => [...new Set(systemTopology.nodes.flatMap((n) => pathOfNode(n) ?? []))].sort().join("|"),
+    [systemTopology]
+  );
+  const deployKeyRef = useRef<string>("");
+  useEffect(() => {
+    if (!useClouds) return;
+    if (deployKeyRef.current !== deployPathsKey) setDeployments(null);
+    let cancelled = false;
+    const timer = window.setTimeout(
+      () => {
+        dcosmosBridge
+          .scanDeployments(deployPathsKey.split("|").filter(Boolean))
+          .then((next) => {
+            if (cancelled) return;
+            deployKeyRef.current = deployPathsKey;
+            setDeploymentsError(null);
+            setDeployments((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+          })
+          .catch((err) => {
+            if (cancelled) return;
+            setDeploymentsError(String(err));
+            setDeployments([]);
+          });
+      },
+      deployKeyRef.current === deployPathsKey ? 800 : 0
+    );
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [useClouds, deployPathsKey, graph]);
+
   const activeTopology = useMemo(() => {
     if (currentCrumb.kind === "system") {
       return {
-        nodes: systemTopology.nodes,
+        nodes: useClouds ? placeNodes(systemTopology.nodes, deployments, inventory) : systemTopology.nodes,
         edges: systemTopology.edges,
         groups: systemTopology.groups,
         layerNames: ["Edge & Clients", "Projects & Services", "Data, Docs & Cloud"] as [string, string, string],
         badge:
-          systemTopology.source === "architecture.md"
+          useClouds && deploymentsError
+            ? `Could not read deployments: ${deploymentsError}`
+            : systemTopology.source === "architecture.md"
             ? "docs/architecture.md"
             : systemTopology.source === "detected"
             ? `Read from code · ${inventory?.components.length ?? 0} components${inventory?.truncated ? " (partial: large repository)" : ""}`
@@ -1144,7 +1186,7 @@ export const SystemArchitectureView: React.FC = () => {
       layerNames: ["Layer 0", "Layer 1", "Layer 2"] as [string, string, string],
       badge: "Loading…",
     };
-  }, [currentCrumb, systemTopology, inventory, inventoryError, internalsData, logicData, useAiFlowOverlay, aiFlowRaw, activeAiDocPath]);
+  }, [currentCrumb, systemTopology, useClouds, deployments, deploymentsError, inventory, inventoryError, internalsData, logicData, useAiFlowOverlay, aiFlowRaw, activeAiDocPath]);
 
   const visibleTopology = useMemo(() => {
     if (!focusNodeId || currentCrumb.kind !== "system") return activeTopology;
@@ -1235,6 +1277,16 @@ export const SystemArchitectureView: React.FC = () => {
   const fadeUnchanged = onlyChanges && changeMarks.size > 0;
 
   const flowLayout = useMemo(() => {
+    if (useClouds) {
+      const framed = frameNodes(visibleTopology, "clouds", visibleTopology.layerNames, "");
+      const map = layoutSystemMap(
+        visibleTopology.nodes.map((n) => ({ id: n.id, groupId: framed.groupOf.get(n.id) })),
+        framed.groups,
+        visibleTopology.edges,
+        Math.max(1, (viewport.w - 80) / Math.max(80, viewport.h - 128))
+      );
+      return framedFlowLayout(map, visibleTopology.edges);
+    }
     if (!useFlow) return null;
     const around = outside?.connected.length ? 2 * (FLOW_CARD_W + 150) : 0;
     const layout = computeBestFlowLayout(
@@ -1246,7 +1298,7 @@ export const SystemArchitectureView: React.FC = () => {
     return outside
       ? addOutside(layout, outside.frame, outside.connected.map((n) => n.id), outside.edges)
       : layout;
-  }, [useFlow, visibleTopology, outside, viewport]);
+  }, [useFlow, useClouds, visibleTopology, outside, viewport]);
 
   const flowOpen = systemLens === "flow" && currentCrumb.kind === "system" && !showMarkdown;
   const flowPaths = useMemo(() => workspacePathsKey.split("|").filter(Boolean), [workspacePathsKey]);
@@ -2144,6 +2196,7 @@ export const SystemArchitectureView: React.FC = () => {
           icon: n.icon ?? inferServiceIcon(n.label, n.subtitle, n.role),
           canOpen: canOpenNode(n),
         }));
+      const placeIds = new Map(useClouds ? drawn.nodes.map((n) => [n.id, n.place?.id] as const) : []);
       const sceneEdges = (): FlowEdgeStyle[] =>
         drawn.edges.map((e) => ({
           id: e.id,
@@ -2152,6 +2205,7 @@ export const SystemArchitectureView: React.FC = () => {
           label: e.label,
           color: edgeColorForKind(e.kind, true),
           dashed: e.kind === "async",
+          quiet: useClouds && placeIds.get(e.from) === placeIds.get(e.to),
         }));
 
       if (renderMode === "2d") {
@@ -2577,7 +2631,7 @@ export const SystemArchitectureView: React.FC = () => {
           w,
           h,
           { left: 40, right: cardSpace, top: 64, bottom: 64 },
-          activePath ? 0.75 : flowLayout.frame ? 0.42 : 0.6
+          activePath ? 0.75 : flowLayout.frame || flowLayout.frames ? 0.42 : 0.6
         ),
         immediate
       );
@@ -3251,6 +3305,13 @@ export const SystemArchitectureView: React.FC = () => {
                         onClick={() => setGroupMode("projects")}
                       >
                         Projects
+                      </button>
+                      <button
+                        className={`orbit-btn ${groupMode === "clouds" ? "active" : ""}`}
+                        title="Group cards by the cloud, company or device they run on"
+                        onClick={() => setGroupMode("clouds")}
+                      >
+                        Clouds
                       </button>
                       <button
                         className={`orbit-btn ${groupMode === "zones" ? "active" : ""}`}
@@ -4428,6 +4489,7 @@ export const SystemArchitectureView: React.FC = () => {
                   nodes={visibleTopology.nodes}
                   edges={visibleTopology.edges}
                   onSelect={selectNode}
+                  onOpenCloud={(repoPath) => void openRepo(repoPath, undefined, undefined, { preserveSurface: true }).then(openCloud)}
                   onCopy={(text) => {
                     void navigator.clipboard?.writeText(text);
                     showToast("Copied path");

@@ -152,24 +152,33 @@ const GENERIC = new Set([
 ]);
 const wordsOf = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 
+/** The first word of a name that tells it apart. "Postgres" and "PostgreSQL" are the same store. */
+function mentions(text: { words: Set<string>; joined: string }, name: string): boolean {
+  const all = wordsOf(name);
+  const key = all.find((w) => !GENERIC.has(w));
+  return key
+    ? text.words.has(key) || (key.length >= 5 && text.joined.includes(key.replace(/ql$/, "")))
+    : text.joined.includes(all.join(""));
+}
+
+function textOf(n: Pick<SysNode, "label" | "subtitle">) {
+  const words = wordsOf(`${n.label} ${n.subtitle}`);
+  return { words: new Set(words), joined: words.join("") };
+}
+
 /** Detected components that no card of a written diagram mentions by name or technology. */
 export function missingFromDiagram(
   inv: SystemInventory,
   nodes: Array<Pick<SysNode, "label" | "subtitle">>
 ): InfraComponent[] {
-  const texts = nodes.map((n) => {
-    const words = wordsOf(`${n.label} ${n.subtitle}`);
-    return { words: new Set(words), joined: words.join("") };
-  });
-  const mentioned = (name: string) => {
-    const all = wordsOf(name);
-    const key = all.find((w) => !GENERIC.has(w));
-    // "Postgres" and "PostgreSQL" are the same store.
-    return texts.some((t) =>
-      key
-        ? t.words.has(key) || (key.length >= 5 && t.joined.includes(key.replace(/ql$/, "")))
-        : t.joined.includes(all.join(""))
-    );
-  };
+  const texts = nodes.map(textOf);
+  const mentioned = (name: string) => texts.some((t) => mentions(t, name));
   return inv.components.filter((c) => !mentioned(c.name) && !mentioned(c.tech));
+}
+
+/** The detected component that a card of a written diagram is about. A declared one wins. */
+export function componentForNode(inv: SystemInventory, n: Pick<SysNode, "label" | "subtitle">): InfraComponent | undefined {
+  const text = textOf(n);
+  const hits = inv.components.filter((c) => c.kind !== "ci" && (mentions(text, c.name) || mentions(text, c.tech)));
+  return hits.find((c) => c.declared) ?? hits[0];
 }

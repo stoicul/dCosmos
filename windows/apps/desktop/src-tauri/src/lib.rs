@@ -1251,6 +1251,17 @@ async fn scan_project_cloud(repo_path: String) -> Result<dcosmos_core::ProjectCl
         .map_err(|e| e.to_string())
 }
 
+/// Where the projects of the system are deployed to.
+#[tauri::command]
+async fn scan_deployments(paths: Vec<String>) -> Result<Vec<dcosmos_core::Deployment>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let projects: Vec<PathBuf> = paths.into_iter().take(40).map(PathBuf::from).collect();
+        dcosmos_extract::scan_deployments(&projects)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn scan_data_flow(repo_paths: Vec<String>) -> Result<dcosmos_core::DataFlow, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -4073,6 +4084,7 @@ pub fn run() {
             scan_data_flow,
             scan_system_inventory,
             scan_project_cloud,
+            scan_deployments,
             list_repo_changes,
             list_impacted_journeys,
             list_saved_journeys,

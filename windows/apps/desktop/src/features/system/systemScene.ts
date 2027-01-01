@@ -3,7 +3,7 @@ import type { MapGroup } from "./systemMap";
 import { inferExecutionZone, ZONE_STYLE } from "./systemTopology";
 import type { SysEdge, SysGroup, SysNode } from "./sysCanvasRenderer";
 
-export type GroupMode = "flow" | "projects" | "zones" | "roles";
+export type GroupMode = "flow" | "projects" | "clouds" | "zones" | "roles";
 
 interface Topology {
   nodes: SysNode[];
@@ -18,14 +18,15 @@ export interface FramedNodes {
 
 const LAYER_COLORS = ["#facc15", "#818cf8", "#34d399"];
 
-/** Frame of every card: the groups of the diagram, or projects, zones or roles when asked for. */
+/** Frame of every card: the groups of the diagram, or projects, clouds, zones or roles when asked for. */
 export function frameNodes(
   topology: Topology,
   mode: GroupMode,
   layerNames: [string, string, string],
   accent: string
 ): FramedNodes {
-  const cards = topology.nodes.filter((n) => !n.isGroup);
+  // A frame of the diagram that an arrow points at is a card of its own when the cards are grouped by cloud.
+  const cards = topology.nodes.filter((n) => !n.isGroup || mode === "clouds");
   if (mode === "flow" && cards.some((n) => n.subgraphId)) {
     const known = new Map(topology.groups.map((g) => [g.id, g]));
     for (const n of cards) {
@@ -48,7 +49,9 @@ export function frameNodes(
   for (const n of cards) {
     const zone = n.zone ?? inferExecutionZone(n.label, n.subtitle, n.role);
     const g: MapGroup =
-      mode === "roles"
+      mode === "clouds" && n.place
+        ? { id: `place:${n.place.id}`, label: n.place.label, color: n.place.color }
+        : mode === "roles"
         ? { id: `layer:${n.layer}`, label: layerNames[n.layer], color: LAYER_COLORS[n.layer] }
         : mode !== "zones" && n.repoPath
         ? { id: `project:${n.repoPath.toLowerCase()}`, label: n.repoPath.split(/[\\/]/).filter(Boolean).pop() ?? n.repoPath, color: accent }

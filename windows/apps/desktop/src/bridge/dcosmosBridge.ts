@@ -15,6 +15,7 @@ import type {
   SystemInventory,
   LocalAiCli,
   LogicFlowGraph,
+  Deployment,
   ManagedBlockPatch,
   ProjectCloud,
   OpenWorkspacePayload,
@@ -1226,6 +1227,11 @@ export const dcosmosBridge = {
       return { targets: [], pipelines: [], images: [], environments: [], inventory, truncated: false };
     }
     return invoke<ProjectCloud>("scan_project_cloud", { repoPath });
+  },
+
+  async scanDeployments(paths: string[]): Promise<Deployment[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<Deployment[]>("scan_deployments", { paths });
   },
 
   async scanDataFlow(repoPaths: string[]): Promise<DataFlow | null> {

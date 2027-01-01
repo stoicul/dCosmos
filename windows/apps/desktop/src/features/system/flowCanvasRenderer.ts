@@ -28,6 +28,8 @@ export interface FlowEdgeStyle {
   label?: string;
   color: string;
   dashed: boolean;
+  /** Stays inside one frame, so lines between frames stand out. */
+  quiet?: boolean;
 }
 
 /** What is selected, highlighted and moving; the same for the 2D and the 3D drawing. */
@@ -79,7 +81,7 @@ export function edgeLook(e: FlowEdgeStyle, s: FlowSceneState) {
     dimmed,
     strong: onPath || near,
     color: onPath ? PATH_COLOR : inChange && s.onlyChanges ? DOWNSTREAM_COLOR : e.color,
-    alpha: dimmed ? 0.12 : onPath || near ? 1 : 0.65,
+    alpha: dimmed ? 0.12 : onPath || near ? 1 : e.quiet ? 0.3 : 0.65,
   };
 }
 
@@ -334,6 +336,23 @@ export function drawFlowScene(ctx: CanvasRenderingContext2D, s: FlowScene) {
     return o ? { x: p.x + o.x, y: p.y + o.y } : p;
   };
   const focusLabels: Array<() => void> = [];
+
+  for (const f of s.layout.frames ?? []) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(f.minX, f.minY, f.maxX - f.minX, f.maxY - f.minY, 18);
+    ctx.fillStyle = hexAlpha(f.color, s.isLight ? 0.08 : 0.06);
+    ctx.fill();
+    ctx.strokeStyle = hexAlpha(f.color, s.isLight ? 0.9 : 0.55);
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.fillStyle = s.isLight ? "#1e293b" : "#e2e8f0";
+    ctx.font = `700 17px ${FONT}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(ellipsize(ctx, f.label, f.maxX - f.minX - 48), f.minX + 26, f.minY + 40);
+    ctx.restore();
+  }
 
   const frame = s.layout.frame;
   if (frame) {

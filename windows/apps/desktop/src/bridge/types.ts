@@ -668,6 +668,12 @@ export interface Pipeline {
   related: boolean;
 }
 
+/** The places one project, or one part of it, is deployed to. */
+export interface Deployment {
+  path: string;
+  targets: DeployTarget[];
+}
+
 /** The cloud services of one project and how it is deployed, as read from its files. */
 export interface ProjectCloud {
   targets: DeployTarget[];

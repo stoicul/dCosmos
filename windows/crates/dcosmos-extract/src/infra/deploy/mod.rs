@@ -8,7 +8,7 @@ mod platforms;
 
 use super::{is_test_dir, normalize_rel_path, push_evidence, repo_root_of, scan_system_inventory};
 use commands::{environment_name, script_key, Scripts};
-use dcosmos_core::{DeployItem, DeployRoute, DeployTarget, InfraEvidence, Pipeline, ProjectCloud, SystemInventory};
+use dcosmos_core::{DeployItem, DeployRoute, DeployTarget, Deployment, InfraEvidence, Pipeline, ProjectCloud, SystemInventory};
 use ignore::WalkBuilder;
 use platforms::platform;
 use serde_json::Value;
@@ -241,11 +241,11 @@ fn read_manual(p: &Project, files: &[PathBuf], scripts: &Scripts, found: &mut Fo
 }
 
 /// Keeps what the project uses or declares itself, out of everything its repository has.
-fn own_inventory(p: &Project, mut inv: SystemInventory) -> SystemInventory {
+fn own_inventory(project: &Path, rel: &str, mut inv: SystemInventory) -> SystemInventory {
     inv.components.retain(|c| c.kind != "ci");
-    if !p.rel.is_empty() {
+    if !rel.is_empty() {
         let mut keep: BTreeSet<String> = inv.units.iter().map(|u| u.id.clone()).collect();
-        let own = p.path.to_string_lossy();
+        let own = project.to_string_lossy();
         keep.extend(inv.components.iter().filter(|c| c.evidence.iter().any(|e| e.repo_path == own)).map(|c| c.id.clone()));
         loop {
             let before = keep.len();
@@ -284,8 +284,33 @@ pub fn scan_project_cloud(project: &Path) -> ProjectCloud {
         return ProjectCloud::default();
     }
     let root = repo_root_of(project);
+    let (files, cut) = files_of(&root);
+    let cloud = read_deployment(project, root, &files);
+    let inventory = own_inventory(project, &cloud.0, scan_system_inventory(&[project.to_path_buf()]));
+    ProjectCloud { truncated: cut || inventory.truncated, inventory, ..cloud.1 }
+}
+
+/// Where each of the folders is deployed to. Folders can be parts of the same repository.
+pub fn scan_deployments(projects: &[PathBuf]) -> Vec<Deployment> {
+    let mut repos: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    projects
+        .iter()
+        .map(|project| {
+            let targets = if project.is_dir() {
+                let root = repo_root_of(project);
+                let files = repos.entry(root.clone()).or_insert_with(|| files_of(&root).0);
+                read_deployment(project, root, files).1.targets
+            } else {
+                Vec::new()
+            };
+            Deployment { path: project.to_string_lossy().to_string(), targets }
+        })
+        .collect()
+}
+
+/// Everything except the cloud services, with the path of the project inside its repository.
+fn read_deployment(project: &Path, root: PathBuf, files: &[PathBuf]) -> (String, ProjectCloud) {
     let rel = normalize_rel_path(&project.strip_prefix(&root).unwrap_or(Path::new("")).to_string_lossy());
-    let (files, truncated) = files_of(&root);
     let mut scripts = Scripts { root: root.clone(), ..Default::default() };
     let mut packages = Vec::new();
     for f in files.iter().filter(|f| f.ends_with("package.json")) {
@@ -300,7 +325,7 @@ pub fn scan_project_cloud(project: &Path) -> ProjectCloud {
     let p = Project { path: project, root, rel, packages };
 
     let mut found = Found::default();
-    for path in &files {
+    for path in files {
         let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
         let root_rel = normalize_rel_path(&path.strip_prefix(&p.root).unwrap_or(path).to_string_lossy());
         let system = pipelines::system_of(&root_rel);
@@ -330,7 +355,7 @@ pub fn scan_project_cloud(project: &Path) -> ProjectCloud {
             only.map_or(caller, |o| vec![o]).into_iter().for_each(|t| add_unique(&mut called.triggers, t));
         }
     }
-    read_manual(&p, &files, &scripts, &mut found);
+    read_manual(&p, files, &scripts, &mut found);
 
     let triggers: BTreeMap<String, Vec<String>> = found.pipelines.iter().map(|x| (x.id.clone(), x.triggers.clone())).collect();
     let mut targets: Vec<DeployTarget> = found.targets.into_values().collect();
@@ -347,8 +372,7 @@ pub fn scan_project_cloud(project: &Path) -> ProjectCloud {
     }
     let mut environments: Vec<String> = found.environments.into_iter().collect();
     environments.sort_by_key(|e| environment_rank(e));
-    let inventory = own_inventory(&p, scan_system_inventory(&[project.to_path_buf()]));
-    ProjectCloud { targets, pipelines, images: found.images, environments, truncated: truncated || inventory.truncated, inventory }
+    (p.rel, ProjectCloud { targets, pipelines, images: found.images, environments, ..Default::default() })
 }
 
 #[cfg(test)]

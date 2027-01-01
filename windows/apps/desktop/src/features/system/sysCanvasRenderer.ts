@@ -1,4 +1,4 @@
-import type { ExecutionZone, InfraComponent } from "../../bridge/types";
+import type { ExecutionZone, DeployTarget, InfraComponent } from "../../bridge/types";
 import { drawGlassCard, hexAlpha } from "../canvas/graphGraphics";
 import { drawServiceIcon, inferServiceIcon, type ServiceIconKind } from "./serviceIcons";
 
@@ -38,6 +38,10 @@ export interface SysNode {
   tag?: string;
   /** Set on cards for detected databases, queues and services. */
   infra?: InfraComponent;
+  /** Cloud, company or device it runs on, in the Clouds layout. */
+  place?: { id: string; label: string; color: string };
+  /** Platforms this project is deployed to. */
+  deployments?: DeployTarget[];
   repoPath?: string;
   scopePath?: string | null;
   filePath?: string | null;

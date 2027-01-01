@@ -11,6 +11,10 @@ All notable changes to **sCosmos** (called dCosmos up to 0.7.0) will be document
   - **Where it runs** groups hosting, databases, queues, storage and other services by provider, such as AWS or Cloudflare, with external services and local containers apart.
   - Environments such as staging and production can be viewed alone. Selecting a job, platform or service shows its steps, connections and the files and lines where it was found. Secrets are listed by name, never by value.
   - Notes point out a platform that nothing deploys to, a deployment that runs no tests first, and commands that reach production past the pipeline.
+- **System view: Clouds layout (Windows):**
+  - **View › Layout › Clouds** puts every card in a frame for where it runs: AWS, Cloudflare, Vercel, own servers, external services, local containers or people's devices. It works in 2D and 3D, for the detected system and for `docs/architecture.md`.
+  - Projects are placed by what deploys them, read from their files. Lines between frames stand out from those inside one. Cards whose place no file tells are kept apart.
+  - The details card of a project lists where it is deployed, its environments and what starts the deployment, and opens the project's **Cloud** page.
 - **Documentation (Windows):**
   - **Docs**, next to C4 and the other views, shows all documentation of the opened project: a tree of folders, full-text search (`/`), the document, and its contents. Links between documents, `Alt+Left`, and previous / next work as on a website.
   - Markdown, MDX, Astro, reStructuredText, AsciiDoc, Org, notebooks, HTML, OpenAPI files and plain text are shown as pages. PDF and Office files are listed and open in their own app.

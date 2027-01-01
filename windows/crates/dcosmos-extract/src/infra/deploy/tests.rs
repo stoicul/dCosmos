@@ -59,6 +59,9 @@ fn a_project_of_a_monorepo_sees_only_its_own_deployments() {
     let api = scan_project_cloud(&repo.0.join("apps/api"));
     assert_eq!(api.targets.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["fly"]);
     assert_eq!(target(&api, "fly").facts, ["Region ams"]);
+    let all = scan_deployments(&["apps/web", "apps/api", "gone"].map(|d| repo.0.join(d)));
+    let ids: Vec<Vec<&str>> = all.iter().map(|d| d.targets.iter().map(|t| t.id.as_str()).collect()).collect();
+    assert_eq!(ids, [vec!["vercel"], vec!["fly"], vec![]]);
 }
 
 #[test]

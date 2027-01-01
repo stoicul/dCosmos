@@ -1288,6 +1288,14 @@ pub struct Pipeline {
     pub related: bool,
 }
 
+/// The places one project, or one part of it, is deployed to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Deployment {
+    pub path: String,
+    pub targets: Vec<DeployTarget>,
+}
+
 /// The cloud services of one project and how it is deployed, as read from its files.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
